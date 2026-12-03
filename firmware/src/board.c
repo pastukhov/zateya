@@ -54,9 +54,10 @@ static char s_screen_device_id[16];
 static recorder_ui_t s_recorder_ui;
 static bool s_user_active;
 static bool s_voice_visible;
+static bool s_voice_recording;
 static bool s_setup_visible;
 static bool s_shade_actions_allowed;
-static bool s_voice_tap;
+static bool s_voice_pulse;
 static bool s_brightness_save_failed;
 static bool s_wake_save_failed;
 static voice_wifi_portal_t s_portal;
@@ -235,27 +236,33 @@ esp_err_t board_brightness_save(uint8_t level) {
 
 bool board_ui_menu_open(void) { return s_recorder_ui.settings; }
 bool board_ui_voice_key_allowed(void) { return recorder_ui_voice_key_allowed(&s_recorder_ui); }
-bool board_ui_voice_touch_down(void) { return s_voice_tap; }
+bool board_ui_voice_pulse(void) { return s_voice_pulse; }
 
 void board_ui_tick(bool can_open_settings, uint32_t now_ms) {
-  recorder_ui_command_t command;
+  recorder_ui_command_t command = {0};
 #ifdef VOICE_BOARD_CORES3_LITE
-  s_voice_tap = false;
+  s_voice_pulse = false;
   s_shade_actions_allowed = can_open_settings;
-  unsigned points;
+  const bool power_pressed = board_power_key_short_press();
+  unsigned points = 0;
   int x, y;
-  if (!board_touch_read(&points, &x, &y)) return;
-  s_user_active = points != 0;
-  const recorder_touch_context_t context = {
-    .interactive = board_panel_is_lit(),
-    .voice_visible = s_voice_visible,
-    .setup = s_setup_visible,
-    .settings_allowed = s_shade_actions_allowed,
-  };
-  command = recorder_ui_touch(&s_recorder_ui, points, x, y, now_ms, context);
-  /* The zero-debounce Core button driver sees one press edge for a completed
-   * tap and a release on the next loop. Toggle dictation consumes the edges. */
-  s_voice_tap = command.kind == RECORDER_UI_VOICE_TAP;
+  if (board_touch_read(&points, &x, &y)) {
+    const recorder_touch_context_t context = {
+      .interactive = board_panel_is_lit(),
+      .voice_visible = s_voice_visible,
+      .setup = s_setup_visible,
+      .settings_allowed = s_shade_actions_allowed,
+    };
+    command = recorder_ui_touch(&s_recorder_ui, points, x, y, now_ms, context);
+  }
+  s_user_active = power_pressed || points != 0;
+  /* The zero-debounce Core button driver uses the same press/release pulse
+   * for an acknowledged power key event and a completed touch. */
+  recorder_ui_command_kind_t voice_input = recorder_ui_core_voice_input(&s_recorder_ui,
+      power_pressed, s_voice_visible, s_voice_recording, command.kind, now_ms);
+  s_voice_pulse = voice_input != RECORDER_UI_NONE;
+  if (voice_input == RECORDER_UI_POWER_KEY)
+    ESP_LOGI(TAG, "PWR short press accepted");
 #else
   bool key1 = hw_button_raw();
   bool key2 = board_setup_pressed();
@@ -374,6 +381,7 @@ void board_display_update(state_t state, uint32_t now_ms,
                            s_recorder_ui.slider_level : board_brightness_saved();
   model.brightness_save_failed = s_brightness_save_failed;
   s_voice_visible = BOARD_TOUCH_INPUT && screen_ui_core_action(&model);
+  s_voice_recording = state == STATE_RECORDING;
   s_setup_visible = model.setup;
 
   if (!board_panel_is_lit()) {

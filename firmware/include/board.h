@@ -11,7 +11,7 @@ void board_ui_init(void);
 void board_ui_tick(bool can_open_settings, uint32_t now_ms);
 bool board_ui_menu_open(void);
 bool board_ui_voice_key_allowed(void);
-bool board_ui_voice_touch_down(void);
+bool board_ui_voice_pulse(void);
 #ifdef ESP_PLATFORM
 esp_err_t board_brightness_save(uint8_t level);
 #endif

@@ -108,6 +108,25 @@ recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, unsigned points, int 
   return (recorder_ui_command_t){0};
 }
 
+recorder_ui_command_kind_t recorder_ui_core_voice_input(recorder_ui_t *ui, bool power_pressed,
+    bool action_available, bool recording, recorder_ui_command_kind_t touch_command, uint32_t now_ms) {
+  enum { SIMULTANEOUS_INPUT_MS = 150 };
+  const bool power = power_pressed && action_available && (!ui->shade || recording);
+  if (power && ui->touch == RECORDER_TOUCH_VOICE) ui->tap_moved = true;
+  if (!power && touch_command != RECORDER_UI_VOICE_TAP) return RECORDER_UI_NONE;
+
+  const recorder_ui_command_kind_t source = power ? RECORDER_UI_POWER_KEY : RECORDER_UI_VOICE_TAP;
+  const uint32_t contact_start = power ? now_ms : ui->touch_ms;
+  if (ui->last_voice_input != RECORDER_UI_NONE && source != ui->last_voice_input &&
+      (now_ms - ui->last_voice_input_ms < SIMULTANEOUS_INPUT_MS ||
+       contact_start - ui->last_voice_input_ms < SIMULTANEOUS_INPUT_MS))
+    return RECORDER_UI_NONE;
+
+  ui->last_voice_input = source;
+  ui->last_voice_input_ms = now_ms;
+  return source;
+}
+
 recorder_ui_command_t recorder_ui_keys(recorder_ui_t *ui, bool key1, bool key2,
                                        uint32_t now_ms, bool can_open, uint8_t brightness) {
   if (!ui->keys_sampled) {

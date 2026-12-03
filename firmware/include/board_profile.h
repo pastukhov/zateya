@@ -10,6 +10,7 @@
 #define BOARD_NAME "cores3-lite"
 #define BOARD_MODEL "CoreS3 Lite"
 #define BOARD_TOUCH_INPUT 1
+bool board_power_key_short_press(void);
 bool board_touch_read(unsigned *points, int *x, int *y);
 #define SCREEN_W 320
 #else

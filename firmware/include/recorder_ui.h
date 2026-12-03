@@ -44,6 +44,7 @@ typedef enum {
   RECORDER_UI_WIFI_SETUP,
   RECORDER_UI_WAKE_TOGGLE,
   RECORDER_UI_VOICE_TAP,
+  RECORDER_UI_POWER_KEY,
   RECORDER_UI_BRIGHTNESS_REVERT,
 } recorder_ui_command_kind_t;
 
@@ -71,6 +72,8 @@ typedef struct {
   bool tap_moved;
   int touch_x, touch_y;
   uint32_t touch_ms;
+  uint32_t last_voice_input_ms;
+  recorder_ui_command_kind_t last_voice_input;
   uint8_t slider_level;
   button_driver_t key1, key2;
   bool keys_sampled;
@@ -87,6 +90,8 @@ recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, unsigned points, int 
                                         uint32_t now_ms, recorder_touch_context_t context);
 recorder_ui_command_t recorder_ui_keys(recorder_ui_t *ui, bool key1, bool key2,
                                        uint32_t now_ms, bool can_open, uint8_t brightness);
+recorder_ui_command_kind_t recorder_ui_core_voice_input(recorder_ui_t *ui, bool power_pressed,
+    bool action_available, bool recording, recorder_ui_command_kind_t touch_command, uint32_t now_ms);
 bool recorder_ui_voice_key_allowed(const recorder_ui_t *ui);
 
 #endif
