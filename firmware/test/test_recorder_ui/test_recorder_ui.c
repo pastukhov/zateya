@@ -128,6 +128,19 @@ static void core_slider_previews_then_saves_one_level(void) {
   TEST_ASSERT_TRUE(ui.shade);
 }
 
+static void core_upward_swipe_from_slider_closes_without_saving(void) {
+  recorder_ui_t ui;
+  recorder_ui_init(&ui);
+  ui.shade = true;
+  const int slider_y = RECORDER_CORE_SLIDER_Y;
+  TEST_ASSERT_EQUAL(RECORDER_UI_BRIGHTNESS_PREVIEW, touch(&ui, 1, 150, slider_y, 0, core));
+  TEST_ASSERT_EQUAL(RECORDER_UI_BRIGHTNESS_REVERT, touch(&ui, 1, 160, slider_y - 48, 50, core));
+  TEST_ASSERT_FALSE(ui.shade);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 1, RECORDER_CORE_ICON_X,
+                                           RECORDER_CORE_ICON_Y, 60, core));
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 80, core));
+}
+
 static void core_setup_exposes_only_the_sd_icon(void) {
   recorder_ui_t ui;
   recorder_ui_init(&ui);
@@ -241,6 +254,7 @@ int main(void) {
   RUN_TEST(core_hold_drag_multitouch_and_wake_are_not_taps);
   RUN_TEST(core_shade_swallows_contact_and_wifi_requires_explicit_tap);
   RUN_TEST(core_slider_previews_then_saves_one_level);
+  RUN_TEST(core_upward_swipe_from_slider_closes_without_saving);
   RUN_TEST(core_setup_exposes_only_the_sd_icon);
   RUN_TEST(core_wake_row_taps_are_isolated_from_slider_and_swipe);
   RUN_TEST(stick_settings_gestures_keep_voice_edges_out_of_menu);

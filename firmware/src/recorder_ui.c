@@ -74,18 +74,19 @@ recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, unsigned points, int 
     }
     const int dx = abs(x - ui->touch_x), dy = y - ui->touch_y;
     if (dx > TAP_SLOP || abs(dy) > TAP_SLOP || area != ui->touch) ui->tap_moved = true;
+    const int travel = ui->shade ? -dy : dy;
+    if ((ui->shade || ui->touch == RECORDER_TOUCH_SHADE_GESTURE) &&
+        travel >= SHADE_SWIPE_DISTANCE && travel > dx) {
+      const bool revert = ui->touch == RECORDER_TOUCH_SLIDER;
+      ui->shade = !ui->shade;
+      ui->touch = RECORDER_TOUCH_BLOCKED;
+      return (recorder_ui_command_t){.kind = revert ? RECORDER_UI_BRIGHTNESS_REVERT : RECORDER_UI_NONE};
+    }
     if (ui->touch == RECORDER_TOUCH_SLIDER) {
       const uint8_t level = slider_level(x);
       if (began || ui->slider_level != level) {
         ui->slider_level = level;
         return (recorder_ui_command_t){RECORDER_UI_BRIGHTNESS_PREVIEW, level};
-      }
-    } else if (ui->touch == RECORDER_TOUCH_SHADE_GESTURE ||
-               (ui->shade && ui->touch != RECORDER_TOUCH_BLOCKED)) {
-      const int travel = ui->shade ? -dy : dy;
-      if (travel >= SHADE_SWIPE_DISTANCE && travel > dx) {
-        ui->shade = !ui->shade;
-        ui->touch = RECORDER_TOUCH_BLOCKED;
       }
     }
     return (recorder_ui_command_t){0};
