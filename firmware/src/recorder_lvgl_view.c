@@ -201,10 +201,8 @@ static void idle_content(const screen_render_model_t *m, int x, int y, int w,
   visibility(s_view.idle_icon, true);
   s_view.idle_icon_used = true;
 
-  const char *hint = "";
-  if (m->wake_status == 1) hint = "Скажите Затея";
-  else if (!m->touch_input) hint = m->hold_mode ? "Удерживайте" : "Нажмите";
-  label(x, y + 27 + radius * 2, w, MUTED, hint, true);
+  if (m->wake_status == 1)
+    label(x, y + 27 + radius * 2, w, MUTED, "Скажите Затея", true);
 }
 
 static bool show_idle_icon(const screen_render_model_t *m) {
@@ -249,7 +247,6 @@ static void stick_status(const screen_render_model_t *m, int width, int height) 
     label(side, 10, 71, m->wifi ? READY : MUTED, "Wi-Fi", true);
     label(side, 34, 71, m->backend_status == 200 ? READY : CAUTION, "Сервер", true);
     battery_label(m, side, 58, 71);
-    label(side, 97, 71, MUTED, m->hold_mode ? "Держите" : "Кнопка", true);
     if (show_idle_icon(m)) idle_content(m, content, 8, 149, 35);
     else state_content(m, content, 16, 149);
     return;
@@ -262,7 +259,6 @@ static void stick_status(const screen_render_model_t *m, int width, int height) 
   box(8, 176, 119, 1, RULE);
   label(4, 184, 60, m->wifi ? READY : MUTED, "Wi-Fi", true);
   label(65, 184, 65, m->backend_status == 200 ? READY : CAUTION, "Сервер", true);
-  label(4, 212, 127, MUTED, m->hold_mode ? "Удержание" : "Нажатие", true);
 }
 
 static void core_settings(const char *percent, unsigned level, bool save_failed) {
