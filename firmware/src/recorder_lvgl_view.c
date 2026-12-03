@@ -9,8 +9,6 @@
 
 LV_FONT_DECLARE(recorder_font);
 
-#include "recorder_logo.inc"
-
 enum {
   BACKGROUND = 0x101419,
   SURFACE = 0x222c36,
@@ -36,9 +34,9 @@ static struct {
   view_item_t boxes[10];
   unsigned labels_used, boxes_used;
   lv_obj_t *qr;
-  lv_obj_t *logo;
+  lv_obj_t *idle_icon;
   char qr_ssid[33];
-  bool qr_used;
+  bool qr_used, idle_icon_used;
 } s_view;
 
 static uint8_t s_qr_modules[qrcodegen_BUFFER_LEN_FOR_VERSION(3)];
@@ -120,7 +118,7 @@ static uint32_t accent(const screen_render_model_t *m) {
 static void battery_label(const screen_render_model_t *m, int x, int y, int w) {
   char power[24];
   if (m->battery_percent >= 0)
-    snprintf(power, sizeof(power), "%d%%%s", m->battery_percent, m->charging && w >= 60 ? " +" : "");
+    snprintf(power, sizeof(power), "%d%%%s", m->battery_percent, m->charging ? " +" : "");
   else
     snprintf(power, sizeof(power), "%s", m->usb ? "USB" : "-");
   label(x, y, w, m->charging ? READY : MUTED, power, true);
@@ -157,6 +155,58 @@ static void core_controls(const screen_render_model_t *m) {
             RECORDER_CORE_ACTION_H, SURFACE, TEXT, "Настройки");
 }
 
+static void icon_circle(lv_layer_t *layer, int x, int y, int radius, uint32_t color) {
+  lv_draw_rect_dsc_t circle;
+  lv_draw_rect_dsc_init(&circle);
+  circle.radius = LV_RADIUS_CIRCLE;
+  circle.bg_color = lv_color_hex(color);
+  circle.bg_opa = LV_OPA_COVER;
+  lv_area_t bounds = {x - radius, y - radius, x + radius, y + radius};
+  lv_draw_rect(layer, &circle, &bounds);
+}
+
+static void draw_idle_icon(lv_event_t *event) {
+  lv_area_t area;
+  lv_obj_get_coords(lv_event_get_target(event), &area);
+  const int radius = lv_area_get_width(&area) / 2;
+  const int x = area.x1 + radius, y = area.y1 + radius;
+  lv_layer_t *layer = lv_event_get_layer(event);
+  /* Keep the proportions and RGB565 colors of SCREEN_ICON_IDLE. */
+  const uint32_t blue = 0x7396ff, panel = 0x081829, white = 0xeff3ff;
+  icon_circle(layer, x, y, radius, blue);
+  icon_circle(layer, x, y, 32 * radius / 37, panel);
+  icon_circle(layer, x, y, 17 * radius / 37, blue);
+  icon_circle(layer, x, y, 12 * radius / 37, panel);
+  icon_circle(layer, x, y, 6 * radius / 37, blue);
+  icon_circle(layer, x - 23 * radius / 37, y, 3 * radius / 37, white);
+  icon_circle(layer, x + 23 * radius / 37, y, 3 * radius / 37, white);
+}
+
+static void idle_content(const screen_render_model_t *m, int x, int y, int w,
+                         int radius) {
+  label(x, y, w, accent(m), m->view.title, true);
+  if (!s_view.idle_icon) {
+    s_view.idle_icon = lv_obj_create(s_view.root);
+    if (!s_view.idle_icon) return;
+    lv_obj_remove_style_all(s_view.idle_icon);
+    lv_obj_remove_flag(s_view.idle_icon, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_view.idle_icon, draw_idle_icon, LV_EVENT_DRAW_MAIN, NULL);
+  }
+  lv_obj_set_size(s_view.idle_icon, radius * 2 + 1, radius * 2 + 1);
+  lv_obj_set_pos(s_view.idle_icon, x + w / 2 - radius, y + 22);
+  visibility(s_view.idle_icon, true);
+  s_view.idle_icon_used = true;
+
+  const char *hint = "";
+  if (m->wake_status == 1) hint = "Скажите Затея";
+  else if (!m->touch_input) hint = m->hold_mode ? "Удерживайте" : "Нажмите";
+  label(x, y + 27 + radius * 2, w, MUTED, hint, true);
+}
+
+static bool show_idle_icon(const screen_render_model_t *m) {
+  return m->state == STATE_IDLE && m->view.icon == SCREEN_ICON_IDLE;
+}
+
 static void state_content(const screen_render_model_t *m, int x, int y, int w) {
   label(x, y, w, accent(m), m->view.title, true);
   if (m->state == STATE_RECORDING) {
@@ -169,42 +219,19 @@ static void state_content(const screen_render_model_t *m, int x, int y, int w) {
   } else {
     const char *hint = m->view.hint;
     if (m->touch_input && m->state == STATE_PLAYING) hint = "";
-    if (m->touch_input && m->state == STATE_IDLE && m->view.icon == SCREEN_ICON_IDLE)
-      hint = m->wake_status == 1 ? "Скажите Затея" : "";
     label(x, y + 32, w, MUTED, hint, true);
   }
 }
 
-static void draw_logo(lv_event_t *event) {
-  lv_area_t bounds;
-  lv_obj_get_coords(lv_event_get_target(event), &bounds);
-  lv_draw_image_dsc_t image;
-  lv_draw_image_dsc_init(&image);
-  image.src = &s_logo_image;
-  lv_draw_image(lv_event_get_layer(event), &image, &bounds);
-}
-
-static void show_logo(int x, int y) {
-  if (!s_view.logo) {
-    s_view.logo = lv_obj_create(s_view.root);
-    if (!s_view.logo) return;
-    lv_obj_remove_style_all(s_view.logo);
-    lv_obj_remove_flag(s_view.logo, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(s_view.logo, RECORDER_LOGO_SIZE, RECORDER_LOGO_SIZE);
-    lv_obj_add_event_cb(s_view.logo, draw_logo, LV_EVENT_DRAW_MAIN, NULL);
-  }
-  lv_obj_set_pos(s_view.logo, x, y);
-}
-
 static void core_status(const screen_render_model_t *m) {
-  show_logo(16, 6);
-  label(48, 10, 58, TEXT, "Затея", false);
+  label(16, 10, 85, TEXT, "Затея", false);
   label(115, 10, 74, m->backend_status == 200 ? READY : CAUTION, "Сервер", true);
   label(193, 10, 55, m->wifi ? READY : MUTED, "Wi-Fi", true);
   battery_label(m, 253, 10, 51);
   box(16, 38, 288, 1, RULE);
   box(16, 55, 3, 104, accent(m));
-  state_content(m, 25, 62, 270);
+  if (show_idle_icon(m)) idle_content(m, 25, 51, 270, 37);
+  else state_content(m, 25, 62, 270);
   core_controls(m);
   core_footer(m);
 }
@@ -215,19 +242,19 @@ static void stick_status(const screen_render_model_t *m, int width, int height) 
     int side = left ? 5 : 163;
     int content = left ? 84 : 7;
     box(left ? 79 : 157, 8, 1, 119, RULE);
-    show_logo(side + 23, 3);
-    label(side, 31, 71, m->wifi ? READY : MUTED, "Wi-Fi", true);
-    label(side, 53, 71, m->backend_status == 200 ? READY : CAUTION, "Сервер", true);
-    battery_label(m, side, 75, 71);
-    label(side, 102, 71, MUTED, m->hold_mode ? "Держите" : "Кнопка", true);
-    state_content(m, content, 16, 149);
+    label(side, 10, 71, m->wifi ? READY : MUTED, "Wi-Fi", true);
+    label(side, 34, 71, m->backend_status == 200 ? READY : CAUTION, "Сервер", true);
+    battery_label(m, side, 58, 71);
+    label(side, 97, 71, MUTED, m->hold_mode ? "Держите" : "Кнопка", true);
+    if (show_idle_icon(m)) idle_content(m, content, 8, 149, 35);
+    else state_content(m, content, 16, 149);
     return;
   }
-  show_logo(5, 6);
-  label(32, 10, 52, TEXT, "Затея", false);
-  battery_label(m, 83, 10, 51);
+  label(4, 10, 53, TEXT, "Затея", false);
+  battery_label(m, 82, 10, 49);
   box(8, 36, 119, 1, RULE);
-  state_content(m, 6, 60, 123);
+  if (show_idle_icon(m)) idle_content(m, 6, 48, 123, 32);
+  else state_content(m, 6, 60, 123);
   box(8, 176, 119, 1, RULE);
   label(4, 184, 60, m->wifi ? READY : MUTED, "Wi-Fi", true);
   label(65, 184, 65, m->backend_status == 200 ? READY : CAUTION, "Сервер", true);
@@ -388,7 +415,7 @@ void recorder_lvgl_view(const screen_render_model_t *m, int width, int height) {
     lv_obj_set_style_bg_color(root, lv_color_hex(BACKGROUND), 0);
   }
   s_view.labels_used = s_view.boxes_used = 0;
-  s_view.qr_used = false;
+  s_view.qr_used = s_view.idle_icon_used = false;
 
   if (m->settings_menu) {
     screen_brightness_t brightness = {0};
@@ -410,5 +437,5 @@ void recorder_lvgl_view(const screen_render_model_t *m, int width, int height) {
   for (unsigned i = s_view.boxes_used; i < sizeof(s_view.boxes) / sizeof(s_view.boxes[0]); ++i)
     visibility(s_view.boxes[i].obj, false);
   visibility(s_view.qr, s_view.qr_used);
-  visibility(s_view.logo, !m->setup && !m->settings_menu);
+  visibility(s_view.idle_icon, s_view.idle_icon_used);
 }
