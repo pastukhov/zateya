@@ -1,5 +1,6 @@
 #include "voice_config_httpd.h"
 #include "board_profile.h"
+#include "board.h"
 #include "screen_brightness.h"
 #include "voice_mdns.h"
 #include "voice_diagnostics.h"
@@ -146,7 +147,7 @@ static const char k_html[] =
   "<b>Экран</b>\n"
   "<label for='brightness-level'>Яркость подсветки</label>\n"
   "<div class='row'>\n"
-  "<select id='brightness-level' aria-describedby='brightness-status'>\n"
+  "<select id='brightness-level' aria-describedby='brightness-status' onchange='brightnessEdited=true'>\n"
   "<option value='0'>100%</option><option value='1'>60%</option>\n"
   "<option value='2'>30%</option><option value='3'>10%</option>\n"
   "<option value='4'>5%</option><option value='5'>2%</option>\n"
@@ -298,6 +299,7 @@ static const char k_html[] =
   "    $('status').textContent=j.wifi_connected?'Wi-Fi подключён · '+(j.active_ssid||'')+' · '+j.ip:'Точка доступа для настройки · '+j.ap_ip;\n"
   "  }catch(e){$('status').textContent='Не удалось получить состояние';}\n"
   "}\n"
+  "let brightnessEdited=false;\n"
   "async function saveBrightness(){\n"
   "  const control=$('brightness-control'),button=$('brightness-save');\n"
   "  if(!control||control.hidden||button.disabled)return;\n"
@@ -307,7 +309,7 @@ static const char k_html[] =
   "  try{\n"
   "    const response=await fetch('/config/brightness',{method:'POST',headers:{'X-Zateya-Setup':'1'},body:level});\n"
   "    if(!response.ok)throw new Error('brightness save failed');\n"
-  "    status.textContent='Яркость сохранена.';\n"
+  "    brightnessEdited=false;status.textContent='Яркость сохранена.';\n"
   "  }catch(e){status.textContent='Не удалось сохранить яркость. Повторите попытку.';}\n"
   "  finally{button.disabled=false;}\n"
   "}\n"
@@ -362,7 +364,8 @@ static const char k_html[] =
   "}\n"
   "async function loadDiag(){try{const r=await fetch('/api/diagnostics',{cache:'no-store'});if(!r.ok)throw Error();const j=await r.json();$('diagnostics').textContent=JSON.stringify(j,null,2);return j;}catch(e){$('diagnostics').textContent='Не удалось получить отчёт';return null;}}\n"
   "async function downloadDiag(){const j=await loadDiag();if(!j)return;const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(j,null,2)],{type:'application/json'}));a.download='zateya-diagnostics.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}\n"
-  "async function refreshStatus(){try{const j=await(await fetch('/config')).json();$('status').textContent=j.wifi_connected?'Wi‑Fi подключён · '+(j.active_ssid||'')+' · '+j.ip:'Точка доступа для настройки · '+j.ap_ip;}catch(e){}}load();scanWifi();setInterval(refreshStatus,3000);</script>\n"
+  "function refreshBrightness(j){const control=$('brightness-control'),level=$('brightness-level');if(control&&!control.hidden&&!$('brightness-save').disabled&&!brightnessEdited&&Number.isInteger(j.brightness_level)&&/^[0-5]$/.test(String(j.brightness_level)))level.value=String(j.brightness_level); }\n"
+  "async function refreshStatus(){try{const j=await(await fetch('/config')).json();refreshBrightness(j);$('status').textContent=j.wifi_connected?'Wi‑Fi подключён · '+(j.active_ssid||'')+' · '+j.ip:'Точка доступа для настройки · '+j.ap_ip;}catch(e){}}load();scanWifi();setInterval(refreshStatus,3000);</script>\n"
   "</body>\n"
   "</html>\n";
 
@@ -446,7 +449,7 @@ static esp_err_t h_config_get(httpd_req_t *req) {
   size_t used = strlen(body) - 1; // Extend the allowlisted metadata object.
 #ifdef VOICE_BOARD_CORES3_LITE
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"brightness_level\":%u",
-                          (unsigned)voice_settings_load_brightness());
+                          (unsigned)board_brightness_saved());
 #endif
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"wifi_networks\":[");
   for (int i = 0; i < VOICE_WIFI_PROFILE_COUNT; ++i) {
@@ -488,11 +491,10 @@ static esp_err_t h_brightness_post(httpd_req_t *req) {
     httpd_resp_set_status(req, "400 Bad Request");
     return send_json(req, "{\"ok\":false,\"error\":\"invalid brightness level\"}");
   }
-  if (voice_settings_save_brightness(level) != ESP_OK) {
+  if (board_brightness_save(level) != ESP_OK) {
     httpd_resp_set_status(req, "500 Internal Server Error");
     return send_json(req, "{\"ok\":false,\"error\":\"brightness save failed\"}");
   }
-  board_panel_request_brightness(level);
   return send_json(req, "{\"ok\":true}");
 }
 #endif

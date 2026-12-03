@@ -106,13 +106,13 @@ static bool text(canvas_t *c,const char *s,int cx,int y,int max_width,screen_fon
 enum {
   CORE_WIDTH = 320,
   CORE_HEIGHT = 240,
-  CORE_ACTION_X = 16,
-  CORE_ACTION_Y = 174,
-  CORE_ACTION_W = 175,
-  CORE_ACTION_H = 44,
-  CORE_SETUP_X = 200,
+  CORE_ACTION_X = RECORDER_CORE_ACTION_X,
+  CORE_ACTION_Y = RECORDER_CORE_ACTION_Y,
+  CORE_ACTION_W = RECORDER_CORE_ACTION_W,
+  CORE_ACTION_H = RECORDER_CORE_ACTION_H,
+  CORE_SETUP_X = RECORDER_CORE_SETTINGS_X,
   CORE_SETUP_Y = 174,
-  CORE_SETUP_W = 104,
+  CORE_SETUP_W = RECORDER_CORE_SETTINGS_W,
   CORE_SETUP_H = 44,
 };
 
@@ -170,7 +170,7 @@ const char *screen_ui_core_action(const screen_render_model_t *m) {
 }
 
 bool screen_ui_core_settings(const screen_render_model_t *m) {
-  return !m->setup && (m->state == STATE_ERROR || (m->state == STATE_IDLE && m->wake_status < 2));
+  return m->state == STATE_ERROR || (m->state == STATE_IDLE && m->wake_status < 2);
 }
 
 static bool core_action_button(canvas_t *c, const screen_render_model_t *m) {

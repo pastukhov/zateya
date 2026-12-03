@@ -330,3 +330,19 @@ test('brightness is unavailable without CoreS3 metadata and reports save errors'
   await core.context.saveBrightness();
   assert.match(core.elements['brightness-status'].textContent, /не удалось/i);
 });
+
+test('locally saved brightness refreshes in the portal without discarding a pending selection', async () => {
+  const config = {brightness_level:2};
+  const {elements,context,intervals} = await openSetupPage(config);
+  const control = elements['brightness-level'];
+
+  config.brightness_level = 4;
+  for (const refresh of intervals) await refresh();
+  assert.equal(control.value, '4');
+
+  control.value = '5';
+  runInNewContext('brightnessEdited = true', context);
+  config.brightness_level = 3;
+  for (const refresh of intervals) await refresh();
+  assert.equal(control.value, '5');
+});

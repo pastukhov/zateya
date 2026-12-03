@@ -53,3 +53,8 @@ CONFIG_AUDIO_ENCODER_LC3_SUPPORT=n
 
 # Both configured SNTP servers must fit in lwIP server storage.
 CONFIG_LWIP_SNTP_MAX_SERVERS=2
+
+# Recorder screen uses LVGL's software renderer and a six-line RGB565 buffer.
+CONFIG_LV_CONF_MINIMAL=y
+CONFIG_LV_MEM_SIZE_KILOBYTES=16
+CONFIG_LV_USE_LABEL=y

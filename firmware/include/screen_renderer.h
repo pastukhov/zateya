@@ -3,10 +3,13 @@
 #include "screen_ui.h"
 #include "screen_orientation.h"
 #include "voice_offline.h"
+#include "recorder_ui.h"
 typedef struct {
  screen_ui_view_t view; state_t state; int phase, backend_status, battery_percent;
  bool wifi, usb, charging, setup, hold_mode; unsigned wake_status;
- bool touch_input, touch_ready;
+ bool touch_input, touch_ready, settings_menu, brightness_save_failed;
+ recorder_ui_focus_t focus;
+ uint8_t brightness_level;
  voice_offline_view_t offline;
  const char *ssid, *device_id;
  screen_recording_timer_t timer;

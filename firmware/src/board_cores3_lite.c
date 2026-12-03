@@ -1,4 +1,5 @@
 #include "board_cores3_lite.h"
+#include "board.h"
 #include "board_profile.h"
 #include "hardware.h"
 #include "power_policy.h"
@@ -53,15 +54,6 @@ static bool s_battery_charging;
 static bool s_backlight_on;
 static _Atomic unsigned s_requested_brightness = SCREEN_BRIGHTNESS_LEVEL_COUNT;
 static unsigned s_applied_brightness;
-static screen_touch_area_t s_contact;
-static bool s_action_enabled;
-static bool s_setup_enabled;
-
-void board_panel_controls(bool action, bool setup) {
-  s_action_enabled = action;
-  s_setup_enabled = setup;
-}
-
 static esp_err_t read_reg(i2c_master_dev_handle_t dev, uint8_t reg,
                           uint8_t *value, size_t size) {
   return i2c_master_transmit_receive(dev, &reg, 1, value, size, 15);
@@ -263,7 +255,7 @@ static esp_err_t panel_init(void) {
   ESP_RETURN_ON_ERROR(lcd_command(0x29, NULL, 0), TAG, "LCD on");
   if (s_requested_brightness == SCREEN_BRIGHTNESS_LEVEL_COUNT) {
     unsigned expected = SCREEN_BRIGHTNESS_LEVEL_COUNT;
-    unsigned saved = voice_settings_load_brightness();
+    unsigned saved = board_brightness_saved();
     (void)atomic_compare_exchange_strong(&s_requested_brightness, &expected, saved);
   }
   ESP_LOGI(TAG, "LCD ILI9342%c, touch firmware 0x%02x", panel_e ? 'E' : 'C', touch_firmware);
@@ -285,52 +277,44 @@ bool board_panel_init(void) {
   return true;
 }
 
-void board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation) {
+void board_panel_flush(screen_partial_rect_t area, uint16_t *pixels, screen_rotation_t rotation) {
   (void)rotation;
+  const uint8_t columns[] = {area.x1 >> 8, area.x1, area.x2 >> 8, area.x2};
+  const uint8_t rows[] = {area.y1 >> 8, area.y1, area.y2 >> 8, area.y2};
+  const uint8_t set_columns = 0x2a, set_rows = 0x2b, write = 0x2c;
+  size_t pixel_count = (area.x2 - area.x1 + 1) * (area.y2 - area.y1 + 1);
+  for (size_t i = 0; i < pixel_count; ++i)
+    pixels[i] = __builtin_bswap16(pixels[i]);
 
-  const uint8_t cols[] = {0, 0, (SCREEN_W - 1) >> 8, (SCREEN_W - 1) & 0xff};
-  const uint8_t rows[] = {0, 0, 0, SCREEN_H - 1};
-  if (lcd_command(0x2a, cols, sizeof(cols)) != ESP_OK ||
-      lcd_command(0x2b, rows, sizeof(rows)) != ESP_OK) return;
-
+  /* Hold the shared SPI bus for the entire D/C output interval. SD can run
+   * between LVGL rectangles with GPIO35 restored to MISO input. */
   if (spi_device_acquire_bus(s_lcd, portMAX_DELAY) != ESP_OK) return;
   lcd_select(true);
-  uint8_t write = 0x2c;
-  esp_err_t err = lcd_transfer(false, &write, 1);
-  uint8_t row[SCREEN_W * 2] __attribute__((aligned(4)));
-  for (int y = 0; y < SCREEN_H && err == ESP_OK; ++y) {
-    for (int x = 0; x < SCREEN_W; ++x) {
-      uint16_t pixel = *pixels++;
-      row[x * 2] = pixel >> 8;
-      row[x * 2 + 1] = pixel;
-    }
-    err = lcd_transfer(true, row, sizeof(row));
-  }
+  esp_err_t err = lcd_transfer(false, &set_columns, 1);
+  if (err == ESP_OK) err = lcd_transfer(true, columns, sizeof(columns));
+  if (err == ESP_OK) err = lcd_transfer(false, &set_rows, 1);
+  if (err == ESP_OK) err = lcd_transfer(true, rows, sizeof(rows));
+  if (err == ESP_OK) err = lcd_transfer(false, &write, 1);
+  if (err == ESP_OK) err = lcd_transfer(true, pixels, pixel_count * sizeof(*pixels));
   lcd_select(false);
   spi_device_release_bus(s_lcd);
+  if (err != ESP_OK) ESP_LOGW(TAG, "LCD partial transfer: %s", esp_err_to_name(err));
 }
 
-bool hw_button_raw(void) {
+bool board_touch_read(bool *down, int *x, int *y) {
   if (!s_board_ready) return false;
   uint8_t sample[5];
-  if (read_reg(s_touch, 0x02, sample, sizeof(sample)) == ESP_OK) {
-    unsigned num_points = sample[0] & 0x0f;
-    unsigned x = ((sample[1] & 0x0f) << 8) | sample[2];
-    unsigned y = ((sample[3] & 0x0f) << 8) | sample[4];
-    /* Multi-touch counts as contact but cannot start an action. A failed
-     * I2C read keeps the last contact, avoiding a fabricated release. */
-    screen_touch_area_t next = screen_ui_touch_area(s_contact, num_points != 0,
-                                                    num_points == 1 ? x : SCREEN_W, y);
-    if (s_contact == SCREEN_TOUCH_NONE &&
-        ((next == SCREEN_TOUCH_ACTION && !s_action_enabled) ||
-         (next == SCREEN_TOUCH_SETUP && !s_setup_enabled)))
-      next = SCREEN_TOUCH_OTHER;
-    s_contact = next;
-  }
-  return s_contact == SCREEN_TOUCH_ACTION;
+  if (read_reg(s_touch, 0x02, sample, sizeof(sample)) != ESP_OK) return false;
+  unsigned points = sample[0] & 0x0f;
+  *down = points != 0;
+  /* Multitouch keeps a contact but cannot start an action. */
+  *x = points == 1 ? ((sample[1] & 0x0f) << 8) | sample[2] : SCREEN_W;
+  *y = ((sample[3] & 0x0f) << 8) | sample[4];
+  return true;
 }
 
-/* SD is accessed only by the queue service once the display owns SPI3. */
+bool hw_button_raw(void) { return board_ui_voice_touch_down(); }
+
 static void sd_release_cs(void) {
   gpio_set_level(SD_CS, 1);
   gpio_set_direction(SD_CS, GPIO_MODE_OUTPUT);
@@ -379,17 +363,13 @@ bool board_cores3_lite_sd_unmount(const char *mount_path) {
 }
 
 bool board_panel_is_ready(void) { return s_panel_ready; }
+bool board_panel_is_lit(void) { return s_backlight_on; }
 bool board_usb_powered(void) { return s_usb_powered; }
 int board_battery_percent(void) { return s_battery_percent; }
 bool board_battery_charging(void) { return s_battery_charging; }
 screen_rotation_t board_panel_rotation(void) { return SCREEN_ROTATION_0; }
 
-bool board_setup_pressed(void) {
-  return s_contact == SCREEN_TOUCH_SETUP;
-}
-
-void board_power_idle_tick(bool busy, bool setup_pressed, uint32_t now_ms, uint32_t timeout_ms) {
-  (void)setup_pressed;
+void board_power_idle_tick(bool busy, bool user_active, uint32_t now_ms, uint32_t timeout_ms) {
   static power_policy_t policy;
   static uint32_t last_poll;
   static bool battery_only;
@@ -408,7 +388,7 @@ void board_power_idle_tick(bool busy, bool setup_pressed, uint32_t now_ms, uint3
         read_reg(s_axp, 0x01, &charge, 1) == ESP_OK && (charge & 0x60) == 0x20;
   }
   bool standby = power_policy_should_sleep(&policy, now_ms, battery_only,
-                                           busy || s_contact != SCREEN_TOUCH_NONE, timeout_ms);
+                                           busy || user_active, timeout_ms);
   unsigned requested = s_requested_brightness;
   static uint32_t retry_at;
   if ((!retry_at || (int32_t)(now_ms - retry_at) >= 0) &&

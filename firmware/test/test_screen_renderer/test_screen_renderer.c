@@ -182,7 +182,7 @@ static void test_core_layout_pairs_visible_actions_and_touch_areas(void) {
   TEST_ASSERT_NULL(screen_ui_core_action(&m));
   m.setup = true;
   TEST_ASSERT_TRUE(screen_render(screen, 320, 240, &m));
-  TEST_ASSERT_FALSE(screen_ui_core_settings(&m));
+  TEST_ASSERT_TRUE(screen_ui_core_settings(&m));
   TEST_ASSERT_EQUAL_HEX16(0xffff, screen[58 * 320 + 16]);
 
   screen_touch_area_t area = screen_ui_touch_area(SCREEN_TOUCH_NONE, true, 15, 174);

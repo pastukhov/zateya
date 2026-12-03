@@ -1,4 +1,5 @@
 #include "board_sticks3.h"
+#include "board.h"
 #include "board_profile.h"
 #include "board_orientation.h"
 #include "hardware.h"
@@ -17,9 +18,11 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <stdatomic.h>
 
 static const char *TAG = "sticks3";
-static screen_brightness_t s_brightness;
+static _Atomic unsigned s_requested_brightness = SCREEN_BRIGHTNESS_LEVEL_COUNT;
+static unsigned s_applied_brightness;
 static i2c_master_bus_handle_t s_power_bus;
 static i2c_master_dev_handle_t s_pm1;
 /* Hold peripheral outputs low while their power rail is off. */
@@ -167,8 +170,11 @@ bool board_panel_init(void) {
     .timer_num = LEDC_TIMER_0, .freq_hz = 5000, .clk_cfg = LEDC_AUTO_CLK,
   };
   ESP_ERROR_CHECK(ledc_timer_config(&timer));
-  screen_brightness_restore(&s_brightness, voice_settings_load_brightness());
-  unsigned percent = screen_brightness_percent(&s_brightness);
+  s_applied_brightness = board_brightness_saved();
+  unsigned expected = SCREEN_BRIGHTNESS_LEVEL_COUNT;
+  (void)atomic_compare_exchange_strong(&s_requested_brightness, &expected, s_applied_brightness);
+  const screen_brightness_t brightness = {.level = s_applied_brightness};
+  unsigned percent = screen_brightness_percent(&brightness);
   ledc_channel_config_t backlight = {
     .gpio_num = BOARD_LCD_BL_GPIO, .speed_mode = LEDC_LOW_SPEED_MODE,
     .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0,
@@ -180,19 +186,20 @@ bool board_panel_init(void) {
   return true;
 }
 /* Called only by the main loop; never sleep during a voice worker. */
-void board_power_idle_tick(bool busy, bool key2, uint32_t now_ms, uint32_t timeout_ms) {
+void board_power_idle_tick(bool busy, bool user_active, uint32_t now_ms, uint32_t timeout_ms) {
   static power_policy_t policy;
   static uint32_t last_poll;
   static int last_source = -1;
-  if (s_lcd_ready && screen_brightness_tick(&s_brightness, key2, now_ms)) {
-    unsigned percent = screen_brightness_percent(&s_brightness);
-    ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1023 * percent / 100));
-    ESP_ERROR_CHECK(ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0));
-    esp_err_t saved = voice_settings_save_brightness((uint8_t)s_brightness.level);
-    if (saved != ESP_OK) ESP_LOGE(TAG, "Cannot save backlight: %s", esp_err_to_name(saved));
-    ESP_LOGI(TAG, "Backlight: %u%%; saved=%d", percent, saved == ESP_OK);
+  unsigned requested = s_requested_brightness;
+  if (s_lcd_ready && requested != s_applied_brightness) {
+    const screen_brightness_t brightness = {.level = requested};
+    unsigned percent = screen_brightness_percent(&brightness);
+    esp_err_t err = ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1023 * percent / 100);
+    if (err == ESP_OK) err = ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    if (err == ESP_OK) s_applied_brightness = requested;
+    else ESP_LOGW(TAG, "Backlight update: %s", esp_err_to_name(err));
   }
-  bool key_pressed = hw_button_raw() || key2;
+  bool key_pressed = user_active;
   if (busy || key_pressed) power_policy_reset(&policy, now_ms);
   if ((uint32_t)(now_ms - last_poll) < 1000) return;
   last_poll = now_ms;
@@ -273,18 +280,22 @@ void board_power_idle_tick(bool busy, bool key2, uint32_t now_ms, uint32_t timeo
   esp_deep_sleep_start();
 }
 
-void board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation) {
+void board_panel_request_brightness(uint8_t level) { s_requested_brightness = level; }
+
+void board_panel_flush(screen_partial_rect_t area, uint16_t *pixels, screen_rotation_t rotation) {
+  screen_partial_rect_t panel = screen_partial_panel_rect(area, rotation);
   uint8_t row[SCREEN_W * 2];
-  uint8_t area[4] = {0, 52, 0, 186};
-  lcd_cmd(0x2A); lcd_data(area, sizeof(area));
-  area[0] = 0; area[1] = 40; area[2] = 1; area[3] = 23;
-  lcd_cmd(0x2B); lcd_data(area, sizeof(area)); lcd_cmd(0x2C);
-  for (int y = 0; y < SCREEN_H; ++y) {
-    for (int x = 0; x < SCREEN_W; ++x) {
-      uint16_t c = pixels[screen_orientation_index(rotation,x,y)];
-      row[x * 2] = (uint8_t)(c >> 8); row[x * 2 + 1] = (uint8_t)c;
-    }
-    lcd_data(row, sizeof(row));
+  const unsigned x1 = panel.x1 + 52, x2 = panel.x2 + 52;
+  const unsigned y1 = panel.y1 + 40, y2 = panel.y2 + 40;
+  const uint8_t columns[] = {x1 >> 8, x1, x2 >> 8, x2};
+  const uint8_t rows[] = {y1 >> 8, y1, y2 >> 8, y2};
+  lcd_cmd(0x2a); lcd_data(columns, sizeof(columns));
+  lcd_cmd(0x2b); lcd_data(rows, sizeof(rows));
+  lcd_cmd(0x2c);
+  for (int y = panel.y1; y <= panel.y2; ++y) {
+    screen_partial_panel_row(row, pixels, area.x2 - area.x1 + 1,
+                             area.y2 - area.y1 + 1, y - panel.y1, rotation);
+    lcd_data(row, (panel.x2 - panel.x1 + 1) * 2);
   }
 }
 
@@ -305,6 +316,7 @@ bool hw_button_raw(void) {
 
 bool board_setup_pressed(void) { return gpio_get_level(BOARD_KEY2_GPIO) == 0; }
 bool board_panel_is_ready(void) { return s_lcd_ready; }
+bool board_panel_is_lit(void) { return s_lcd_ready; }
 bool board_usb_powered(void) { return s_usb_powered; }
 int board_battery_percent(void) { return s_battery_percent; }
 bool board_battery_charging(void) { return s_battery_charging; }

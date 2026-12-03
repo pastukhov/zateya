@@ -1,0 +1,386 @@
+#include "screen_renderer.h"
+#include "recorder_ui.h"
+#include "screen_brightness.h"
+#include "vendor/qrcodegen.h"
+#include "lvgl.h"
+
+#include <stdio.h>
+#include <string.h>
+
+LV_FONT_DECLARE(recorder_font);
+
+enum {
+  BACKGROUND = 0x101419,
+  SURFACE = 0x222c36,
+  RULE = 0x323d49,
+  TEXT = 0xf0f4f8,
+  MUTED = 0xa6b5c3,
+  READY = 0x81dca7,
+  CAUTION = 0xffc475,
+  ERROR = 0xff8a91,
+  QR_MODULES = 37,
+  QR_SIZE = QR_MODULES * 3,
+};
+
+typedef struct {
+  lv_obj_t *obj;
+  int x, y, w, h;
+  uint32_t color;
+} view_item_t;
+
+static struct {
+  lv_obj_t *root;
+  view_item_t labels[15];
+  view_item_t boxes[10];
+  unsigned labels_used, boxes_used;
+  lv_obj_t *qr;
+  char qr_ssid[33];
+  bool qr_used;
+} s_view;
+
+static uint8_t s_qr_modules[qrcodegen_BUFFER_LEN_FOR_VERSION(3)];
+
+static void visibility(lv_obj_t *obj, bool visible) {
+  if (!obj || visible == !lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return;
+  if (visible) lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void place(view_item_t *item, int x, int y, int w, int h) {
+  if (item->x != x || item->y != y) {
+    lv_obj_set_pos(item->obj, x, y);
+    item->x = x;
+    item->y = y;
+  }
+  if (item->w != w || item->h != h) {
+    lv_obj_set_size(item->obj, w, h);
+    item->w = w;
+    item->h = h;
+  }
+}
+
+static void label(int x, int y, int w, uint32_t color, const char *text, bool center) {
+  if (!text || !*text || s_view.labels_used == sizeof(s_view.labels) / sizeof(s_view.labels[0]))
+    return;
+  view_item_t *item = &s_view.labels[s_view.labels_used++];
+  if (!item->obj) {
+    item->obj = lv_label_create(s_view.root);
+    if (!item->obj) return;
+    lv_obj_set_style_text_font(item->obj, &recorder_font, 0);
+    lv_obj_set_style_text_line_space(item->obj, 2, 0);
+  }
+  place(item, x, y, w, LV_SIZE_CONTENT);
+  if (item->color != color) {
+    lv_obj_set_style_text_color(item->obj, lv_color_hex(color), 0);
+    item->color = color;
+  }
+  const lv_text_align_t align = center ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT;
+  if (lv_obj_get_style_text_align(item->obj, 0) != align)
+    lv_obj_set_style_text_align(item->obj, align, 0);
+  if (strcmp(lv_label_get_text(item->obj), text)) lv_label_set_text(item->obj, text);
+  visibility(item->obj, true);
+}
+
+static void box(int x, int y, int w, int h, uint32_t color) {
+  if (w <= 0 || h <= 0 || s_view.boxes_used == sizeof(s_view.boxes) / sizeof(s_view.boxes[0]))
+    return;
+  view_item_t *item = &s_view.boxes[s_view.boxes_used++];
+  if (!item->obj) {
+    item->obj = lv_obj_create(s_view.root);
+    if (!item->obj) return;
+    lv_obj_remove_style_all(item->obj);
+    lv_obj_remove_flag(item->obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_opa(item->obj, LV_OPA_COVER, 0);
+  }
+  place(item, x, y, w, h);
+  if (item->color != color) {
+    lv_obj_set_style_bg_color(item->obj, lv_color_hex(color), 0);
+    item->color = color;
+  }
+  const int index = (int)s_view.boxes_used - 1;
+  if (lv_obj_get_index(item->obj) != index) lv_obj_move_to_index(item->obj, index);
+  visibility(item->obj, true);
+}
+
+static void control(int x, int y, int w, int h, uint32_t bg, uint32_t fg, const char *title) {
+  box(x, y, w, h, bg);
+  label(x + 2, y + (h - recorder_font.line_height) / 2, w - 4, fg, title, true);
+}
+
+static uint32_t accent(const screen_render_model_t *m) {
+  if (m->state == STATE_ERROR || m->state == STATE_RECORDING) return ERROR;
+  if (m->state == STATE_PLAYING) return 0x93caff;
+  if (m->state == STATE_PROCESSING || m->backend_status != 200) return CAUTION;
+  return READY;
+}
+
+static void battery_label(const screen_render_model_t *m, int x, int y, int w) {
+  char power[24];
+  if (m->battery_percent >= 0)
+    snprintf(power, sizeof(power), "%d%%%s", m->battery_percent, m->charging ? " +" : "");
+  else
+    snprintf(power, sizeof(power), "%s", m->usb ? "USB" : "-");
+  label(x, y, w, m->charging ? READY : MUTED, power, true);
+}
+
+static void core_footer(const screen_render_model_t *m) {
+  const char *notice = m->device_id;
+  uint32_t color = MUTED;
+  if (m->offline.just_saved) {
+    notice = "Сохранено на SD";
+    color = READY;
+  } else if (m->offline.storage_error) {
+    notice = "Ошибка SD";
+    color = ERROR;
+  } else if (m->offline.delivery_blocked) {
+    notice = "Нет подтверждения";
+    color = CAUTION;
+  }
+  label(16, 220, 180, color, notice, false);
+  if (m->offline.card_ready || m->offline.pending) {
+    char pending[33];
+    snprintf(pending, sizeof(pending), "В очереди %u", m->offline.pending);
+    label(190, 220, 114, MUTED, pending, true);
+  }
+}
+
+static void core_controls(const screen_render_model_t *m) {
+  const char *action = screen_ui_core_action(m);
+  if (action)
+    control(RECORDER_CORE_ACTION_X, RECORDER_CORE_ACTION_Y, RECORDER_CORE_ACTION_W,
+            RECORDER_CORE_ACTION_H, accent(m), BACKGROUND, action);
+  if (screen_ui_core_settings(m))
+    control(RECORDER_CORE_SETTINGS_X, RECORDER_CORE_ACTION_Y, RECORDER_CORE_SETTINGS_W,
+            RECORDER_CORE_ACTION_H, SURFACE, TEXT, "Настройки");
+}
+
+static void state_content(const screen_render_model_t *m, int x, int y, int w) {
+  label(x, y, w, accent(m), m->view.title, true);
+  if (m->state == STATE_RECORDING) {
+    const uint32_t warning = m->timer.warning == SCREEN_RECORDING_FIVE_SECONDS ? ERROR :
+                             m->timer.warning == SCREEN_RECORDING_TEN_SECONDS ? CAUTION : TEXT;
+    label(x, y + 34, w, warning, m->timer.text, true);
+    label(x, y + 62, w, MUTED, "До конца", true);
+    if (!m->touch_input)
+      label(x, y + 87, w, MUTED, m->hold_mode ? "Отпустите" : "Нажмите", true);
+  } else {
+    const char *hint = m->view.hint;
+    if (m->touch_input && m->state == STATE_PLAYING) hint = "";
+    if (m->touch_input && m->state == STATE_IDLE && m->view.icon == SCREEN_ICON_IDLE)
+      hint = m->wake_status == 1 ? "Скажите Затея" : "";
+    label(x, y + 32, w, MUTED, hint, true);
+  }
+}
+
+static void core_status(const screen_render_model_t *m) {
+  label(16, 10, 85, TEXT, "Затея", false);
+  label(115, 10, 74, m->backend_status == 200 ? READY : CAUTION, "Сервер", true);
+  label(193, 10, 55, m->wifi ? READY : MUTED, "Wi-Fi", true);
+  battery_label(m, 253, 10, 51);
+  box(16, 38, 288, 1, RULE);
+  box(16, 55, 3, 104, accent(m));
+  state_content(m, 25, 62, 270);
+  core_controls(m);
+  core_footer(m);
+}
+
+static void stick_status(const screen_render_model_t *m, int width, int height) {
+  if (width > height) {
+    bool left = m->rotation == SCREEN_ROTATION_270;
+    int side = left ? 5 : 163;
+    int content = left ? 84 : 7;
+    box(left ? 79 : 157, 8, 1, 119, RULE);
+    label(side, 10, 71, m->wifi ? READY : MUTED, "Wi-Fi", true);
+    label(side, 34, 71, m->backend_status == 200 ? READY : CAUTION, "Сервер", true);
+    battery_label(m, side, 58, 71);
+    label(side, 97, 71, MUTED, m->hold_mode ? "Держите" : "Кнопка", true);
+    state_content(m, content, 16, 149);
+    return;
+  }
+  label(4, 10, 53, TEXT, "Затея", false);
+  battery_label(m, 82, 10, 49);
+  box(8, 36, 119, 1, RULE);
+  state_content(m, 6, 60, 123);
+  box(8, 176, 119, 1, RULE);
+  label(4, 184, 60, m->wifi ? READY : MUTED, "Wi-Fi", true);
+  label(65, 184, 65, m->backend_status == 200 ? READY : CAUTION, "Сервер", true);
+  label(4, 212, 127, MUTED, m->hold_mode ? "Удержание" : "Нажатие", true);
+}
+
+static void core_settings(const char *percent, unsigned level, bool save_failed) {
+  label(16, 10, 288, TEXT, "Настройки", false);
+  box(16, 37, 288, 1, RULE);
+  label(16, 53, 214, TEXT, "Яркость экрана", false);
+  label(231, 53, 73, READY, percent, true);
+  int marker = RECORDER_CORE_SLIDER_X + (SCREEN_BRIGHTNESS_LEVEL_COUNT - 1 - level) *
+              RECORDER_CORE_SLIDER_W / (SCREEN_BRIGHTNESS_LEVEL_COUNT - 1);
+  box(RECORDER_CORE_SLIDER_X, 112, RECORDER_CORE_SLIDER_W + 1, 6, RULE);
+  if (marker > RECORDER_CORE_SLIDER_X)
+    box(RECORDER_CORE_SLIDER_X, 113, marker - RECORDER_CORE_SLIDER_X, 4, READY);
+  box(marker - 5, 105, 11, 20, READY);
+  if (save_failed) label(16, 143, 288, ERROR, "Не удалось сохранить яркость", true);
+  control(16, RECORDER_CORE_ACTION_Y, 108, RECORDER_CORE_ACTION_H, SURFACE, TEXT, "Назад");
+  control(134, RECORDER_CORE_ACTION_Y, 170, RECORDER_CORE_ACTION_H, SURFACE, TEXT, "Настройка Wi-Fi");
+}
+
+static void stick_settings(const screen_render_model_t *m, int width, int height, const char *percent) {
+  const bool wide = width > height;
+  const int row_y = wide ? 28 : 43;
+  const int row_h = wide ? 26 : 40;
+  const int gap = wide ? 2 : 7;
+  const char *options[] = {"Яркость", "Настройка Wi-Fi", "Назад"};
+  label(6, wide ? 4 : 12, width - 12, TEXT, "Настройки", true);
+  for (int i = 0; i < RECORDER_UI_FOCUS_COUNT; ++i) {
+    const bool focused = m->focus == (recorder_ui_focus_t)i;
+    const int y = row_y + i * (row_h + gap);
+    box(5, y, width - 10, row_h, focused ? READY : SURFACE);
+    const uint32_t color = focused ? BACKGROUND : TEXT;
+    if (i == RECORDER_UI_FOCUS_BRIGHTNESS) {
+      label(10, y + (row_h - recorder_font.line_height) / 2, width - 65, color, options[i], false);
+      label(width - 54, y + (row_h - recorder_font.line_height) / 2, 47, color, percent, true);
+    } else {
+      label(8, y + (row_h - recorder_font.line_height) / 2, width - 16, color,
+            wide ? options[i] : i == RECORDER_UI_FOCUS_WIFI ? "Wi-Fi" : options[i], true);
+    }
+  }
+  if (m->brightness_save_failed)
+    label(4, wide ? 114 : 191, width - 8, ERROR,
+          wide ? "Яркость не сохранена" : "Яркость не\nсохранена", true);
+  else
+    label(4, wide ? 114 : 191, width - 8, MUTED,
+          wide ? "KEY1 выбор   KEY2 далее" : "KEY1 выбрать\nKEY2 дальше", true);
+}
+
+static void draw_qr(lv_event_t *event) {
+  lv_area_t bounds;
+  lv_obj_get_coords(lv_event_get_target(event), &bounds);
+  lv_layer_t *layer = lv_event_get_layer(event);
+  const lv_area_t clip = {
+    LV_MAX(bounds.x1, layer->_clip_area.x1), LV_MAX(bounds.y1, layer->_clip_area.y1),
+    LV_MIN(bounds.x2, layer->_clip_area.x2), LV_MIN(bounds.y2, layer->_clip_area.y2),
+  };
+  if (clip.x1 > clip.x2 || clip.y1 > clip.y2) return;
+
+  lv_draw_rect_dsc_t fill;
+  lv_draw_rect_dsc_init(&fill);
+  fill.bg_opa = LV_OPA_COVER;
+  fill.bg_color = lv_color_white();
+  lv_draw_rect(layer, &fill, &clip);
+
+  fill.bg_color = lv_color_black();
+  const int origin_x = bounds.x1 + 12;
+  const int origin_y = bounds.y1 + 12;
+  const int modules = qrcodegen_getSize(s_qr_modules);
+  for (int row = 0; row < modules; ++row) {
+    const int top = origin_y + 3 * row;
+    if (top + 2 < clip.y1 || top > clip.y2) continue;
+    int col = 0;
+    while (col < modules) {
+      if (!qrcodegen_getModule(s_qr_modules, col, row)) {
+        ++col;
+        continue;
+      }
+      const int start = col++;
+      while (col < modules && qrcodegen_getModule(s_qr_modules, col, row)) ++col;
+      const lv_area_t run = {origin_x + 3 * start, top, origin_x + 3 * col - 1, top + 2};
+      if (run.x1 <= clip.x2 && run.x2 >= clip.x1)
+        lv_draw_rect(layer, &fill, &run);
+    }
+  }
+}
+
+static void setup_qr(const char *ssid, int x, int y) {
+  if (!ssid || !*ssid || strlen(ssid) > 32 || strpbrk(ssid, "\\;,:\"")) return;
+  if (strcmp(s_view.qr_ssid, ssid)) {
+    uint8_t scratch[qrcodegen_BUFFER_LEN_FOR_VERSION(3)];
+    char payload[64];
+    snprintf(payload, sizeof(payload), "WIFI:T:nopass;S:%s;;", ssid);
+    if (!qrcodegen_encodeText(payload, scratch, s_qr_modules, qrcodegen_Ecc_MEDIUM, 3, 3,
+                              qrcodegen_Mask_AUTO, true)) {
+      s_view.qr_ssid[0] = 0;
+      return;
+    }
+    strcpy(s_view.qr_ssid, ssid);
+    if (s_view.qr) lv_obj_invalidate(s_view.qr);
+  }
+  if (!s_view.qr) {
+    s_view.qr = lv_obj_create(s_view.root);
+    if (!s_view.qr) return;
+    lv_obj_remove_style_all(s_view.qr);
+    lv_obj_remove_flag(s_view.qr, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(s_view.qr, QR_SIZE, QR_SIZE);
+    lv_obj_add_event_cb(s_view.qr, draw_qr, LV_EVENT_DRAW_MAIN, NULL);
+  }
+  lv_obj_set_pos(s_view.qr, x, y);
+  visibility(s_view.qr, true);
+  s_view.qr_used = true;
+}
+
+static void access_point(const screen_render_model_t *m, int width, int height) {
+  const char *ssid = m->ssid;
+  if (m->touch_input) {
+    label(16, 10, 288, TEXT, "Настройка Wi-Fi", false);
+    box(16, 37, 288, 1, RULE);
+    setup_qr(ssid, 16, 50);
+    label(142, 52, 162, MUTED, "Подключитесь к Wi-Fi", false);
+    label(142, 97, 162, TEXT, ssid, false);
+    label(142, 121, 162, READY, "192.168.4.1", false);
+    label(142, 145, 162, MUTED, m->device_id, false);
+    core_controls(m);
+    core_footer(m);
+  } else if (width > height) {
+    bool left = m->rotation == SCREEN_ROTATION_270;
+    int text_x = left ? 5 : 122;
+    setup_qr(ssid, left ? 124 : 4, 12);
+    label(text_x, 5, 114, TEXT, "Настройка Wi-Fi", true);
+    label(text_x, 46, 114, MUTED, ssid, true);
+    label(text_x, 88, 114, READY, "192.168.4.1", true);
+    label(text_x, 111, 114, MUTED, "Удерж. KEY2", true);
+  } else {
+    label(4, 8, 127, TEXT, "Настройка", true);
+    setup_qr(ssid, (width - QR_SIZE) / 2, 33);
+    label(5, 151, 125, MUTED, ssid, true);
+    label(5, 190, 125, READY, "192.168.4.1", true);
+    label(5, 215, 125, MUTED, "Удерж. KEY2", true);
+  }
+}
+
+static void root_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_view.root) memset(&s_view, 0, sizeof(s_view));
+}
+
+void recorder_lvgl_view(const screen_render_model_t *m, int width, int height) {
+  lv_obj_t *root = lv_screen_active();
+  if (!root || !m) return;
+  if (s_view.root != root) {
+    memset(&s_view, 0, sizeof(s_view));
+    s_view.root = root;
+    lv_obj_add_event_cb(root, root_deleted, LV_EVENT_DELETE, NULL);
+    lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(root, lv_color_hex(BACKGROUND), 0);
+  }
+  s_view.labels_used = s_view.boxes_used = 0;
+  s_view.qr_used = false;
+
+  if (m->settings_menu) {
+    screen_brightness_t brightness = {0};
+    screen_brightness_restore(&brightness, m->brightness_level);
+    char percent[8];
+    snprintf(percent, sizeof(percent), "%u%%", screen_brightness_percent(&brightness));
+    if (m->touch_input) core_settings(percent, brightness.level, m->brightness_save_failed);
+    else stick_settings(m, width, height, percent);
+  } else if (m->setup) {
+    access_point(m, width, height);
+  } else if (m->touch_input) {
+    core_status(m);
+  } else {
+    stick_status(m, width, height);
+  }
+
+  for (unsigned i = s_view.labels_used; i < sizeof(s_view.labels) / sizeof(s_view.labels[0]); ++i)
+    visibility(s_view.labels[i].obj, false);
+  for (unsigned i = s_view.boxes_used; i < sizeof(s_view.boxes) / sizeof(s_view.boxes[0]); ++i)
+    visibility(s_view.boxes[i].obj, false);
+  visibility(s_view.qr, s_view.qr_used);
+}
