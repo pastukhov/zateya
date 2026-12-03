@@ -403,8 +403,6 @@ static void core_shade(const screen_render_model_t *m) {
   label(wake_x + 192, wake_y, 96, m->wake_save_failed ? ERROR : MUTED,
         m->wake_save_failed ? "Не сохран." : "При USB", true);
 
-  control(RECORDER_CORE_SHADE_CLOSE_X, RECORDER_CORE_SHADE_BUTTON_Y,
-          RECORDER_CORE_SHADE_CLOSE_W, RECORDER_CORE_SHADE_BUTTON_H, SURFACE, TEXT, "Закрыть");
   control(RECORDER_CORE_SHADE_WIFI_X, RECORDER_CORE_SHADE_BUTTON_Y,
           RECORDER_CORE_SHADE_WIFI_W, RECORDER_CORE_SHADE_BUTTON_H, SURFACE,
           m->shade_actions_allowed ? TEXT : MUTED, "Настройка Wi-Fi");

@@ -28,13 +28,10 @@ static recorder_touch_area_t touch_area(const recorder_ui_t *ui, int x, int y,
         in_span(x, RECORDER_CORE_SHADE_WAKE_X, RECORDER_CORE_SHADE_WAKE_W) &&
         in_span(y, RECORDER_CORE_SHADE_WAKE_Y, RECORDER_CORE_SHADE_WAKE_H))
       return RECORDER_TOUCH_WAKE;
-    if (in_span(y, RECORDER_CORE_SHADE_BUTTON_Y, RECORDER_CORE_SHADE_BUTTON_H)) {
-      if (in_span(x, RECORDER_CORE_SHADE_CLOSE_X, RECORDER_CORE_SHADE_CLOSE_W))
-        return RECORDER_TOUCH_BACK;
-      if (context.settings_allowed &&
-          in_span(x, RECORDER_CORE_SHADE_WIFI_X, RECORDER_CORE_SHADE_WIFI_W))
-        return RECORDER_TOUCH_WIFI;
-    }
+    if (context.settings_allowed &&
+        in_span(y, RECORDER_CORE_SHADE_BUTTON_Y, RECORDER_CORE_SHADE_BUTTON_H) &&
+        in_span(x, RECORDER_CORE_SHADE_WIFI_X, RECORDER_CORE_SHADE_WIFI_W))
+      return RECORDER_TOUCH_WIFI;
     return RECORDER_TOUCH_SHADE_GESTURE;
   }
   if (y < RECORDER_CORE_EDGE_H) return RECORDER_TOUCH_SHADE_GESTURE;
@@ -104,10 +101,9 @@ recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, unsigned points, int 
     return (recorder_ui_command_t){.kind = RECORDER_UI_VOICE_TAP};
   if (released == RECORDER_TOUCH_WAKE && context.settings_allowed)
     return (recorder_ui_command_t){.kind = RECORDER_UI_WAKE_TOGGLE};
-  if (released == RECORDER_TOUCH_BACK || (released == RECORDER_TOUCH_WIFI && context.settings_allowed)) {
+  if (released == RECORDER_TOUCH_WIFI && context.settings_allowed) {
     ui->shade = false;
-    if (released == RECORDER_TOUCH_WIFI)
-      return (recorder_ui_command_t){.kind = RECORDER_UI_WIFI_SETUP};
+    return (recorder_ui_command_t){.kind = RECORDER_UI_WIFI_SETUP};
   }
   return (recorder_ui_command_t){0};
 }

@@ -97,11 +97,8 @@ static void core_shade_swallows_contact_and_wifi_requires_explicit_tap(void) {
   touch(&ui, 0, 0, 0, 475, core);
   touch(&ui, 1, 60, 209, 500, core);
   TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 525, core));
-  TEST_ASSERT_FALSE(ui.shade);
+  TEST_ASSERT_TRUE(ui.shade);
 
-  touch(&ui, 1, 160, 12, 600, core);
-  touch(&ui, 1, 160, 63, 650, core);
-  touch(&ui, 0, 0, 0, 675, core);
   touch(&ui, 1, 228, 209, 700, core);
   TEST_ASSERT_EQUAL(RECORDER_UI_WIFI_SETUP, touch(&ui, 0, 0, 0, 725, core));
   TEST_ASSERT_FALSE(ui.shade);
