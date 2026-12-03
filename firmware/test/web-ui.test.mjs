@@ -300,7 +300,7 @@ test('manual hold setting is saved without changing wake or configured pause',as
  const page=await openSetupPage({gateway_url_set:true,button_mode:'hold',wake_enabled:true,wake_pause_seconds:7,wifi_networks:[{ssid:'Home',password_set:true}]});
  await page.context.saveCfg();
  const body=page.requested.find(r=>r.options?.method==='POST').options.body;
- assert.equal(body.get('button_mode'),'hold');assert.equal(body.get('wake_enabled'),'1');assert.equal(body.get('wake_pause_seconds'),'7');
+ assert.equal(body.get('button_mode'),'hold');assert.equal(body.has('wake_enabled'),false);assert.equal(body.get('wake_pause_seconds'),'7');
  assert.match(html,/После слова «Затея» и уточняющего вопроса/);
 });
 
@@ -345,4 +345,20 @@ test('locally saved brightness refreshes in the portal without discarding a pend
   config.brightness_level = 3;
   for (const refresh of intervals) await refresh();
   assert.equal(control.value, '5');
+});
+
+test('the portal follows wake activation on the device and preserves pending edits', async () => {
+  const config = {wake_enabled:true, gateway_url_set:true, wifi_networks:[{ssid:'Home',password_set:true}]};
+  const page = await openSetupPage(config);
+  const checkbox = page.elements['wake-enabled'];
+  assert.equal(checkbox.checked, true);
+  config.wake_enabled = false;
+  for (const refresh of page.intervals) await refresh();
+  assert.equal(checkbox.checked, false);
+  checkbox.checked = true;
+  for (const refresh of page.intervals) await refresh();
+  assert.equal(checkbox.checked, true);
+  await page.context.saveCfg();
+  const body = page.requested.find(r => r.options?.method === 'POST').options.body;
+  assert.equal(body.get('wake_enabled'), '1');
 });

@@ -326,7 +326,7 @@ static bool turn_save_id(void *ctx, const char *turn_id) {
   if (strlcpy(voice_settings.turn_id, turn_id,
               sizeof(voice_settings.turn_id)) >= sizeof(voice_settings.turn_id))
     return false;
-  if (voice_settings_save(&voice_settings) != ESP_OK) {
+  if (voice_settings_save_turn_ids(voice_settings.request_id, voice_settings.turn_id) != ESP_OK) {
     a->turn_storage_failed = true;
     return false;
   }
@@ -337,7 +337,7 @@ static void turn_clear_ids(void *ctx) {
   if (a->turn_note_request[0]) return;
   voice_settings.request_id[0] = '\0';
   voice_settings.turn_id[0] = '\0';
-  if (voice_settings_save(&voice_settings) != ESP_OK) a->turn_storage_failed = true;
+  if (voice_settings_save_turn_ids(voice_settings.request_id, voice_settings.turn_id) != ESP_OK) a->turn_storage_failed = true;
 }
 static const voice_turn_ops_t TURN_OPS = {
   .lookup_request = turn_lookup,
@@ -477,7 +477,7 @@ static bool begin_turn_request(void) {
   if (!voice_turn_format_uuid(random_bytes, request_id, sizeof(request_id))) return false;
   strlcpy(voice_settings.request_id, request_id, sizeof(voice_settings.request_id));
   voice_settings.turn_id[0] = '\0';
-  return voice_settings_save(&voice_settings) == ESP_OK;
+  return voice_settings_save_turn_ids(voice_settings.request_id, voice_settings.turn_id) == ESP_OK;
 }
 #endif
 
@@ -582,7 +582,7 @@ static bool capture_eligible(bool local) {
       board_network_ready() && app.turn_http_ready;
 }
 static bool wake_eligible(void) {
-  return voice_settings.wake_enabled && board_usb_powered() &&
+  return voice_settings_wake_enabled() && board_usb_powered() &&
     voice_gateway_health_status()==200 && voice_wake_detector_ready() && capture_eligible(false);
 }
 static void wake_pre_append(const uint8_t *pcm,size_t bytes) {
@@ -1492,6 +1492,7 @@ static void voice_main_loop(void) {
     state_t state = app_state();
     board_ui_tick((state == STATE_IDLE || state == STATE_ERROR) &&
                   !wake_active && !app.turn_task_active && !voice_ota_busy(), hw_clock_ms());
+    if (!voice_settings_wake_enabled() && wake_listening) wake_stop();
 #endif
     app_tick();
 #ifdef ESP_PLATFORM
@@ -1524,12 +1525,12 @@ static void voice_main_loop(void) {
 #ifdef ESP_PLATFORM
     if(!wake_start_attempted && !voice_ota_busy() &&
        app_state()==STATE_IDLE && !app.turn_task_active &&
-       voice_settings.wake_enabled && board_local_self_test()) {
+       voice_settings_wake_enabled() && board_local_self_test()) {
       wake_start_attempted=true;
       if(wake_preroll)(void)voice_wake_detector_start();
     }
     voice_ota_set_application_ready(capture_storage_ready &&
-        (!voice_settings.wake_enabled || voice_wake_detector_ready()));
+        (!voice_settings_wake_enabled() || voice_wake_detector_ready()));
     voice_ota_confirm_boot();
 #endif
     board_power_tick(

@@ -7,7 +7,8 @@
 typedef struct {
  screen_ui_view_t view; state_t state; int phase, backend_status, battery_percent;
  bool wifi, usb, charging, setup, hold_mode; unsigned wake_status;
- bool touch_input, touch_ready, settings_menu, shade, shade_wifi_allowed, brightness_save_failed;
+ bool touch_input, touch_ready, settings_menu, shade, shade_actions_allowed, brightness_save_failed;
+ bool wake_enabled, wake_save_failed;
  recorder_ui_focus_t focus;
  uint8_t brightness_level;
  voice_offline_view_t offline;

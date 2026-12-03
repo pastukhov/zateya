@@ -8,7 +8,7 @@ void setUp(void) {}
 void tearDown(void) {}
 
 static const recorder_touch_context_t core = {
-  .interactive = true, .voice_visible = true, .wifi_allowed = true,
+  .interactive = true, .voice_visible = true, .settings_allowed = true,
 };
 
 static recorder_ui_command_kind_t touch(recorder_ui_t *ui, unsigned points, int x, int y,
@@ -75,7 +75,7 @@ static void core_shade_swallows_contact_and_wifi_requires_explicit_tap(void) {
   recorder_ui_t ui;
   recorder_ui_init(&ui);
   recorder_touch_context_t busy = core;
-  busy.wifi_allowed = false;
+  busy.settings_allowed = false;
   touch(&ui, 1, 160, 12, 0, busy);
   touch(&ui, 1, 160, 45, 50, busy);
   TEST_ASSERT_FALSE(ui.shade);
@@ -140,6 +140,39 @@ static void core_setup_exposes_only_the_sd_icon(void) {
   setup.voice_visible = false;
   touch(&ui, 1, 231, 193, 400, setup);
   TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 500, setup));
+}
+
+static void core_wake_row_taps_are_isolated_from_slider_and_swipe(void) {
+  recorder_ui_t ui;
+  recorder_ui_init(&ui);
+  ui.shade = true;
+  const int y = RECORDER_CORE_SHADE_WAKE_Y + 5;
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 1, 295, y, 0, core));
+  TEST_ASSERT_EQUAL(RECORDER_UI_WAKE_TOGGLE, touch(&ui, 0, 0, 0, 80, core));
+  TEST_ASSERT_TRUE(ui.shade);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 90, core));
+
+  touch(&ui, 1, 25, y, 100, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_WAKE_TOGGLE, touch(&ui, 0, 0, 0, 180, core));
+  TEST_ASSERT_TRUE(ui.shade);
+
+  touch(&ui, 1, 90, y, 200, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 700, core));
+  touch(&ui, 1, 90, y, 800, core);
+  touch(&ui, 2, 90, y, 820, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 870, core));
+  TEST_ASSERT_TRUE(ui.shade);
+
+  recorder_touch_context_t busy = core;
+  busy.settings_allowed = false;
+  touch(&ui, 1, 90, y, 900, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 950, busy));
+  TEST_ASSERT_TRUE(ui.shade);
+
+  touch(&ui, 1, 90, y, 1000, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 1, 90, 120, 1060, core));
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 1070, core));
+  TEST_ASSERT_FALSE(ui.shade);
 }
 
 static recorder_ui_command_t key(recorder_ui_t *ui, bool key1, bool key2, uint32_t now) {
@@ -209,6 +242,7 @@ int main(void) {
   RUN_TEST(core_shade_swallows_contact_and_wifi_requires_explicit_tap);
   RUN_TEST(core_slider_previews_then_saves_one_level);
   RUN_TEST(core_setup_exposes_only_the_sd_icon);
+  RUN_TEST(core_wake_row_taps_are_isolated_from_slider_and_swipe);
   RUN_TEST(stick_settings_gestures_keep_voice_edges_out_of_menu);
   RUN_TEST(stick_waking_key2_release_does_not_change_brightness);
   RUN_TEST(stick_waking_key2_released_before_debounce_keeps_next_shortcut);

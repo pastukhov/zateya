@@ -361,7 +361,7 @@ static void core_shade(const screen_render_model_t *m) {
   battery_label(m, 218, 20, 86);
   if (m->state == STATE_RECORDING)
     label(127, 20, 85, accent(m), m->timer.text, true);
-  else if (!m->shade_wifi_allowed)
+  else if (!m->shade_actions_allowed)
     label(127, 20, 85, accent(m), m->state == STATE_PLAYING ? "Ответ" : "Занято", true);
   box(16, 46, 288, 1, RULE);
   label(16, 54, 140, m->wifi ? READY : CAUTION, m->wifi ? "Wi-Fi подключён" : "Wi-Fi отключён", false);
@@ -383,7 +383,8 @@ static void core_shade(const screen_render_model_t *m) {
   screen_brightness_restore(&brightness, m->brightness_level);
   char percent[8];
   snprintf(percent, sizeof(percent), "%u%%", screen_brightness_percent(&brightness));
-  label(16, 127, 214, TEXT, "Яркость экрана", false);
+  label(16, 126, 214, m->brightness_save_failed ? ERROR : TEXT,
+        m->brightness_save_failed ? "Яркость не сохранена" : "Яркость экрана", false);
   label(232, 127, 72, READY, percent, true);
   int marker = RECORDER_CORE_SLIDER_X + (SCREEN_BRIGHTNESS_LEVEL_COUNT - 1 - brightness.level) *
               RECORDER_CORE_SLIDER_W / (SCREEN_BRIGHTNESS_LEVEL_COUNT - 1);
@@ -391,14 +392,22 @@ static void core_shade(const screen_render_model_t *m) {
   if (marker > RECORDER_CORE_SLIDER_X)
     box(RECORDER_CORE_SLIDER_X, RECORDER_CORE_SLIDER_Y + 1, marker - RECORDER_CORE_SLIDER_X, 4, READY);
   box(marker - 5, RECORDER_CORE_SLIDER_Y - 6, 11, 18, READY);
-  if (m->brightness_save_failed)
-    label(16, 173, 288, ERROR, "Не удалось сохранить яркость", true);
+  const int wake_x = RECORDER_CORE_SHADE_WAKE_X;
+  const int wake_y = RECORDER_CORE_SHADE_WAKE_Y + 2;
+  const uint32_t wake_color = m->shade_actions_allowed ? TEXT : MUTED;
+  box(wake_x, wake_y + 2, 16, 16, m->shade_actions_allowed ? MUTED : RULE);
+  box(wake_x + 2, wake_y + 4, 12, 12, BACKGROUND);
+  if (m->wake_enabled)
+    box(wake_x + 4, wake_y + 6, 8, 8, m->shade_actions_allowed ? READY : MUTED);
+  label(wake_x + 24, wake_y, 167, wake_color, "Активация голосом", false);
+  label(wake_x + 192, wake_y, 96, m->wake_save_failed ? ERROR : MUTED,
+        m->wake_save_failed ? "Не сохран." : "При USB", true);
 
   control(RECORDER_CORE_SHADE_CLOSE_X, RECORDER_CORE_SHADE_BUTTON_Y,
           RECORDER_CORE_SHADE_CLOSE_W, RECORDER_CORE_SHADE_BUTTON_H, SURFACE, TEXT, "Закрыть");
   control(RECORDER_CORE_SHADE_WIFI_X, RECORDER_CORE_SHADE_BUTTON_Y,
           RECORDER_CORE_SHADE_WIFI_W, RECORDER_CORE_SHADE_BUTTON_H, SURFACE,
-          m->shade_wifi_allowed ? TEXT : MUTED, "Настройка Wi-Fi");
+          m->shade_actions_allowed ? TEXT : MUTED, "Настройка Wi-Fi");
 }
 
 static void stick_settings(const screen_render_model_t *m, int width, int height, const char *percent) {
