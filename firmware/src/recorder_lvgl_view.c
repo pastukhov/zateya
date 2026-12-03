@@ -4,6 +4,10 @@
 #include "vendor/qrcodegen.h"
 #include "lvgl.h"
 
+#if LV_TXT_ENC != LV_TXT_ENC_UTF8
+#error "The recorder UI requires CONFIG_LV_TXT_ENC_UTF8=y for Cyrillic labels."
+#endif
+
 #include <stdio.h>
 #include <string.h>
 
