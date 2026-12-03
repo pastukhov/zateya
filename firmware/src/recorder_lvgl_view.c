@@ -39,8 +39,10 @@ static struct {
   unsigned labels_used, boxes_used;
   lv_obj_t *qr;
   lv_obj_t *idle_icon;
+  lv_obj_t *battery_icon;
   char qr_ssid[33];
-  bool qr_used, idle_icon_used;
+  int battery_percent;
+  bool qr_used, idle_icon_used, battery_icon_used, battery_charging;
 } s_view;
 
 static uint8_t s_qr_modules[qrcodegen_BUFFER_LEN_FOR_VERSION(3)];
@@ -119,13 +121,82 @@ static uint32_t accent(const screen_render_model_t *m) {
   return READY;
 }
 
+enum { BATTERY_WIDTH = 19, BATTERY_HEIGHT = 11 };
+
+static uint16_t s_battery_pixels[BATTERY_WIDTH * BATTERY_HEIGHT];
+static const lv_image_dsc_t s_battery_image = {
+  .header = {
+    .magic = LV_IMAGE_HEADER_MAGIC,
+    .cf = LV_COLOR_FORMAT_RGB565,
+    .w = BATTERY_WIDTH,
+    .h = BATTERY_HEIGHT,
+    .stride = BATTERY_WIDTH * sizeof(uint16_t),
+  },
+  .data_size = sizeof(s_battery_pixels),
+  .data = (const uint8_t *)s_battery_pixels,
+};
+
+static uint16_t rgb565(uint32_t color) {
+  return ((color & 0xf80000) >> 8) | ((color & 0x00fc00) >> 5) | ((color & 0x0000f8) >> 3);
+}
+
+static void update_battery_icon(int percent, bool charging) {
+  static const uint8_t bolt[] = {0x06, 0x0c, 0x18, 0x1e, 0x06, 0x0c, 0x08};
+  const int fill_width = (percent * 12 + 50) / 100;
+  for (int y = 0; y < BATTERY_HEIGHT; ++y) {
+    for (int x = 0; x < BATTERY_WIDTH; ++x) {
+      const bool outline = ((x == 0 || x == 15) && y > 0 && y < BATTERY_HEIGHT - 1) ||
+                           ((y == 0 || y == BATTERY_HEIGHT - 1) && x > 0 && x < 15);
+      const bool terminal = x >= 16 && x <= 17 && y >= 3 && y <= 7;
+      const bool filled = x >= 2 && x < 2 + fill_width && y >= 2 && y <= 8;
+      const bool lit = charging && y >= 2 && y <= 8 && x >= 5 && x <= 9 &&
+                       (bolt[y - 2] & (1u << (9 - x)));
+      uint32_t color = outline || terminal ? MUTED : BACKGROUND;
+      if (filled) color = charging ? RULE : MUTED;
+      if (lit) color = READY;
+      s_battery_pixels[y * BATTERY_WIDTH + x] = rgb565(color);
+    }
+  }
+}
+
+static void draw_battery(lv_event_t *event) {
+  lv_area_t bounds;
+  lv_obj_get_coords(lv_event_get_target(event), &bounds);
+  lv_draw_image_dsc_t image;
+  lv_draw_image_dsc_init(&image);
+  image.src = &s_battery_image;
+  lv_draw_image(lv_event_get_layer(event), &image, &bounds);
+}
+
 static void battery_label(const screen_render_model_t *m, int x, int y, int w) {
-  char power[24];
-  if (m->battery_percent >= 0)
-    snprintf(power, sizeof(power), "%d%%%s", m->battery_percent, m->charging ? " +" : "");
-  else
-    snprintf(power, sizeof(power), "%s", m->usb ? "USB" : "-");
-  label(x, y, w, m->charging ? READY : MUTED, power, true);
+  if (m->battery_percent < 0 || m->battery_percent > 100) {
+    label(x, y, w, MUTED, m->usb ? "USB" : "-", true);
+    return;
+  }
+  char power[8];
+  snprintf(power, sizeof(power), "%u%%", (unsigned)m->battery_percent);
+  const bool first = !s_view.battery_icon;
+  if (first) {
+    s_view.battery_icon = lv_obj_create(s_view.root);
+    if (s_view.battery_icon) {
+      lv_obj_remove_style_all(s_view.battery_icon);
+      lv_obj_remove_flag(s_view.battery_icon, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+      lv_obj_set_size(s_view.battery_icon, BATTERY_WIDTH, BATTERY_HEIGHT);
+      lv_obj_add_event_cb(s_view.battery_icon, draw_battery, LV_EVENT_DRAW_MAIN, NULL);
+    }
+  }
+  label(x, y, w - BATTERY_WIDTH - 4, MUTED, power, true);
+  if (!s_view.battery_icon) return;
+  lv_obj_set_pos(s_view.battery_icon, x + w - BATTERY_WIDTH, y + 4);
+  if (first || s_view.battery_charging != m->charging ||
+      s_view.battery_percent != m->battery_percent) {
+    update_battery_icon(m->battery_percent, m->charging);
+    s_view.battery_charging = m->charging;
+    s_view.battery_percent = m->battery_percent;
+    lv_obj_invalidate(s_view.battery_icon);
+  }
+  visibility(s_view.battery_icon, true);
+  s_view.battery_icon_used = true;
 }
 
 static void core_footer(const screen_render_model_t *m) {
@@ -188,7 +259,9 @@ static void draw_idle_icon(lv_event_t *event) {
 
 static void idle_content(const screen_render_model_t *m, int x, int y, int w,
                          int radius) {
-  label(x, y, w, accent(m), m->view.title, true);
+  const int icon_top = m->touch_input ? y + 22 : y;
+  const int title_top = m->touch_input ? y : icon_top + radius * 2 + 7;
+  label(x, title_top, w, accent(m), m->view.title, true);
   if (!s_view.idle_icon) {
     s_view.idle_icon = lv_obj_create(s_view.root);
     if (!s_view.idle_icon) return;
@@ -197,12 +270,13 @@ static void idle_content(const screen_render_model_t *m, int x, int y, int w,
     lv_obj_add_event_cb(s_view.idle_icon, draw_idle_icon, LV_EVENT_DRAW_MAIN, NULL);
   }
   lv_obj_set_size(s_view.idle_icon, radius * 2 + 1, radius * 2 + 1);
-  lv_obj_set_pos(s_view.idle_icon, x + w / 2 - radius, y + 22);
+  lv_obj_set_pos(s_view.idle_icon, x + w / 2 - radius, icon_top);
   visibility(s_view.idle_icon, true);
   s_view.idle_icon_used = true;
 
   if (m->wake_status == 1)
-    label(x, y + 27 + radius * 2, w, MUTED, "Скажите Затея", true);
+    label(x, m->touch_input ? y + 27 + radius * 2 : title_top + 20,
+          w, MUTED, "Скажите Затея", true);
 }
 
 static bool show_idle_icon(const screen_render_model_t *m) {
@@ -228,8 +302,8 @@ static void state_content(const screen_render_model_t *m, int x, int y, int w) {
 static void core_status(const screen_render_model_t *m) {
   label(16, 10, 85, TEXT, "Затея", false);
   label(115, 10, 74, m->backend_status == 200 ? READY : CAUTION, "Сервер", true);
-  label(193, 10, 55, m->wifi ? READY : MUTED, "Wi-Fi", true);
-  battery_label(m, 253, 10, 51);
+  label(186, 10, 47, m->wifi ? READY : MUTED, "Wi-Fi", true);
+  battery_label(m, 234, 10, 70);
   box(16, 38, 288, 1, RULE);
   box(16, 55, 3, 104, accent(m));
   if (show_idle_icon(m)) idle_content(m, 25, 51, 270, 37);
@@ -239,26 +313,35 @@ static void core_status(const screen_render_model_t *m) {
 }
 
 static void stick_status(const screen_render_model_t *m, int width, int height) {
+  const bool online = m->wifi && m->backend_status == 200;
   if (width > height) {
     bool left = m->rotation == SCREEN_ROTATION_270;
     int side = left ? 5 : 163;
     int content = left ? 84 : 7;
     box(left ? 79 : 157, 8, 1, 119, RULE);
-    label(side, 10, 71, m->wifi ? READY : MUTED, "Wi-Fi", true);
-    label(side, 34, 71, m->backend_status == 200 ? READY : CAUTION, "Сервер", true);
-    battery_label(m, side, 58, 71);
-    if (show_idle_icon(m)) idle_content(m, content, 8, 149, 35);
+    if (online) {
+      battery_label(m, side, 45, 71);
+      label(side, 72, 71, MUTED, "В сети", true);
+    } else {
+      battery_label(m, side, 25, 71);
+      label(side, 52, 71, m->wifi ? MUTED : CAUTION, "Wi-Fi", true);
+      label(side, 76, 71, m->backend_status == 200 ? MUTED : CAUTION, "Сервер", true);
+    }
+    if (show_idle_icon(m)) idle_content(m, content, 16, 149, 31);
     else state_content(m, content, 16, 149);
     return;
   }
   label(4, 10, 53, TEXT, "Затея", false);
-  battery_label(m, 82, 10, 49);
-  box(8, 36, 119, 1, RULE);
-  if (show_idle_icon(m)) idle_content(m, 6, 48, 123, 32);
+  battery_label(m, 61, 10, 70);
+  if (show_idle_icon(m)) idle_content(m, 6, 58, 123, 34);
   else state_content(m, 6, 60, 123);
-  box(8, 176, 119, 1, RULE);
-  label(4, 184, 60, m->wifi ? READY : MUTED, "Wi-Fi", true);
-  label(65, 184, 65, m->backend_status == 200 ? READY : CAUTION, "Сервер", true);
+  box(8, 191, 119, 1, RULE);
+  if (online) {
+    label(4, 201, 127, MUTED, "В сети", true);
+  } else {
+    label(4, 201, 60, m->wifi ? MUTED : CAUTION, "Wi-Fi", true);
+    label(65, 201, 65, m->backend_status == 200 ? MUTED : CAUTION, "Сервер", true);
+  }
 }
 
 static void core_settings(const char *percent, unsigned level, bool save_failed) {
@@ -415,7 +498,7 @@ void recorder_lvgl_view(const screen_render_model_t *m, int width, int height) {
     lv_obj_set_style_bg_color(root, lv_color_hex(BACKGROUND), 0);
   }
   s_view.labels_used = s_view.boxes_used = 0;
-  s_view.qr_used = s_view.idle_icon_used = false;
+  s_view.qr_used = s_view.idle_icon_used = s_view.battery_icon_used = false;
 
   if (m->settings_menu) {
     screen_brightness_t brightness = {0};
@@ -438,4 +521,5 @@ void recorder_lvgl_view(const screen_render_model_t *m, int width, int height) {
     visibility(s_view.boxes[i].obj, false);
   visibility(s_view.qr, s_view.qr_used);
   visibility(s_view.idle_icon, s_view.idle_icon_used);
+  visibility(s_view.battery_icon, s_view.battery_icon_used);
 }
