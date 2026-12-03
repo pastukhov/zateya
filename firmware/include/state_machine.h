@@ -14,8 +14,8 @@
  * Valid transitions:
  *   BOOT       -> IDLE | PROCESSING | ERROR (PROCESSING resumes a saved turn)
  *   IDLE       -> RECORDING | ERROR
- *   RECORDING  -> PROCESSING | ERROR
- *   PROCESSING -> PLAYING | ERROR
+ *   RECORDING  -> PROCESSING | IDLE (local note saved) | ERROR
+ *   PROCESSING -> PLAYING | IDLE (stopped or queued) | ERROR
  *   PLAYING    -> IDLE | ERROR
  *   ERROR      -> IDLE   (recovery without reboot)
  *

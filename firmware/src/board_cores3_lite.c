@@ -9,14 +9,21 @@
 
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include "driver/sdspi_host.h"
+#include "esp_vfs_fat.h"
+#include "sdmmc_cmd.h"
 #include "esp_check.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 
 #define LCD_CS GPIO_NUM_3
 #define LCD_DC GPIO_NUM_35
 #define LCD_SCLK GPIO_NUM_36
 #define LCD_MOSI GPIO_NUM_37
+#define SD_CS GPIO_NUM_4
+#define SD_ENABLE (1u << 4) /* AW9523 P0.4 */
+#define AXP_SD_LDO (1u << 3) /* ALDO4 */
 #define LCD_RESET (1u << 1)  /* AW9523 P1.1 */
 #define TOUCH_RESET (1u << 0) /* AW9523 P0.0 */
 #define AMP_RESET (1u << 2)   /* AW9523 P0.2 */
@@ -32,11 +39,14 @@
 static const char *TAG = BOARD_NAME;
 static i2c_master_bus_handle_t s_bus;
 static i2c_master_dev_handle_t s_axp;
+static StaticSemaphore_t s_axp_lock_storage;
+static SemaphoreHandle_t s_axp_lock;
 static i2c_master_dev_handle_t s_expander;
 static i2c_master_dev_handle_t s_touch;
 static spi_device_handle_t s_lcd;
 static bool s_board_ready;
-static bool s_panel_ready;
+static _Atomic bool s_panel_ready;
+static sdmmc_card_t *s_sd;
 static _Atomic bool s_usb_powered;
 static int s_battery_percent = -1;
 static bool s_battery_charging;
@@ -89,6 +99,7 @@ static esp_err_t core_init(void) {
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus, &s_bus), TAG, "internal I2C");
   }
   ESP_RETURN_ON_ERROR(add_device(0x34, 400000, &s_axp), TAG, "AXP2101");
+  if (!s_axp_lock) s_axp_lock = xSemaphoreCreateMutexStatic(&s_axp_lock_storage);
   ESP_RETURN_ON_ERROR(add_device(0x58, 400000, &s_expander), TAG, "AW9523");
   ESP_RETURN_ON_ERROR(add_device(0x38, 100000, &s_touch), TAG, "FT6336");
 
@@ -137,10 +148,15 @@ static void lcd_select(bool selected) {
 }
 
 static esp_err_t lcd_command(uint8_t op, const uint8_t *args, size_t size) {
+  /* CS is driven manually because the LCD D/C pin is also the card's MISO.
+   * Keep SD transactions outside the entire D/C output interval. */
+  esp_err_t acquired = spi_device_acquire_bus(s_lcd, portMAX_DELAY);
+  if (acquired != ESP_OK) return acquired;
   lcd_select(true);
   esp_err_t err = lcd_transfer(false, &op, 1);
   if (err == ESP_OK && size) err = lcd_transfer(true, args, size);
   lcd_select(false);
+  spi_device_release_bus(s_lcd);
   return err;
 }
 
@@ -173,7 +189,9 @@ static esp_err_t set_backlight(bool on) {
     ESP_RETURN_ON_ERROR(write_reg(s_axp, 0x99, 20 + 8 * level / 100),
                         TAG, "set backlight voltage");
   }
+  xSemaphoreTake(s_axp_lock, portMAX_DELAY);
   esp_err_t err = update_reg(s_axp, AXP_LDO_ENABLE, AXP_BACKLIGHT, on ? AXP_BACKLIGHT : 0);
+  xSemaphoreGive(s_axp_lock);
   if (err == ESP_OK) s_backlight_on = on;
   return err;
 }
@@ -199,9 +217,11 @@ static esp_err_t panel_init(void) {
   if (!s_lcd) {
     gpio_set_direction(LCD_CS, GPIO_MODE_OUTPUT);
     lcd_select(false);
+    gpio_set_level(SD_CS, 1);
+    gpio_set_direction(SD_CS, GPIO_MODE_OUTPUT);
     const spi_bus_config_t bus = {
-      .mosi_io_num = LCD_MOSI, .miso_io_num = -1, .sclk_io_num = LCD_SCLK,
-      .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = SCREEN_W * 2,
+      .mosi_io_num = LCD_MOSI, .miso_io_num = LCD_DC, .sclk_io_num = LCD_SCLK,
+      .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = 4096,
     };
     ESP_RETURN_ON_ERROR(spi_bus_initialize(SPI3_HOST, &bus, SPI_DMA_CH_AUTO), TAG, "LCD SPI bus");
     const spi_device_interface_config_t dev = {
@@ -236,8 +256,18 @@ static esp_err_t panel_init(void) {
 }
 
 bool board_panel_init(void) {
-  if (!s_panel_ready) s_panel_ready = panel_init() == ESP_OK;
-  return s_panel_ready;
+  static uint32_t retry_at;
+  if (s_panel_ready) return true;
+  uint32_t now = hw_clock_ms();
+  if (retry_at && (int32_t)(now - retry_at) < 0) return false;
+  esp_err_t err = panel_init();
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "LCD init: %s", esp_err_to_name(err));
+    retry_at = hw_clock_ms() + 1000;
+    return false;
+  }
+  s_panel_ready = true;
+  return true;
 }
 
 void board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation) {
@@ -248,6 +278,7 @@ void board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation) {
   if (lcd_command(0x2a, cols, sizeof(cols)) != ESP_OK ||
       lcd_command(0x2b, rows, sizeof(rows)) != ESP_OK) return;
 
+  if (spi_device_acquire_bus(s_lcd, portMAX_DELAY) != ESP_OK) return;
   lcd_select(true);
   uint8_t write = 0x2c;
   esp_err_t err = lcd_transfer(false, &write, 1);
@@ -261,6 +292,7 @@ void board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation) {
     err = lcd_transfer(true, row, sizeof(row));
   }
   lcd_select(false);
+  spi_device_release_bus(s_lcd);
 }
 
 bool hw_button_raw(void) {
@@ -281,6 +313,54 @@ bool hw_button_raw(void) {
     s_contact = next;
   }
   return s_contact == SCREEN_TOUCH_ACTION;
+}
+
+/* SD is accessed only by the queue service once the display owns SPI3. */
+static void sd_release_cs(void) {
+  gpio_set_level(SD_CS, 1);
+  gpio_set_direction(SD_CS, GPIO_MODE_OUTPUT);
+}
+
+bool board_cores3_lite_sd_mount(const char *mount_path) {
+  if (!s_panel_ready || s_sd) return s_sd != NULL;
+  /* Set the card's 3.3 V rail and enable its socket using the vendor BSP map.
+   * LCD backlight uses a different bit in the same PMIC register. */
+  xSemaphoreTake(s_axp_lock, portMAX_DELAY);
+  esp_err_t rail = write_reg(s_axp, 0x95, 28);
+  if (rail == ESP_OK) rail = update_reg(s_axp, AXP_LDO_ENABLE, AXP_SD_LDO, AXP_SD_LDO);
+  xSemaphoreGive(s_axp_lock);
+  if (rail != ESP_OK ||
+      update_reg(s_expander, IO_P0, SD_ENABLE, SD_ENABLE) != ESP_OK ||
+      update_reg(s_expander, IO_CFG0, SD_ENABLE, 0) != ESP_OK) return false;
+  sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+  host.slot = SPI3_HOST;
+  sdspi_device_config_t dev = SDSPI_DEVICE_CONFIG_DEFAULT();
+  dev.host_id = SPI3_HOST;
+  dev.gpio_cs = SD_CS;
+  const esp_vfs_fat_mount_config_t config = {
+    .format_if_mount_failed = false,
+    .max_files = 4,
+    .disk_status_check_enable = true,
+  };
+  esp_err_t err = esp_vfs_fat_sdspi_mount(mount_path, &host, &dev, &config, &s_sd);
+  if (err == ESP_OK) ESP_LOGI(TAG, "microSD mounted without formatting");
+  else {
+    s_sd = NULL;
+    sd_release_cs();
+  }
+  return err == ESP_OK;
+}
+
+bool board_cores3_lite_sd_present(void) {
+  return s_sd && sdmmc_get_status(s_sd) == ESP_OK;
+}
+
+bool board_cores3_lite_sd_unmount(const char *mount_path) {
+  if (!s_sd) return true;
+  if (esp_vfs_fat_sdcard_unmount(mount_path, s_sd) != ESP_OK) return false;
+  s_sd = NULL;
+  sd_release_cs();
+  return true;
 }
 
 bool board_panel_is_ready(void) { return s_panel_ready; }

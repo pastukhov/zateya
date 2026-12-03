@@ -155,7 +155,8 @@ static bool setup(canvas_t *c,const char *ssid, const char *device_id) {
  return text(c,"НАСТРОЙКА",67,8,125,SCREEN_FONT_HINT,0xF5A8) && text(c,"ТОЧКА ДОСТУПА",67,159,125,SCREEN_FONT_SMALL,C_WHITE) && text(c,"192.168.4.1",67,180,125,SCREEN_FONT_HINT,C_WHITE);
 }
 const char *screen_ui_core_action(const screen_render_model_t *m) {
-  if (m->setup) return NULL;
+  if (m->setup)
+    return m->state == STATE_IDLE && m->offline.card_ready && m->touch_ready ? "ЗАПИСАТЬ" : NULL;
   switch (m->state) {
     case STATE_IDLE:
       if (m->wake_status >= 2) return "ОТМЕНА";
@@ -172,6 +173,40 @@ bool screen_ui_core_settings(const screen_render_model_t *m) {
   return !m->setup && (m->state == STATE_ERROR || (m->state == STATE_IDLE && m->wake_status < 2));
 }
 
+static bool core_action_button(canvas_t *c, const screen_render_model_t *m) {
+  const char *action = screen_ui_core_action(m);
+  if (!action) return true;
+  screen_rect(c, CORE_ACTION_X, CORE_ACTION_Y, CORE_ACTION_W, CORE_ACTION_H, m->view.accent);
+  return text(c, action, CORE_ACTION_X + CORE_ACTION_W / 2, CORE_ACTION_Y + 14,
+              CORE_ACTION_W - 12, SCREEN_FONT_HINT,
+              m->state == STATE_PLAYING ? C_WHITE : C_BG);
+}
+
+static bool core_footer(canvas_t *c, const screen_render_model_t *m) {
+  const char *left = m->setup ? NULL : m->device_id;
+  uint16_t color = C_MUTED;
+  if (m->offline.just_saved) {
+    left = "СОХРАНЕНО НА SD";
+    color = 0x07E0;
+  } else if (m->offline.storage_error) {
+    left = "ОШИБКА SD";
+    color = 0xFD20;
+  } else if (m->offline.delivery_blocked) {
+    left = "НЕТ ПОДТВЕРЖДЕНИЯ";
+    color = 0xFD20;
+  }
+  bool has_queue = m->offline.card_ready || m->offline.pending;
+  bool ok = !left || !*left ||
+            text(c, left, has_queue ? 93 : 160, 224, has_queue ? 168 : 280,
+                 SCREEN_FONT_SMALL, color);
+  if (has_queue) {
+    char pending[32];
+    snprintf(pending, sizeof(pending), "В ОЧЕРЕДИ %u", m->offline.pending);
+    ok &= text(c, pending, 248, 224, 120, SCREEN_FONT_SMALL, C_WHITE);
+  }
+  return ok;
+}
+
 static bool render_core(canvas_t *c, const screen_render_model_t *m) {
   bool ok = text(c, "ЗАТЕЯ", 49, 12, 88, SCREEN_FONT_HINT, C_WHITE);
   uint16_t status[135 * 28] = {0};
@@ -186,7 +221,6 @@ static bool render_core(canvas_t *c, const screen_render_model_t *m) {
   /* Keep the same state and timer information while giving touch controls their own row. */
   screen_draw_icon(c, m->view, m->phase, 65, 103);
   ok &= text(c, m->view.title, 215, 72, 174, SCREEN_FONT_TITLE, C_WHITE);
-  const char *action = screen_ui_core_action(m);
   const char *hint = m->view.hint;
   int hint_y = 109;
   if (m->state == STATE_RECORDING) {
@@ -201,12 +235,7 @@ static bool render_core(canvas_t *c, const screen_render_model_t *m) {
     hint = NULL;
   }
   if (hint && *hint) ok &= text(c, hint, 215, hint_y, 174, SCREEN_FONT_SMALL, C_MUTED);
-  if (action) {
-    screen_rect(c, CORE_ACTION_X, CORE_ACTION_Y, CORE_ACTION_W, CORE_ACTION_H, m->view.accent);
-    ok &= text(c, action, CORE_ACTION_X + CORE_ACTION_W / 2, CORE_ACTION_Y + 14,
-               CORE_ACTION_W - 12, SCREEN_FONT_HINT,
-               m->state == STATE_PLAYING ? C_WHITE : C_BG);
-  }
+  ok &= core_action_button(c, m);
   if (screen_ui_core_settings(m)) {
     screen_rect(c, CORE_SETUP_X, CORE_SETUP_Y, CORE_SETUP_W, CORE_SETUP_H, C_PANEL);
     ok &= text(c, "НАСТРОЙКИ", CORE_SETUP_X + CORE_SETUP_W / 2, CORE_SETUP_Y + 7,
@@ -214,9 +243,7 @@ static bool render_core(canvas_t *c, const screen_render_model_t *m) {
     ok &= text(c, "ДЕРЖИТЕ", CORE_SETUP_X + CORE_SETUP_W / 2, CORE_SETUP_Y + 23,
                CORE_SETUP_W - 8, SCREEN_FONT_SMALL, C_MUTED);
   }
-  if (m->device_id && *m->device_id)
-    ok &= text(c, m->device_id, 160, 224, 280, SCREEN_FONT_SMALL, C_MUTED);
-  return ok;
+  return core_footer(c, m) && ok;
 }
 
 bool screen_render(uint16_t *pixels,int width,int height,const screen_render_model_t *m) {
@@ -224,7 +251,10 @@ bool screen_render(uint16_t *pixels,int width,int height,const screen_render_mod
  if(!pixels || !m || !(core || (width==135 && height==240)||(width==240 && height==135))) return false;
  canvas_t value={pixels,width,height},*c=&value;
  for(int i=0;i<width*height;i++) pixels[i]=C_BG;
- if(m->setup) return setup(c,m->ssid,m->device_id);
+ if (m->setup) {
+  bool ok = setup(c, m->ssid, m->device_id);
+  return ok && (!core || (core_action_button(c, m) && core_footer(c, m)));
+ }
  if(core) return render_core(c,m);
  bool wide=width>height;
  /* Native portrait has the front button beyond y=239 (MADCTL=0).

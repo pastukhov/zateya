@@ -14,7 +14,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import yaml
@@ -174,8 +174,12 @@ class KnowledgeStore:
                 raise KnowledgeConflict("page changed during commit")
             self._write(change["path"], after)
 
+    @staticmethod
+    def _source_id(device_id: str, request_id: str) -> str:
+        return hashlib.sha256(f"{device_id}:{request_id}".encode()).hexdigest()[:32]
+
     def capture(self, job: dict, transcript: str, *, defer: bool = False) -> str:
-        source_id = hashlib.sha256((job["device_id"] + ":" + job["request_id"]).encode()).hexdigest()[:32]
+        source_id = self._source_id(job["device_id"], job["request_id"])
         relative = f"sources/{source_id}.md"
         origin = {
             key: job[key]
@@ -224,6 +228,17 @@ class KnowledgeStore:
             if row:
                 raise KnowledgeConflict("unresolved journal conflict")
         return None
+
+    def note_saved(self, device_id: str, request_id: str) -> bool:
+        source_id = self._source_id(device_id, request_id)
+        # Polling only observes completed journal entries. It never waits on the
+        # vault/Git writer lock or replays an unfinished publication.
+        with closing(sqlite3.connect(self.db_path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute(
+                "SELECT receipt FROM commits WHERE id=? AND device=? AND status='done'",
+                (source_id, device_id),
+            ).fetchone()
+        return row is not None and json.loads(row[0]).get("operation") in {"capture", "amend"}
 
     def context(self, device: str, source_id: str, transcript: str) -> dict:
         with self._locked() as db:

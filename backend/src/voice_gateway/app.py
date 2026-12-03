@@ -306,7 +306,7 @@ def create_app(
 
     install_voice_job_routes(
         app, job_store, job_worker, device_tokens, reset_device=reset_device,
-        resolve_mp3_profile=mp3_resolver,
+        resolve_mp3_profile=mp3_resolver, knowledge=knowledge,
         git_status=(lambda: {
             "status": git_sync.last_result.get("status", "idle"),
             "commit": git_sync.last_result.get("commit"),

@@ -52,6 +52,8 @@ class VoiceJobStore:
         self.staging.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
+            # Keep request identities even if their audio is removed. An offline
+            # recorder can repeat a request after an unbounded disconnect.
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS voice_jobs (

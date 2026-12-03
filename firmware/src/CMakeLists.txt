@@ -7,7 +7,7 @@ else()
        vendor/bmi270/bmi270.c vendor/bmi270/bmi2.c)
 endif()
 
-idf_component_register(SRCS ${app_sources} REQUIRES espressif__esp_audio_codec joltwallet__littlefs espressif__mdns esp_codec_dev app_update json mbedtls espressif__esp-tflite-micro esphome__esp-micro-speech-features webrtc_vad)
+idf_component_register(SRCS ${app_sources} REQUIRES espressif__esp_audio_codec joltwallet__littlefs espressif__mdns esp_codec_dev fatfs esp_driver_sdspi app_update json mbedtls espressif__esp-tflite-micro esphome__esp-micro-speech-features webrtc_vad)
 
 if(VOICE_BOARD_CORES3_LITE)
   target_compile_definitions(${COMPONENT_LIB} PRIVATE VOICE_BOARD_CORES3_LITE)

@@ -24,9 +24,9 @@ static bool is_valid_transition(state_t from, state_t to) {
     case STATE_IDLE:
       return to == STATE_RECORDING;
     case STATE_RECORDING:
-      return to == STATE_PROCESSING;
+      return to == STATE_PROCESSING || to == STATE_IDLE;
     case STATE_PROCESSING:
-      return to == STATE_PLAYING;
+      return to == STATE_PLAYING || to == STATE_IDLE;
     case STATE_PLAYING:
       return to == STATE_IDLE;
     case STATE_ERROR:

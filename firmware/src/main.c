@@ -90,6 +90,7 @@
 #include "voice_wake_detector.h"
 #include "voice_wake_policy.h"
 #include "voice_listening_cue.h"
+#include "voice_offline.h"
 #include "voice_feedback_policy.h"
 #include "voice_vad.h"
 #include "voice_wake_ui.h"
@@ -173,6 +174,8 @@ typedef struct {
   StreamBufferHandle_t turn_upload_stream;
   voice_turn_http_t turn_http;
   voice_turn_client_t turn_client;
+  char turn_note_request[VOICE_TURN_REQUEST_ID_CAPACITY];
+  bool capture_to_sd;
   volatile voice_turn_result_t turn_result;
   volatile bool turn_task_active;
   volatile bool turn_cancel_requested;
@@ -269,6 +272,8 @@ static void wake_stop(void) {
   if(wake_cue.status==CUE_BUSY)voice_listening_cue_cancel(&wake_cue);
   if(wake_listening || wake_active)hw_audio_capture_stop();
   wake_listening=false;wake_active=false;wake_pending=false;wake_ui=0;capture_answer_to[0]=0;
+  if (app.capture_to_sd) voice_offline_abort();
+  app.capture_to_sd = false;
   if(owned_gate)voice_feedback_release_gate(&feedback,voice_gate_release,NULL);
   voice_wake_detector_reset();
   voice_wake_init(&wake,3000,MAX_RECORD_SECONDS_DEFAULT*1000U);
@@ -304,10 +309,13 @@ static voice_turn_io_result_t turn_download(void *ctx, const char *turn_id,
 }
 static voice_turn_io_result_t turn_cancel(void *ctx, const char *turn_id) {
   app_t *a = ctx;
+  /* Stopping an immediate reply leaves the saved note eligible for delivery. */
+  if (a->turn_note_request[0]) return VOICE_TURN_IO_OK;
   return voice_turn_http_ops()->cancel_turn(&a->turn_http, turn_id);
 }
 static bool turn_save_id(void *ctx, const char *turn_id) {
   app_t *a = ctx;
+  if (a->turn_note_request[0]) return true;
   if (strlcpy(voice_settings.turn_id, turn_id,
               sizeof(voice_settings.turn_id)) >= sizeof(voice_settings.turn_id))
     return false;
@@ -319,6 +327,7 @@ static bool turn_save_id(void *ctx, const char *turn_id) {
 }
 static void turn_clear_ids(void *ctx) {
   app_t *a = ctx;
+  if (a->turn_note_request[0]) return;
   voice_settings.request_id[0] = '\0';
   voice_settings.turn_id[0] = '\0';
   if (voice_settings_save(&voice_settings) != ESP_OK) a->turn_storage_failed = true;
@@ -379,26 +388,36 @@ static void upload_recording(app_t *a) {
   a->turn_upload_active = false;
 }
 
+static void finish_turn_worker(app_t *a) {
+  if (a->turn_note_request[0]) voice_offline_release_foreground();
+  a->turn_task_active = false;
+  vTaskDelete(NULL);
+}
+
 static void turn_worker(void *arg) {
   app_t *a = arg;
+  const bool from_sd = a->turn_note_request[0] != '\0';
+  if (from_sd && !voice_offline_submit_foreground(a->turn_note_request, &a->turn_cancel_requested)) {
+    a->turn_result = a->turn_cancel_requested ? VOICE_TURN_CANCELLED : VOICE_TURN_FAILED;
+    finish_turn_worker(a);
+    return;
+  }
   if (a->turn_upload_active) {
     upload_recording(a);
     if (a->turn_upload_failed) {
       a->turn_result = VOICE_TURN_FAILED;
-      a->turn_task_active = false;
-      vTaskDelete(NULL);
+      finish_turn_worker(a);
       return;
     }
   }
   voice_turn_client_init(&a->turn_client, &TURN_OPS, a,
-      voice_settings.request_id,
-      voice_settings.turn_id[0] ? voice_settings.turn_id : NULL,
+      from_sd ? a->turn_note_request : voice_settings.request_id,
+      !from_sd && voice_settings.turn_id[0] ? voice_settings.turn_id : NULL,
       (uint64_t)(esp_timer_get_time() / 1000ULL));
   a->turn_http.deadline_ms=a->turn_client.deadline_ms;
   if (a->turn_client.result == VOICE_TURN_FAILED) {
     a->turn_result = VOICE_TURN_FAILED;
-    a->turn_task_active = false;
-    vTaskDelete(NULL);
+    finish_turn_worker(a);
     return;
   }
   for (;;) {
@@ -414,13 +433,12 @@ static void turn_worker(void *arg) {
     if (a->turn_result != VOICE_TURN_WAITING) break;
     vTaskDelay(pdMS_TO_TICKS(50));
   }
-  a->turn_task_active = false;
-  vTaskDelete(NULL);
+  finish_turn_worker(a);
 }
 
 static bool start_turn_worker(bool upload_pending) {
   if (!app.turn_http_ready || !app.turn_audio_stream || !app.turn_upload_stream ||
-      !voice_settings.request_id[0]) return false;
+      (!voice_settings.request_id[0] && !app.turn_note_request[0])) return false;
   if (app.turn_task_active) return true;
   xStreamBufferReset(app.turn_audio_stream);
   xStreamBufferReset(app.turn_upload_stream);
@@ -435,7 +453,7 @@ static bool start_turn_worker(bool upload_pending) {
   /* Before upload, not only after it: never inherit prior server failure. */
   memset(&app.turn_client,0,sizeof(app.turn_client));
   app.turn_client.status=VOICE_TURN_STATUS_QUEUED;
-  app.turn_fresh = upload_pending;
+  app.turn_fresh = upload_pending || app.turn_note_request[0];
   app.turn_result = VOICE_TURN_WAITING;
   app.turn_task_active = true;
   if (xTaskCreate(turn_worker, "voice_turn", 8192, &app, 5, NULL) != pdPASS) {
@@ -470,6 +488,10 @@ static void enter_state(state_t next, const char* error_what) {
   if (next == STATE_ERROR) {
 #ifdef ESP_PLATFORM
     if(wake_active || wake_listening)wake_stop();
+    if (app.capture_to_sd) {
+      voice_offline_abort();
+      app.capture_to_sd = false;
+    }
     hw_audio_capture_stop();
     if(app.turn_task_active) {
       app.turn_cancel_requested=true;
@@ -517,6 +539,7 @@ static bool recording_start(void) {
 #ifdef ESP_PLATFORM
   if (!capture_storage_ready || !voice_tls_ready() || !app.turn_http_ready) return false;
   if (app.turn_task_active) return false;
+  app.turn_note_request[0] = '\0';
   if (!begin_turn_request()) return false;
 #endif
   ring_buffer_reset(&app.rb);
@@ -542,17 +565,18 @@ static bool recording_start(void) {
 #ifdef ESP_PLATFORM
 /* Manual, wake and question answers share capture ownership/lifecycle.
  * Wake monitoring alone additionally requires USB power and a loaded detector. */
-static bool capture_eligible(void) {
-  wifi_mode_t mode=WIFI_MODE_NULL;
-  return capture_storage_ready && wake_preroll && esp_wifi_get_mode(&mode)==ESP_OK && mode==WIFI_MODE_STA &&
-    board_network_ready() && voice_tls_ready() && app.turn_http_ready &&
-    !voice_ota_busy() && !voice_ota_boot_pending() && !app.turn_task_active &&
-    !voice_diag_delivery_busy() && !voice_config_httpd_wifi_scanning() && !feedback_active &&
-    !voice_feedback_error_pending(&feedback);
+static bool capture_eligible(bool local) {
+  if (!wake_preroll || voice_ota_busy() || voice_ota_boot_pending() ||
+      app.turn_task_active || voice_diag_delivery_busy() || voice_config_httpd_wifi_scanning() ||
+      feedback_active || voice_feedback_error_pending(&feedback)) return false;
+  if (local) return voice_offline_available();
+  wifi_mode_t mode = WIFI_MODE_NULL;
+  return capture_storage_ready && esp_wifi_get_mode(&mode) == ESP_OK && mode == WIFI_MODE_STA &&
+      board_network_ready() && app.turn_http_ready;
 }
 static bool wake_eligible(void) {
   return voice_settings.wake_enabled && board_usb_powered() &&
-    voice_gateway_health_status()==200 && voice_wake_detector_ready() && capture_eligible();
+    voice_gateway_health_status()==200 && voice_wake_detector_ready() && capture_eligible(false);
 }
 static void wake_pre_append(const uint8_t *pcm,size_t bytes) {
   for(size_t i=0;i<bytes;i++) {
@@ -561,12 +585,15 @@ static void wake_pre_append(const uint8_t *pcm,size_t bytes) {
   }
 }
 static voice_capture_start_t capture_begin(uint32_t now,const char *answer_to,bool manual) {
-  bool eligible=capture_eligible();
+  bool local = manual && voice_offline_available();
+  bool eligible = capture_eligible(local);
   voice_capture_start_t outcome=voice_feedback_capture_result(eligible,
     eligible && voice_feedback_claim_gate(&feedback,voice_gate_acquire,NULL));
   /* A failed CAS is retryable even if storage releases before caller runs.
    * Never derive that decision from a later busy snapshot. */
   if(outcome!=VOICE_CAPTURE_STARTED)return outcome;
+  voice_offline_set_foreground_busy(true);
+  app.capture_to_sd = local;
   app.turn_client.error=VOICE_TURN_ERROR_NONE;
   voice_cue_cache_set_idle(false);
   feedback_cancel_routine();
@@ -602,7 +629,7 @@ static void wake_idle_tick(uint32_t now, button_event_t button) {
     }
     return;
   }
-  if(voice_wake_button_finish(&wake,pressed,released) || !capture_eligible()) {
+  if(voice_wake_button_finish(&wake,pressed,released) || !capture_eligible(app.capture_to_sd)) {
     wake_stop();feedback_request(FEEDBACK_CANCELLED,VOICE_TURN_ERROR_NONE,false);
     app.ignore_button_until_release=hw_button_raw();return;
   }
@@ -626,11 +653,29 @@ static void wake_idle_tick(uint32_t now, button_event_t button) {
   if(event==WAKE_CANCEL){wake_stop();feedback_request(FEEDBACK_CANCELLED,VOICE_TURN_ERROR_NONE,false);
     app.ignore_button_until_release=hw_button_raw();return;}
   if(event==WAKE_START_RECORD) {
-    if(!recording_start()){wake_stop();enter_state(STATE_ERROR,"voice recording failed");return;}
+    bool local = app.capture_to_sd;
+    bool started = local ? voice_offline_begin() : recording_start();
+    if (!started) {
+      wake_stop();
+      enter_state(STATE_ERROR, local ? "SD note cannot start" : "voice recording failed");
+      return;
+    }
+    if (local) {
+      ring_buffer_reset(&app.rb);
+      voice_diag_begin_recording(now);
+    }
     size_t first=(wake_pre_head+WAKE_PREROLL_BYTES-wake_pre_used)%WAKE_PREROLL_BYTES;
     size_t part=WAKE_PREROLL_BYTES-first;if(part>wake_pre_used)part=wake_pre_used;
-    ring_buffer_push(&app.rb,wake_preroll+first,part);
-    ring_buffer_push(&app.rb,wake_preroll,wake_pre_used-part);
+    if (local) {
+      if (!voice_offline_append(wake_preroll + first, part) ||
+          !voice_offline_append(wake_preroll, wake_pre_used - part)) {
+        enter_state(STATE_ERROR, "SD note pre-roll failed");
+        return;
+      }
+    } else {
+      ring_buffer_push(&app.rb,wake_preroll+first,part);
+      ring_buffer_push(&app.rb,wake_preroll,wake_pre_used-part);
+    }
     wake_active=false;wake_recording=true;wake_ui=0;
     /* Preserve debounced edges; snapshotted mode decides what release means. */
     app.btn.press_ms=now;enter_state(STATE_RECORDING,NULL);
@@ -662,12 +707,21 @@ static void session_close_or_abort(void) {
  * buffer (app.playback_rb) that M1-04 plays back once the turn finishes.
  * "One tick = everything ready" mirrors recording_drain()'s shape below.
  */
-static void recording_capture(void) {
+static bool recording_capture(void) {
   uint8_t chunk[256];
   size_t n;
+#ifdef ESP_PLATFORM
+  unsigned sd_chunks = 0;
+#endif
   while ((n = hw_audio_capture_read(chunk, sizeof(chunk))) > 0) {
 #ifdef ESP_PLATFORM
     if(wake_recording)wake_speech=voice_vad_feed(chunk,n)||wake_speech;
+    if (app.capture_to_sd) {
+      if (!voice_offline_append(chunk, n)) return false;
+      voice_diag_record_capture((uint32_t)n, 0);
+      if (++sd_chunks == 64) break;
+      continue;
+    }
 #endif
     size_t accepted = ring_buffer_push(&app.rb, chunk, n);
     voice_diag_record_capture((uint32_t)accepted,
@@ -676,6 +730,7 @@ static void recording_capture(void) {
     ring_buffer_push(&app.playback_rb, chunk, n);
 #endif
   }
+  return true;
 }
 
 /*
@@ -928,6 +983,8 @@ void app_init(void) {
   board_display_set_device_id(voice_settings.device_id);
   ESP_LOGI("power", "Battery idle sleep timeout: %lu seconds",
            (unsigned long)voice_settings.sleep_timeout_seconds);
+  app.turn_note_request[0] = '\0';
+  app.capture_to_sd = false;
   app.turn_task_active = false;
   app.turn_cancel_requested = false;
   app.turn_audio_started = false;
@@ -970,6 +1027,12 @@ void app_init(void) {
     (void)board_wifi_start_ap();
   }
   (void)voice_gateway_health_start(voice_settings.gateway_url);
+  if (BOARD_TOUCH_INPUT) {
+    /* Show startup before decoding a populated on-flash cue bank. */
+    board_display_update(STATE_BOOT, hw_clock_ms(), SCREEN_PROCESSING_THINKING,
+                         (screen_recording_timer_t){0});
+  }
+  voice_offline_start(&voice_settings);
 
   /* Spoken cues are fetched in idle time; a short tone covers cold boot. */
   (void)voice_cue_cache_start(voice_settings.gateway_url,
@@ -1075,6 +1138,8 @@ void app_tick(void) {
     if(app.turn_audio_started)feedback_request(FEEDBACK_ANSWERING,VOICE_TURN_ERROR_NONE,false);
     else voice_feedback_stage(&feedback,app.turn_client.status);
   }
+  voice_offline_set_foreground_busy((s != STATE_IDLE && s != STATE_ERROR) ||
+      app.turn_task_active || wake_active || feedback_active || voice_ota_storage_busy());
   feedback_service(now,s);
 #endif
 
@@ -1125,7 +1190,8 @@ void app_tick(void) {
 #endif
       if (ev == BUTTON_EVENT_PRESSED) {
 #ifdef ESP_PLATFORM
-        if (!board_network_ready() || voice_gateway_health_status()==0) {
+        if (!voice_offline_available() &&
+            (!board_network_ready() || voice_gateway_health_status()==0)) {
           wake_stop();feedback_request(FEEDBACK_ERROR,VOICE_TURN_ERROR_CONNECTION,false);
           app.ignore_button_until_release=true;break;
         }
@@ -1153,7 +1219,7 @@ void app_tick(void) {
         break;
       }
 #ifdef ESP_PLATFORM
-      if (app.turn_result == VOICE_TURN_FAILED && !app.turn_task_active) {
+      if (!app.capture_to_sd && app.turn_result == VOICE_TURN_FAILED && !app.turn_task_active) {
         hw_audio_capture_stop();
         voice_diag_event(VOICE_DIAG_TURN_FAILED, now, 0, 0);
         enter_state(STATE_ERROR, "voice upload failed");
@@ -1163,8 +1229,14 @@ void app_tick(void) {
 #ifdef ESP_PLATFORM
       wake_speech=false;
 #endif
-      recording_capture();
-      recording_drain();
+      if (!recording_capture()) {
+        enter_state(STATE_ERROR, "SD note write failed");
+        break;
+      }
+#ifdef ESP_PLATFORM
+      if (!app.capture_to_sd)
+#endif
+        recording_drain();
       button_event_t ev = button_poll(&app.btn, hw_button_raw(), now);
       bool finished = ev == BUTTON_EVENT_RELEASED || ev == BUTTON_EVENT_MAX_RECORD_TIMEOUT;
 #ifdef ESP_PLATFORM
@@ -1184,6 +1256,24 @@ void app_tick(void) {
          * gracefully.
          */
         hw_audio_capture_stop();
+#ifdef ESP_PLATFORM
+        if (app.capture_to_sd) {
+          const bool foreground = board_network_ready() && app.turn_http_ready &&
+                                  voice_gateway_health_status() == 200;
+          app.capture_to_sd = false;
+          if (!voice_offline_commit(foreground, app.turn_note_request)) {
+            voice_offline_abort();
+            enter_state(STATE_ERROR, "SD note commit failed");
+          } else if (foreground && start_turn_worker(false)) {
+            enter_state(STATE_PROCESSING, NULL);
+          } else {
+            if (foreground) voice_offline_release_foreground();
+            app.turn_note_request[0] = '\0';
+            enter_state(STATE_IDLE, NULL);
+          }
+          break;
+        }
+#endif
 #ifndef ESP_PLATFORM
         session_close_or_abort();
 #endif
@@ -1229,7 +1319,12 @@ void app_tick(void) {
         }
         if (app.turn_storage_failed || app.turn_result == VOICE_TURN_FAILED) {
           if (app.turn_task_active) app.turn_cancel_requested = true;
-          enter_state(STATE_ERROR, "voice turn failed");
+          if (app.turn_note_request[0]) {
+            playback_release_resources();
+            enter_state(STATE_IDLE, NULL);
+          } else {
+            enter_state(STATE_ERROR, "voice turn failed");
+          }
         } else if (app.turn_result == VOICE_TURN_CANCELLED) {
           app.ignore_button_until_release = true;
           playback_release_resources();

@@ -13,3 +13,9 @@ if(VOICE_BOARD_CORES3_LITE AND NOT CONFIG_SPIRAM_MODE_QUAD)
   message(FATAL_ERROR
     "CoreS3 Lite requires quad SPI PSRAM. Remove the generated sdkconfig.cores3-lite and rebuild.")
 endif()
+
+
+if(VOICE_BOARD_CORES3_LITE AND NOT CONFIG_FATFS_LFN_HEAP)
+  message(FATAL_ERROR
+    "CoreS3 Lite needs FAT long filenames. Remove the generated sdkconfig.cores3-lite and rebuild.")
+endif()

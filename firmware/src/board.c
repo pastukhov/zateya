@@ -287,15 +287,20 @@ void board_display_update(state_t state, uint32_t now_ms,
                               SCREEN_ICON_THINKING};
   if (state == STATE_ERROR)
     view.hint = voice_diag_error_hint(voice_diag_last_error());
+  voice_offline_view_t offline = voice_offline_view(now_ms);
+  if (offline.storage_error && state == STATE_ERROR) {
+    view = (screen_ui_view_t){"ОШИБКА SD", "ЗАМЕТКА НЕ СОХРАНЕНА", 0xF50A, SCREEN_ICON_ERROR};
+  }
   extern bool app_button_hold_mode(void);
   screen_render_model_t model={.view=view,.state=state,.phase=phase,
     .backend_status=backend_status,.battery_percent=board_battery_percent(),
     .wifi=s_wifi_connected,.usb=board_usb_powered(),.charging=board_battery_charging(),
-    .setup=setup && (state==STATE_IDLE || state==STATE_BOOT),
+    .setup=setup && (state==STATE_IDLE || state==STATE_BOOT) && wake_status < 2,
     .hold_mode=app_button_hold_mode(),.wake_status=wake_status,
     .ssid=s_setup_ssid,.device_id=s_screen_device_id,.timer=recording_timer,.rotation=rotation};
   model.touch_input = BOARD_TOUCH_INPUT;
-  model.touch_ready = backend_status != 0 && s_wifi_connected &&
+  model.offline = offline;
+  model.touch_ready = (offline.card_ready || (backend_status != 0 && s_wifi_connected)) &&
       !diag_busy && !ota_busy && !ota_pending;
   int width = BOARD_TOUCH_INPUT ? SCREEN_W : screen_orientation_width(rotation);
   int height = BOARD_TOUCH_INPUT ? SCREEN_H : screen_orientation_height(rotation);

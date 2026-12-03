@@ -14,6 +14,7 @@ from typing import Callable
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+from ..knowledge.store import KnowledgeStore
 from .auth import owns_device
 from .store import JobConflict, VoiceJobStore
 from .worker import VoiceJobWorker
@@ -28,6 +29,7 @@ def install_voice_job_routes(
     reset_device: Callable[[str], object] | None = None,
     git_status: Callable[[], dict] | None = None,
     resolve_mp3_profile: Callable[[str], object] | None = None,
+    knowledge: KnowledgeStore | None = None,
 ) -> None:
     async def authenticate(request: Request) -> str:
         device_id = request.headers.get("X-Device-Id", "")
@@ -106,6 +108,17 @@ def install_voice_job_routes(
         if job["status"]=="ready" and job.get("answer"):
             payload["answer_url"] = f"/api/voice/turns/{job['turn_id']}/answer"
         return payload
+
+    async def lookup_status(job: dict, *, compact: bool = False) -> JSONResponse:
+        if compact:
+            payload = {"turn_id": job["turn_id"], "status": job["status"]}
+        else:
+            payload = status_payload(job)
+        if knowledge is not None and job["status"] == "ready" and await asyncio.to_thread(
+            knowledge.note_saved, job["device_id"], job["request_id"]
+        ):
+            payload["note_saved"] = True
+        return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
 
     @app.get("/api/voice/history")
     async def history(request: Request):
@@ -218,7 +231,7 @@ def install_voice_job_routes(
         job = store.get_by_request(device_id, request_id)
         if job is None:
             raise HTTPException(status_code=404, detail={"error": "not_found"})
-        return status_payload(job)
+        return await lookup_status(job, compact=request.query_params.get("receipt") == "1")
 
     @app.get("/api/voice/turns/{turn_id}")
     async def get_turn(request: Request, turn_id: str):
@@ -230,7 +243,7 @@ def install_voice_job_routes(
         job = store.get_owned(device_id, turn_id)
         if job is None:
             raise HTTPException(status_code=404, detail={"error": "not_found"})
-        return status_payload(job)
+        return await lookup_status(job)
 
     @app.get("/api/voice/turns/{turn_id}/audio")
     async def get_audio(request: Request, turn_id: str):

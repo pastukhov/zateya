@@ -2,10 +2,12 @@
 #define SCREEN_RENDERER_H
 #include "screen_ui.h"
 #include "screen_orientation.h"
+#include "voice_offline.h"
 typedef struct {
  screen_ui_view_t view; state_t state; int phase, backend_status, battery_percent;
  bool wifi, usb, charging, setup, hold_mode; unsigned wake_status;
  bool touch_input, touch_ready;
+ voice_offline_view_t offline;
  const char *ssid, *device_id;
  screen_recording_timer_t timer;
  screen_rotation_t rotation; /* Zero keeps the legacy column order. */
