@@ -9,7 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "board_sticks3.h"
+#include "board.h"
+#include "board_profile.h"
 #include "cJSON.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -129,7 +130,7 @@ void voice_ota_confirm_boot(void) {
     int64_t now = esp_timer_get_time();
     if (last_self_test_us && now - last_self_test_us < 1000000LL) return;
     last_self_test_us = now;
-    if (!board_sticks3_local_self_test()) {
+    if (!board_local_self_test()) {
       return;
     }
     if (esp_ota_mark_app_valid_cancel_rollback() != ESP_OK) return;
@@ -158,7 +159,7 @@ static bool make_url(const char *path, char *out, size_t capacity) {
 static esp_http_client_handle_t open_get(const char *path, int *status,
                                          int64_t *content_length) {
   char url[320];
-  if (!board_sticks3_network_ready() || !make_url(path, url, sizeof(url)))
+  if (!board_network_ready() || !make_url(path, url, sizeof(url)))
     return NULL;
   esp_http_client_config_t config = {
     .url = url,
@@ -238,7 +239,7 @@ static bool decode_signed_manifest(const char *envelope_json,
   const cJSON *key_id = cJSON_GetObjectItemCaseSensitive(body, "key_id");
   const cJSON *revision = cJSON_GetObjectItemCaseSensitive(body, "git_revision");
   if (cJSON_IsNumber(schema) && schema->valuedouble == 1 &&
-      cJSON_IsString(board) && strcmp(board->valuestring, "sticks3") == 0 &&
+      cJSON_IsString(board) && strcmp(board->valuestring, BOARD_NAME) == 0 &&
       cJSON_IsString(layout) && strcmp(layout->valuestring, "ota-v1") == 0 &&
       cJSON_IsNumber(sequence) && sequence->valuedouble > 0 &&
       sequence->valuedouble <= UINT32_MAX &&
@@ -272,7 +273,7 @@ static bool fetch_manifest(ota_manifest_t *manifest, bool *no_offer) {
   *no_offer = false;
   char path[128];
   snprintf(path, sizeof(path),
-      "/api/firmware/manifest?board=sticks3&layout=ota-v1&current_seq=%lu",
+      "/api/firmware/manifest?board=" BOARD_NAME "&layout=ota-v1&current_seq=%lu",
       (unsigned long)VOICE_OTA_RELEASE_SEQ);
   int status = 0;
   int64_t length = 0;
@@ -331,7 +332,7 @@ static bool install_image(const ota_manifest_t *manifest,
   size_t received = 0;
   int64_t started = esp_timer_get_time();
   while (ok && received < manifest->size) {
-    if (!board_sticks3_network_ready() || !board_sticks3_usb_powered() ||
+    if (!board_network_ready() || !board_usb_powered() ||
         esp_timer_get_time() - started > OTA_DOWNLOAD_LIMIT_MS * 1000LL) {
       ok = false;
       break;
@@ -379,7 +380,7 @@ static void ota_task(void *arg) {
   for (;;) {
     if (atomic_load(&updates_disabled)) break;
     bool ready = atomic_load(&boot_confirmed) &&
-                 board_sticks3_network_ready() &&
+                 board_network_ready() &&
                  voice_gateway_health_status() == 200;
     uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
     if (!connectivity_retry_due(&retry, now_ms, ready, interval_ms)) {
@@ -404,9 +405,9 @@ static void ota_task(void *arg) {
       voice_ota_offer_t offer = {
         .current_seq = VOICE_OTA_RELEASE_SEQ, .rejected_seq = rejected_seq,
         .candidate_seq = manifest.sequence, .image_size = manifest.size,
-        .slot_size = next->size, .network_ready = board_sticks3_network_ready(),
+        .slot_size = next->size, .network_ready = board_network_ready(),
         .idle = atomic_load(&activity) == 0,
-        .usb_powered = board_sticks3_usb_powered(),
+        .usb_powered = board_usb_powered(),
         .signed_manifest_valid = true, .compatible = true,
       };
       voice_ota_decision_t decision = voice_ota_decide(&offer);

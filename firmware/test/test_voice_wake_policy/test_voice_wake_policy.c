@@ -110,6 +110,31 @@ static void test_toggle_mode_is_snapshotted_and_uses_configured_pause(void){
  TEST_ASSERT_EQUAL(WAKE_FINISH,voice_wake_tick(&w,true,5150,false,false));
  (void)setting;
 }
-int main(void){UNITY_BEGIN();RUN_TEST(test_manual_hold_ignores_silence_finishes_release_and_keeps_limit);RUN_TEST(test_hold_release_before_speech_cancels_and_wake_ignores_manual_setting);RUN_TEST(test_toggle_mode_is_snapshotted_and_uses_configured_pause);RUN_TEST(test_toggle_button_release_held_and_double_tap);RUN_TEST(test_next_press_cancels_even_during_cue);RUN_TEST(test_cue_and_echo_are_not_recorded);
+static void test_core_touch_requires_two_contacts_and_keeps_recording_after_silence(void) {
+  button_driver_t button;
+  voice_wake_t wake;
+  button_init(&button, 0, MAX_RECORD_SECONDS_DEFAULT);
+  voice_wake_capture_init(&wake, 3000, 100000, true, VOICE_BUTTON_TOGGLE);
+  wake.manual_finish_only = true;
+
+  TEST_ASSERT_EQUAL(BUTTON_EVENT_PRESSED, button_poll(&button, true, 10));
+  TEST_ASSERT_TRUE(voice_wake_activate(&wake, true, 10));
+  TEST_ASSERT_EQUAL(BUTTON_EVENT_NONE, button_poll(&button, true, 200));
+  voice_wake_cue_done(&wake, 300, true);
+  TEST_ASSERT_EQUAL(WAKE_START_RECORD, voice_wake_tick(&wake, true, 450, true, false));
+
+  button_event_t release = button_poll(&button, false, 500);
+  TEST_ASSERT_EQUAL(BUTTON_EVENT_RELEASED, release);
+  TEST_ASSERT_FALSE(voice_wake_button_finish(&wake, false, true));
+  TEST_ASSERT_EQUAL(WAKE_NONE, voice_wake_tick(&wake, true, 4000, false, false));
+
+  button_event_t second = button_poll(&button, true, 4100);
+  TEST_ASSERT_TRUE(voice_wake_button_finish(&wake, second == BUTTON_EVENT_PRESSED, false));
+  TEST_ASSERT_EQUAL(WAKE_FINISH, voice_wake_tick(&wake, true, 4100, false, true));
+  TEST_ASSERT_EQUAL(BUTTON_EVENT_NONE, button_poll(&button, true, 4200));
+  TEST_ASSERT_EQUAL(WAKE_NONE, voice_wake_tick(&wake, true, 4200, false, false));
+}
+
+int main(void){UNITY_BEGIN();RUN_TEST(test_core_touch_requires_two_contacts_and_keeps_recording_after_silence);RUN_TEST(test_manual_hold_ignores_silence_finishes_release_and_keeps_limit);RUN_TEST(test_hold_release_before_speech_cancels_and_wake_ignores_manual_setting);RUN_TEST(test_toggle_mode_is_snapshotted_and_uses_configured_pause);RUN_TEST(test_toggle_button_release_held_and_double_tap);RUN_TEST(test_next_press_cancels_even_during_cue);RUN_TEST(test_cue_and_echo_are_not_recorded);
 RUN_TEST(test_silence_and_manual_endpoint);RUN_TEST(test_no_speech_and_power_loss);
 RUN_TEST(test_wrap_limit_and_failed_cue);return UNITY_END();}

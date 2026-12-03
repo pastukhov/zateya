@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "board_sticks3.h"
+#include "board.h"
 #include "cJSON.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -75,7 +75,7 @@ static void persist(unsigned i,int64_t now){
 }
 static bool allowed(void) {
  return atomic_load(&idle) && !voice_ota_busy() &&
-        board_sticks3_network_ready() && voice_gateway_health_status()==200;
+        board_network_ready() && voice_gateway_health_status()==200;
 }
 /* Every fetch is bounded and redirects are forbidden (never forward credentials). */
 static int fetch(const char *path,uint8_t *out,size_t cap) {

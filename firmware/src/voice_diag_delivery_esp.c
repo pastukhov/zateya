@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "board_sticks3.h"
+#include "board.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -58,7 +58,7 @@ static void delivery_task(void *arg) {
       voice_diag_delivery_reset(&policy);
       report[0] = '\0';
     }
-    bool network_ready = board_sticks3_network_ready() &&
+    bool network_ready = board_network_ready() &&
                          voice_gateway_health_status() == 200;
     if (active_revision && active_revision != sent_revision &&
         voice_diag_delivery_due(&policy,

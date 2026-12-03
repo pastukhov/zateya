@@ -48,20 +48,4 @@ ES8311 audio codec pins specified task
 i2c_master_bus_handle_t board_sticks3_i2c_bus(void);
 esp_err_t board_sticks3_speaker_enable(bool enabled);
 #endif
-void board_sticks3_power_tick(bool busy, uint32_t now_ms, uint32_t timeout_ms);
-
-/* Credentials are intentionally supplied at build/runtime, never committed. */
-#include "voice_wifi_profiles.h"
-bool board_sticks3_wifi_start(const voice_wifi_profile_t profiles[VOICE_WIFI_PROFILE_COUNT]);
-bool board_sticks3_wifi_start_ap(void);
-bool board_sticks3_ip_ready(void);
-bool board_sticks3_network_ready(void);
-bool board_sticks3_usb_powered(void);
-bool board_sticks3_local_self_test(void);
-void board_sticks3_log_memory(void);
-void board_sticks3_display_set_device_id(const char *device_id);
-void board_sticks3_display_update(state_t state, uint32_t now_ms,
-                                 screen_processing_phase_t phase,
-                                 screen_recording_timer_t recording_timer);
-
 #endif

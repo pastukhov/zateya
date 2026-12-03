@@ -58,7 +58,7 @@ voice_wake_event_t voice_wake_tick(voice_wake_t *w, bool eligible,
   }
   if (speech) w->last_speech_ms = now;
   if (finish || (uint32_t)(now - w->started_ms) >= w->max_ms ||
-      (!w->manual_hold && (uint32_t)(now - w->last_speech_ms) >= w->pause_ms)) {
+      (!w->manual_hold && !w->manual_finish_only && (uint32_t)(now - w->last_speech_ms) >= w->pause_ms)) {
     w->state = WAKE_DONE;
     return WAKE_FINISH;
   }

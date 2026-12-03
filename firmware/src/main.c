@@ -24,7 +24,7 @@
  *                     before returning to IDLE.
  *
  *   Button read   : button_driver (include/button_driver.h), unchanged.
- *   State display : board_sticks3_display_update() renders the LCD.
+ *   State display : board_display_update() renders the LCD.
  *
  * Loopback (Milestone 1 hardware smoke test): there is no backend turn to
  * fetch a reply from yet (networking is Milestone 2, out of scope here),
@@ -80,7 +80,8 @@
 #include "hardware.h"
 #include "http_session.h"
 #include "http_voice_client.h"
-#include "board_sticks3.h"
+#include "board.h"
+#include "board_profile.h"
 #include "voice_config_httpd.h"
 #include "voice_settings.h"
 #include "voice_turn_http.h"
@@ -191,7 +192,7 @@ typedef struct {
 static app_t app;
 static http_voice_client_t voice_client;
 static voice_settings_t voice_settings;
-bool app_button_hold_mode(void) { return voice_settings.button_mode==VOICE_BUTTON_HOLD; }
+bool app_button_hold_mode(void) { return !BOARD_TOUCH_INPUT && voice_settings.button_mode==VOICE_BUTTON_HOLD; }
 #ifdef ESP_PLATFORM
 /* CPU-only capture staging; DMA buffers, ring control and stacks stay internal.
  * Retain this allocation across app_init calls for the application's lifetime. */
@@ -480,7 +481,7 @@ static void enter_state(state_t next, const char* error_what) {
     hw_audio_playback_stop();
     if(feedback_active){voice_listening_cue_cancel(&feedback_cue);feedback_active=false;}
     voice_turn_error_t failure=app.turn_client.error;
-    if(!board_sticks3_network_ready() || voice_gateway_health_status()==0)
+    if(!board_network_ready() || voice_gateway_health_status()==0)
       failure=VOICE_TURN_ERROR_CONNECTION;
     feedback_request(FEEDBACK_ERROR,failure,false);
 #endif
@@ -502,7 +503,7 @@ static void enter_state(state_t next, const char* error_what) {
 #endif
   if (next == STATE_IDLE) {
     voice_diag_clear_current_error();
-    button_reset(&app.btn); /* don't let a stale hold re-trigger */
+    if (!BOARD_TOUCH_INPUT) button_reset(&app.btn);
   }
 }
 
@@ -544,13 +545,13 @@ static bool recording_start(void) {
 static bool capture_eligible(void) {
   wifi_mode_t mode=WIFI_MODE_NULL;
   return capture_storage_ready && wake_preroll && esp_wifi_get_mode(&mode)==ESP_OK && mode==WIFI_MODE_STA &&
-    board_sticks3_network_ready() && voice_tls_ready() && app.turn_http_ready &&
+    board_network_ready() && voice_tls_ready() && app.turn_http_ready &&
     !voice_ota_busy() && !voice_ota_boot_pending() && !app.turn_task_active &&
     !voice_diag_delivery_busy() && !voice_config_httpd_wifi_scanning() && !feedback_active &&
     !voice_feedback_error_pending(&feedback);
 }
 static bool wake_eligible(void) {
-  return voice_settings.wake_enabled && board_sticks3_usb_powered() &&
+  return voice_settings.wake_enabled && board_usb_powered() &&
     voice_gateway_health_status()==200 && voice_wake_detector_ready() && capture_eligible();
 }
 static void wake_pre_append(const uint8_t *pcm,size_t bytes) {
@@ -575,7 +576,8 @@ static voice_capture_start_t capture_begin(uint32_t now,const char *answer_to,bo
   wake_active=true;wake_ui=2;
   strlcpy(capture_answer_to,answer_to?answer_to:"",sizeof(capture_answer_to));
   voice_wake_capture_init(&wake,voice_settings.wake_pause_ms,MAX_RECORD_SECONDS_DEFAULT*1000U,
-                           manual,voice_settings.button_mode);
+                           manual,app_button_hold_mode() ? VOICE_BUTTON_HOLD : VOICE_BUTTON_TOGGLE);
+  wake.manual_finish_only = manual && BOARD_TOUCH_INPUT;
   (void)voice_wake_activate(&wake,true,now);
   if(!local_cue_start(&wake_cue,VOICE_CUE_LISTENING,now)){wake_stop();return VOICE_CAPTURE_UNAVAILABLE;}
   return VOICE_CAPTURE_STARTED;
@@ -894,7 +896,8 @@ void app_init(void) {
   /* MAX_RECORD_SECONDS is the configurable cap from spec section 7;
    * button_driver auto-fires MAX_RECORD_TIMEOUT, which the RECORDING tick
    * treats like a release, so a held button never records past the limit. */
-  button_init(&app.btn, BUTTON_DEBOUNCE_MS_DEFAULT, MAX_RECORD_SECONDS_DEFAULT);
+  button_init(&app.btn, BOARD_TOUCH_INPUT ? 0 : BUTTON_DEBOUNCE_MS_DEFAULT,
+              MAX_RECORD_SECONDS_DEFAULT);
   app.boot_ticks = 0;
   app.error_ack_ready = false;
   app.error_ack_pressed = false;
@@ -922,7 +925,7 @@ void app_init(void) {
   uint8_t sta_mac[6];
   ESP_ERROR_CHECK(esp_read_mac(sta_mac, ESP_MAC_WIFI_STA));
   voice_settings_set_device_id_from_mac(&voice_settings, sta_mac);
-  board_sticks3_display_set_device_id(voice_settings.device_id);
+  board_display_set_device_id(voice_settings.device_id);
   ESP_LOGI("power", "Battery idle sleep timeout: %lu seconds",
            (unsigned long)voice_settings.sleep_timeout_seconds);
   app.turn_task_active = false;
@@ -960,11 +963,11 @@ void app_init(void) {
     }
   }
   if (voice_wifi_first_profile(voice_settings.wifi) >= 0) {
-    if (!board_sticks3_wifi_start(voice_settings.wifi)) {
-      (void)board_sticks3_wifi_start_ap();
+    if (!board_wifi_start(voice_settings.wifi)) {
+      (void)board_wifi_start_ap();
     }
   } else {
-    (void)board_sticks3_wifi_start_ap();
+    (void)board_wifi_start_ap();
   }
   (void)voice_gateway_health_start(voice_settings.gateway_url);
 
@@ -1108,7 +1111,7 @@ void app_tick(void) {
       bool terminal=voice_feedback_error_pending(&feedback) ||
         (feedback_active && voice_feedback_is_error(feedback_current));
       if(ev==BUTTON_EVENT_PRESSED && terminal){
-        voice_feedback_defer_press(&feedback,voice_settings.button_mode==VOICE_BUTTON_HOLD);break;
+        voice_feedback_defer_press(&feedback,app_button_hold_mode());break;
       }
       if(!terminal && voice_feedback_take_press(&feedback))ev=BUTTON_EVENT_PRESSED;
       if(ev==BUTTON_EVENT_PRESSED && !wake_active){
@@ -1122,13 +1125,13 @@ void app_tick(void) {
 #endif
       if (ev == BUTTON_EVENT_PRESSED) {
 #ifdef ESP_PLATFORM
-        if (!board_sticks3_network_ready() || voice_gateway_health_status()==0) {
+        if (!board_network_ready() || voice_gateway_health_status()==0) {
           wake_stop();feedback_request(FEEDBACK_ERROR,VOICE_TURN_ERROR_CONNECTION,false);
           app.ignore_button_until_release=true;break;
         }
         voice_capture_start_t started=capture_begin(now,NULL,true);
         if(started==VOICE_CAPTURE_RETRY)
-          voice_feedback_defer_press(&feedback,voice_settings.button_mode==VOICE_BUTTON_HOLD);
+          voice_feedback_defer_press(&feedback,app_button_hold_mode());
         else if(started!=VOICE_CAPTURE_STARTED)enter_state(STATE_ERROR,"voice capture unavailable");
 #else
         if (recording_start()) enter_state(STATE_RECORDING, NULL);
@@ -1371,7 +1374,7 @@ void app_tick(void) {
 
 #ifdef VOICE_WITH_MAIN
 static void voice_main_loop(void) {
-  board_sticks3_log_memory();
+  board_log_memory();
   app_init();
   bool error_reported = false;
   for (;;) {
@@ -1402,11 +1405,11 @@ static void voice_main_loop(void) {
     if (app_state() == STATE_RECORDING)
       timer = screen_ui_recording_timer(app.btn.press_ms, hw_clock_ms(),
                                         MAX_RECORD_SECONDS_DEFAULT);
-    board_sticks3_display_update(app_state(), hw_clock_ms(), phase, timer);
+    board_display_update(app_state(), hw_clock_ms(), phase, timer);
 #ifdef ESP_PLATFORM
     if(!wake_start_attempted && !voice_ota_busy() &&
        app_state()==STATE_IDLE && !app.turn_task_active &&
-       voice_settings.wake_enabled && board_sticks3_local_self_test()) {
+       voice_settings.wake_enabled && board_local_self_test()) {
       wake_start_attempted=true;
       if(wake_preroll)(void)voice_wake_detector_start();
     }
@@ -1414,7 +1417,7 @@ static void voice_main_loop(void) {
         (!voice_settings.wake_enabled || voice_wake_detector_ready()));
     voice_ota_confirm_boot();
 #endif
-    board_sticks3_power_tick(
+    board_power_tick(
       (app_state() != STATE_IDLE && app_state() != STATE_ERROR) || app.turn_task_active || wake_active || feedback_active || voice_feedback_pending(&feedback) || voice_ota_storage_busy(),
       hw_clock_ms(), voice_settings.sleep_timeout_seconds * 1000U);
     /* Keep the USB/Wi-Fi/I2S system tasks and watchdog serviced. */

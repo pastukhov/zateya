@@ -31,7 +31,7 @@ voice_cue_store_t *voice_cue_store_mount(void){
   it=esp_partition_next(it);
  }
  if(!voice_cue_store_layout_valid(size,parts,count)){ESP_LOGW("cue_store","disabled: unsupported layout");return NULL;}
- if(esp_partition_register_external(NULL,VOICE_CUE_STORE_OFFSET,VOICE_CUE_STORE_SIZE,"voice_cues",
+ if(esp_partition_register_external(NULL,voice_cue_store_offset(size),VOICE_CUE_STORE_SIZE,"voice_cues",
        ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_DATA_LITTLEFS,&partition)!=ESP_OK){
   ESP_LOGW("cue_store","disabled: registration");return NULL;
  }

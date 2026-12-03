@@ -148,4 +148,50 @@ static void all_copy(void) {
   }
  }
 }
-int main(void) {UNITY_BEGIN();RUN_TEST(button_left_guidance_is_readable);RUN_TEST(landscape_columns_move_without_reflection);RUN_TEST(rotation_preserves_portrait_and_setup);RUN_TEST(ready_toggle_has_icon_and_explicit_action);RUN_TEST(ready_hold_has_icon_and_explicit_action);RUN_TEST(ready_wake_has_icon_and_invocation);RUN_TEST(selected_idle_overrides_are_preserved);RUN_TEST(bounds_and_layouts);RUN_TEST(long_message_and_setup);RUN_TEST(all_copy);return UNITY_END();}
+static void test_core_layout_pairs_visible_actions_and_touch_areas(void) {
+  static uint16_t screen[320 * 240];
+  screen_render_model_t m = {
+    .touch_input = true, .touch_ready = true, .wifi = true, .backend_status = 200,
+    .device_id = "ID aabbccddee01", .ssid = "Zateya-Setup-01", .battery_percent = 80,
+  };
+  const char *actions[] = {NULL, "ЗАПИСАТЬ", "ОТПРАВИТЬ", "СТОП", "СТОП", "СБРОС"};
+  const state_t states[] = {STATE_BOOT, STATE_IDLE, STATE_RECORDING, STATE_PROCESSING,
+                             STATE_PLAYING, STATE_ERROR};
+  for (unsigned i = 0; i < sizeof(states) / sizeof(*states); ++i) {
+    m.state = states[i];
+    m.view = screen_ui_view(m.state);
+    m.timer = screen_ui_recording_timer(1, 2000, 600);
+    TEST_ASSERT_TRUE_MESSAGE(screen_render(screen, 320, 240, &m), m.view.title);
+    if (actions[i]) {
+      TEST_ASSERT_EQUAL_STRING(actions[i], screen_ui_core_action(&m));
+      TEST_ASSERT_EQUAL_HEX16(m.view.accent, screen[174 * 320 + 16]);
+    } else {
+      TEST_ASSERT_NULL(screen_ui_core_action(&m));
+    }
+  }
+
+  m.state = STATE_IDLE;
+  m.wake_status = 1;
+  m.view = screen_ui_view(m.state);
+  TEST_ASSERT_TRUE(screen_render(screen, 320, 240, &m));
+  m.wake_status = 2;
+  TEST_ASSERT_EQUAL_STRING("ОТМЕНА", screen_ui_core_action(&m));
+  TEST_ASSERT_FALSE(screen_ui_core_settings(&m));
+  m.wake_status = 0;
+  m.touch_ready = false;
+  TEST_ASSERT_NULL(screen_ui_core_action(&m));
+  m.setup = true;
+  TEST_ASSERT_TRUE(screen_render(screen, 320, 240, &m));
+  TEST_ASSERT_FALSE(screen_ui_core_settings(&m));
+  TEST_ASSERT_EQUAL_HEX16(0xffff, screen[58 * 320 + 16]);
+
+  screen_touch_area_t area = screen_ui_touch_area(SCREEN_TOUCH_NONE, true, 15, 174);
+  TEST_ASSERT_EQUAL(SCREEN_TOUCH_OTHER, area);
+  TEST_ASSERT_EQUAL(SCREEN_TOUCH_OTHER, screen_ui_touch_area(area, true, 16, 174));
+  area = screen_ui_touch_area(area, false, 0, 0);
+  TEST_ASSERT_EQUAL(SCREEN_TOUCH_ACTION, screen_ui_touch_area(area, true, 16, 174));
+  TEST_ASSERT_EQUAL(SCREEN_TOUCH_SETUP, screen_ui_touch_area(area, true, 200, 174));
+  TEST_ASSERT_EQUAL(SCREEN_TOUCH_OTHER, screen_ui_touch_area(area, true, 304, 174));
+}
+
+int main(void) {UNITY_BEGIN();RUN_TEST(test_core_layout_pairs_visible_actions_and_touch_areas);RUN_TEST(button_left_guidance_is_readable);RUN_TEST(landscape_columns_move_without_reflection);RUN_TEST(rotation_preserves_portrait_and_setup);RUN_TEST(ready_toggle_has_icon_and_explicit_action);RUN_TEST(ready_hold_has_icon_and_explicit_action);RUN_TEST(ready_wake_has_icon_and_invocation);RUN_TEST(selected_idle_overrides_are_preserved);RUN_TEST(bounds_and_layouts);RUN_TEST(long_message_and_setup);RUN_TEST(all_copy);return UNITY_END();}

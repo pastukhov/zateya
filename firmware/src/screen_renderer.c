@@ -103,7 +103,33 @@ static bool text(canvas_t *c,const char *s,int cx,int y,int max_width,screen_fon
  }
  return ok;
 }
-static bool setup(canvas_t *c,const char *ssid) {
+enum {
+  CORE_WIDTH = 320,
+  CORE_HEIGHT = 240,
+  CORE_ACTION_X = 16,
+  CORE_ACTION_Y = 174,
+  CORE_ACTION_W = 175,
+  CORE_ACTION_H = 44,
+  CORE_SETUP_X = 200,
+  CORE_SETUP_Y = 174,
+  CORE_SETUP_W = 104,
+  CORE_SETUP_H = 44,
+};
+
+screen_touch_area_t screen_ui_touch_area(screen_touch_area_t previous, bool down,
+                                         unsigned x, unsigned y) {
+  if (!down) return SCREEN_TOUCH_NONE;
+  if (previous != SCREEN_TOUCH_NONE) return previous;
+  if (x >= CORE_ACTION_X && x < CORE_ACTION_X + CORE_ACTION_W &&
+      y >= CORE_ACTION_Y && y < CORE_ACTION_Y + CORE_ACTION_H)
+    return SCREEN_TOUCH_ACTION;
+  if (x >= CORE_SETUP_X && x < CORE_SETUP_X + CORE_SETUP_W &&
+      y >= CORE_SETUP_Y && y < CORE_SETUP_Y + CORE_SETUP_H)
+    return SCREEN_TOUCH_SETUP;
+  return SCREEN_TOUCH_OTHER;
+}
+
+static bool setup(canvas_t *c,const char *ssid, const char *device_id) {
  static char cached[33];static uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(3)];
  if(!ssid || !*ssid || strlen(ssid)>32 || strpbrk(ssid,"\\;,:\"")) return false;
  if(strcmp(cached,ssid)) {
@@ -112,17 +138,94 @@ static bool setup(canvas_t *c,const char *ssid) {
   if(!qrcodegen_encodeText(payload,tmp,qr,qrcodegen_Ecc_MEDIUM,3,3,qrcodegen_Mask_AUTO,true)) return false;
   strcpy(cached,ssid);
  }
- bool wide=c->width>c->height;int left=wide?5:12,top=wide?12:36;
+ bool core = c->width == CORE_WIDTH;
+ bool wide=c->width>c->height;
+ int left=core?16:wide?5:12,top=core?58:wide?12:36;
  for(int y=0;y<111;y++) for(int x=0;x<111;x++)
   c->pixels[(top+y)*c->width+left+x]=qrcodegen_getModule(qr,x/3-4,y/3-4)?0:0xffff;
+ if (core) {
+  return text(c, "ЗАТЕЯ", 49, 12, 88, SCREEN_FONT_HINT, C_WHITE) &&
+    text(c, "НАСТРОЙКА", 220, 62, 160, SCREEN_FONT_TITLE, 0xF5A8) &&
+    text(c, "ПОДКЛЮЧИТЕСЬ К WI-FI", 220, 96, 165, SCREEN_FONT_SMALL, C_MUTED) &&
+    text(c, ssid, 220, 119, 165, SCREEN_FONT_SMALL, C_WHITE) &&
+    text(c, "192.168.4.1", 220, 146, 165, SCREEN_FONT_HINT, C_WHITE) &&
+    text(c, device_id && *device_id ? device_id : "ЗАТЕЯ", 220, 190, 165, SCREEN_FONT_SMALL, C_MUTED);
+ }
  if(wide) return text(c,"НАСТРОЙКА",177,16,112,SCREEN_FONT_HINT,0xF5A8) && text(c,"ТОЧКА ДОСТУПА",177,42,112,SCREEN_FONT_SMALL,C_WHITE) && text(c,"192.168.4.1",177,68,112,SCREEN_FONT_SMALL,C_WHITE);
  return text(c,"НАСТРОЙКА",67,8,125,SCREEN_FONT_HINT,0xF5A8) && text(c,"ТОЧКА ДОСТУПА",67,159,125,SCREEN_FONT_SMALL,C_WHITE) && text(c,"192.168.4.1",67,180,125,SCREEN_FONT_HINT,C_WHITE);
 }
+const char *screen_ui_core_action(const screen_render_model_t *m) {
+  if (m->setup) return NULL;
+  switch (m->state) {
+    case STATE_IDLE:
+      if (m->wake_status >= 2) return "ОТМЕНА";
+      return m->touch_ready ? "ЗАПИСАТЬ" : NULL;
+    case STATE_RECORDING: return "ОТПРАВИТЬ";
+    case STATE_PROCESSING:
+    case STATE_PLAYING: return "СТОП";
+    case STATE_ERROR: return "СБРОС";
+    default: return NULL;
+  }
+}
+
+bool screen_ui_core_settings(const screen_render_model_t *m) {
+  return !m->setup && (m->state == STATE_ERROR || (m->state == STATE_IDLE && m->wake_status < 2));
+}
+
+static bool render_core(canvas_t *c, const screen_render_model_t *m) {
+  bool ok = text(c, "ЗАТЕЯ", 49, 12, 88, SCREEN_FONT_HINT, C_WHITE);
+  uint16_t status[135 * 28] = {0};
+  screen_ui_draw_server_icon(status, 135, 28, 17, screen_ui_backend_color(m->backend_status));
+  screen_ui_draw_power(status, 135, 28, m->battery_percent, m->usb, m->charging);
+  for (int y = 0; y < 28; ++y)
+    for (int x = 0; x < 135; ++x)
+      if (status[y * 135 + x]) screen_pixel(c, 169 + x, y + 4, status[y * 135 + x]);
+  ok &= text(c, "WI-FI", 217, 14, 38, SCREEN_FONT_SMALL, m->wifi ? 0x07E0 : C_MUTED);
+  screen_rect(c, 16, 36, 288, 1, C_LINE);
+
+  /* Keep the same state and timer information while giving touch controls their own row. */
+  screen_draw_icon(c, m->view, m->phase, 65, 103);
+  ok &= text(c, m->view.title, 215, 72, 174, SCREEN_FONT_TITLE, C_WHITE);
+  const char *action = screen_ui_core_action(m);
+  const char *hint = m->view.hint;
+  int hint_y = 109;
+  if (m->state == STATE_RECORDING) {
+    uint16_t color = m->timer.warning == SCREEN_RECORDING_FIVE_SECONDS ? 0xF800 :
+                     m->timer.warning == SCREEN_RECORDING_TEN_SECONDS ? 0xFD20 : C_WHITE;
+    ok &= text(c, m->timer.text, 215, 108, 174, SCREEN_FONT_TITLE, color);
+    hint = "ДО КОНЦА";
+    hint_y = 139;
+  } else if (m->state == STATE_IDLE && m->wake_status < 2 && m->touch_ready) {
+    hint = m->wake_status == 1 ? "ИЛИ СКАЖИТЕ ЗАТЕЯ" : NULL;
+  } else if (m->state == STATE_PLAYING) {
+    hint = NULL;
+  }
+  if (hint && *hint) ok &= text(c, hint, 215, hint_y, 174, SCREEN_FONT_SMALL, C_MUTED);
+  if (action) {
+    screen_rect(c, CORE_ACTION_X, CORE_ACTION_Y, CORE_ACTION_W, CORE_ACTION_H, m->view.accent);
+    ok &= text(c, action, CORE_ACTION_X + CORE_ACTION_W / 2, CORE_ACTION_Y + 14,
+               CORE_ACTION_W - 12, SCREEN_FONT_HINT,
+               m->state == STATE_PLAYING ? C_WHITE : C_BG);
+  }
+  if (screen_ui_core_settings(m)) {
+    screen_rect(c, CORE_SETUP_X, CORE_SETUP_Y, CORE_SETUP_W, CORE_SETUP_H, C_PANEL);
+    ok &= text(c, "НАСТРОЙКИ", CORE_SETUP_X + CORE_SETUP_W / 2, CORE_SETUP_Y + 7,
+               CORE_SETUP_W - 8, SCREEN_FONT_SMALL, C_WHITE);
+    ok &= text(c, "ДЕРЖИТЕ", CORE_SETUP_X + CORE_SETUP_W / 2, CORE_SETUP_Y + 23,
+               CORE_SETUP_W - 8, SCREEN_FONT_SMALL, C_MUTED);
+  }
+  if (m->device_id && *m->device_id)
+    ok &= text(c, m->device_id, 160, 224, 280, SCREEN_FONT_SMALL, C_MUTED);
+  return ok;
+}
+
 bool screen_render(uint16_t *pixels,int width,int height,const screen_render_model_t *m) {
- if(!pixels || !m || !((width==135 && height==240)||(width==240 && height==135))) return false;
+ bool core = width == CORE_WIDTH && height == CORE_HEIGHT && m && m->touch_input;
+ if(!pixels || !m || !(core || (width==135 && height==240)||(width==240 && height==135))) return false;
  canvas_t value={pixels,width,height},*c=&value;
  for(int i=0;i<width*height;i++) pixels[i]=C_BG;
- if(m->setup) return setup(c,m->ssid);
+ if(m->setup) return setup(c,m->ssid,m->device_id);
+ if(core) return render_core(c,m);
  bool wide=width>height;
  /* Native portrait has the front button beyond y=239 (MADCTL=0).
   * index(270) maps that edge to logical x=0; index(90) maps it to x=239.

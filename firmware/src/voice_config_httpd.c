@@ -1,4 +1,5 @@
 #include "voice_config_httpd.h"
+#include "board_profile.h"
 #include "voice_mdns.h"
 #include "voice_diagnostics.h"
 
@@ -66,11 +67,11 @@ static const char k_html[] =
   "<head>\n"
   "<meta charset='utf-8'>\n"
   "<meta name='viewport' content='width=device-width,initial-scale=1'>\n"
-  "<title>Затея · StickS3</title>\n"
+  "<title>Затея · " BOARD_MODEL "</title>\n"
   "<style>*{box-sizing:border-box}body{font-family:system-ui,sans-serif;background:#0b1220;color:#e5e7eb;margin:0;padding:10px}h1{font-size:18px;margin:0 0 10px}.card{background:#111827;border:1px solid #1f2937;border-radius:10px;padding:14px;margin-bottom:10px}label{display:block;font-size:12px;color:#9ca3af;margin:9px 0 3px}input{width:100%;background:#0f172a;color:#e5e7eb;border:1px solid #334155;border-radius:8px;padding:9px;font-size:14px}button{background:#1f2937;color:#e5e7eb;border:1px solid #374151;border-radius:8px;padding:10px 14px;font-size:14px;cursor:pointer}.save{background:#065f46;border-color:#047857;width:100%;margin-top:12px}.reset{background:#b91c1c;border-color:#dc2626;color:#fff}.row{display:flex;gap:8px;align-items:center}.muted{opacity:.7;font-size:12px}select{flex:1;background:#0f172a;color:#e5e7eb;border:1px solid #334155;border-radius:8px;padding:9px}#wifi-list{display:grid;gap:6px;max-height:300px;overflow:auto;margin:10px 0}.wifi-item{text-align:left;display:flex;flex-direction:column;gap:4px;min-width:0}.wifi-name{overflow-wrap:anywhere}fieldset{min-width:0;border:1px solid #334155;border-radius:8px;margin:12px 0;padding:12px}#wifi-editor{border-top:1px solid #334155;margin-top:12px;padding-top:8px}.row{flex-wrap:wrap}#wifi-error{color:#fca5a5}[hidden]{display:none!important}.tabs{display:flex;gap:4px;margin-bottom:12px}.tabs button{flex:1;padding:10px 4px;font-size:13px}.tabs [aria-selected=true]{background:#065f46;border-color:#10b981}button:focus-visible{outline:2px solid #6ee7b7;outline-offset:2px}</style>\n"
   "</head>\n"
   "<body>\n"
-  "<h1>🤖 Затея · StickS3 <span class='muted' id='ip'>\n"
+  "<h1>🤖 Затея · " BOARD_MODEL " <span class='muted' id='ip'>\n"
   "</span>\n"
   "</h1>\n"
   "<div class='card'>\n"
@@ -115,12 +116,19 @@ static const char k_html[] =
   "<label id='token-label'>Токен устройства (обязательно)</label>\n"
   "<input id='token' type='password' placeholder='Пусто — оставить сохранённый токен'>\n"
   "<label><input id='wake-enabled' type='checkbox' style='width:auto'> Активация словом «Затея» при внешнем питании</label>\n"
+#ifdef VOICE_BOARD_CORES3_LITE
+  "<div hidden>\n"
+#endif
   "<label for='button-mode'>Режим кнопки записи</label>\n"
   "<select id='button-mode' aria-describedby='button-mode-help' onchange='buttonModeHint()' style='width:100%'>\n"
   "<option value='toggle'>Нажать для начала и конца</option>\n"
   "<option value='hold'>Держать во время записи</option>\n"
   "</select>\n"
   "<p id='button-mode-help' class='muted' role='status'></p>\n"
+#ifdef VOICE_BOARD_CORES3_LITE
+  "</div>\n"
+  "<p class='muted'>Коснитесь экрана для начала и отправки записи.</p>\n"
+#endif
   "<p class='muted'>После слова «Затея» и уточняющего вопроса запись всегда завершается по паузе, независимо от режима кнопки.</p>\n"
   "<label for='wake-pause'>Пауза для завершения записи, секунд</label>\n"
   "<input id='wake-pause' type='number' min='1' max='10' step='1' value='3'>\n"
@@ -377,7 +385,7 @@ static esp_err_t h_portal_redirect(httpd_req_t *req, httpd_err_code_t error) {
   httpd_resp_set_hdr(req, "Location", "/");
   httpd_resp_set_type(req, "text/html; charset=utf-8");
   return httpd_resp_send(req,
-      "<html lang='ru'><body><a href='/'>Открыть настройки Затея · StickS3</a></body></html>",
+      "<html lang='ru'><body><a href='/'>Открыть настройки Затея · " BOARD_MODEL "</a></body></html>",
       HTTPD_RESP_USE_STRLEN);
 }
 

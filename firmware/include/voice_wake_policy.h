@@ -9,6 +9,7 @@ typedef enum { WAKE_NONE, WAKE_START_RECORD, WAKE_FINISH, WAKE_CANCEL } voice_wa
 typedef struct {
   voice_wake_state_t state;
   bool manual_hold;
+  bool manual_finish_only;
   uint32_t cue_end_ms, started_ms, last_speech_ms, pause_ms, max_ms;
 } voice_wake_t;
 void voice_wake_init(voice_wake_t *w, uint32_t pause_ms, uint32_t max_ms);

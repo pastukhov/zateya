@@ -6,7 +6,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "board_sticks3.h"
+#include "board.h"
 #include "voice_tls.h"
 #include "voice_diagnostics.h"
 #include "esp_timer.h"
@@ -23,7 +23,7 @@ static void health_task(void *arg) {
   (void)arg;
   connectivity_retry_t probe = {0};
   for (;;) {
-    if (!board_sticks3_ip_ready()) {
+    if (!board_ip_ready()) {
       probe.attempted = false;
       atomic_store(&s_health_status, 0);
       vTaskDelay(pdMS_TO_TICKS(1000));
@@ -75,7 +75,7 @@ bool voice_gateway_health_start(const char *gateway_base) {
 }
 
 int voice_gateway_health_status(void) {
-  if (!board_sticks3_ip_ready()) {
+  if (!board_ip_ready()) {
     atomic_store(&s_health_status, 0);
     return 0;
   }

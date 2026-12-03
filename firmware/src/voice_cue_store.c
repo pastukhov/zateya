@@ -8,15 +8,21 @@
 
 static uint32_t u32(const uint8_t *p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
 static void put32(uint8_t *p,uint32_t x){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(x>>(8*i));}
+/* Keep the StickS3 address and use the corresponding tail on CoreS3 Lite. */
+uint32_t voice_cue_store_offset(uint32_t flash_size) {
+ return (flash_size == 0x800000U || flash_size == 0x1000000U) ?
+     flash_size - VOICE_CUE_STORE_SIZE : 0;
+}
 bool voice_cue_store_layout_valid(uint32_t size,const voice_cue_partition_t *p,size_t count){
- if(size!=0x800000 || !p || count!=5)return false;
+ const uint32_t cue_offset = voice_cue_store_offset(size);
+ if(!cue_offset || !p || count!=5)return false;
  const voice_cue_partition_t expected[]={
   {1,2,0x9000,0x6000,0,0},{1,1,0xf000,0x1000,0,0},{1,0,0x10000,0x2000,0,0},
   {0,0x10,0x20000,0x300000,0,0},{0,0x11,0x320000,0x300000,0,0}};
  unsigned seen=0;
  for(size_t i=0;i<count;i++){
   if(p[i].encrypted||p[i].readonly||!p[i].size||p[i].offset%4096||p[i].size%4096||
-     (uint64_t)p[i].offset+p[i].size>VOICE_CUE_STORE_OFFSET)return false;
+     (uint64_t)p[i].offset+p[i].size>cue_offset)return false;
   bool found=false;
   for(unsigned j=0;j<5;j++)if(p[i].type==expected[j].type && p[i].subtype==expected[j].subtype &&
     p[i].offset==expected[j].offset && p[i].size==expected[j].size){

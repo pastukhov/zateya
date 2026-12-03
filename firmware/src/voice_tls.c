@@ -2,7 +2,7 @@
 #ifdef ESP_PLATFORM
 #include "esp_sntp.h"
 #include "esp_timer.h"
-#include "board_sticks3.h"
+#include "board.h"
 #include "connectivity_policy.h"
 #include "sdkconfig.h"
 #if CONFIG_LWIP_SNTP_MAX_SERVERS < 2
@@ -24,7 +24,7 @@ void voice_tls_start(void) {
   static connectivity_retry_t retry;
   uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
   if (!connectivity_retry_due(&retry, now_ms,
-                             board_sticks3_ip_ready() &&
+                             board_ip_ready() &&
                              (!esp_sntp_enabled() || !voice_tls_ready()),
                              60000u)) return;
   if (esp_sntp_enabled()) esp_sntp_stop();

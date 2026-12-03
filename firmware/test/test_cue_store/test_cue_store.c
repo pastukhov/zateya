@@ -6,7 +6,11 @@ void setUp(void){}void tearDown(void){}
 static void test_layout_requires_exact_actual_ota_and_safe_tail(void){
  voice_cue_partition_t p[]={{1,2,0x9000,0x6000,false,false},{1,1,0xf000,0x1000,false,false},
  {1,0,0x10000,0x2000,false,false},{0,0x10,0x20000,0x300000,false,false},{0,0x11,0x320000,0x300000,false,false}};
+ TEST_ASSERT_EQUAL_HEX32(0x620000, voice_cue_store_offset(0x800000));
+ TEST_ASSERT_EQUAL_HEX32(0xe20000, voice_cue_store_offset(0x1000000));
+ TEST_ASSERT_EQUAL_HEX32(0, voice_cue_store_offset(0x400000));
  TEST_ASSERT_TRUE(voice_cue_store_layout_valid(0x800000,p,5));
+ TEST_ASSERT_TRUE(voice_cue_store_layout_valid(0x1000000,p,5));
  TEST_ASSERT_FALSE(voice_cue_store_layout_valid(0x400000,p,5));
  p[4].offset=0x330000;TEST_ASSERT_FALSE(voice_cue_store_layout_valid(0x800000,p,5));p[4].offset=0x320000;
  p[4].encrypted=true;TEST_ASSERT_FALSE(voice_cue_store_layout_valid(0x800000,p,5));p[4].encrypted=false;

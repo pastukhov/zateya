@@ -1,7 +1,6 @@
 #ifndef VOICE_CUE_STORE_H
 #define VOICE_CUE_STORE_H
 #include "voice_cue_cache.h"
-#define VOICE_CUE_STORE_OFFSET 0x620000U
 #define VOICE_CUE_STORE_SIZE 0x1e0000U
 #define VOICE_CUE_STORE_LIMIT (1536U*1024U)
 #define VOICE_CUE_RECORD_HEADER 128U
@@ -10,6 +9,7 @@ typedef struct {size_t size;char sha[65];voice_cue_codec_t codec;} voice_cue_rec
 typedef bool (*voice_cue_hash_fn)(const uint8_t *,size_t,uint8_t digest[32]);
 typedef struct {char root[128];voice_cue_hash_fn hash;size_t limit;} voice_cue_store_t;
 typedef enum {VOICE_CUE_STORE_FAILED,VOICE_CUE_STORE_UNCHANGED,VOICE_CUE_STORE_WRITTEN} voice_cue_store_result_t;
+uint32_t voice_cue_store_offset(uint32_t flash_size);
 bool voice_cue_store_layout_valid(uint32_t flash_size,const voice_cue_partition_t *parts,size_t count);
 bool voice_cue_record_encode_codec(uint8_t header[VOICE_CUE_RECORD_HEADER],voice_cue_name_t name,size_t size,const char *sha,voice_cue_codec_t codec);
 bool voice_cue_record_encode(uint8_t header[VOICE_CUE_RECORD_HEADER],voice_cue_name_t name,size_t size,const char *sha);

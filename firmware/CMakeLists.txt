@@ -8,3 +8,8 @@
 cmake_minimum_required(VERSION 3.16)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(zateya)
+
+if(VOICE_BOARD_CORES3_LITE AND NOT CONFIG_SPIRAM_MODE_QUAD)
+  message(FATAL_ERROR
+    "CoreS3 Lite requires quad SPI PSRAM. Remove the generated sdkconfig.cores3-lite and rebuild.")
+endif()
