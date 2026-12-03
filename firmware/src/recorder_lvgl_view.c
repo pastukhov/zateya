@@ -271,20 +271,18 @@ static void place_idle_icon(int x, int y, int radius) {
   s_view.idle_icon_used = true;
 }
 
-static void stick_idle_content(const screen_render_model_t *m, int x, int w,
-                               int height, bool wide) {
-  const int title_top = (height - recorder_font.line_height) / 2;
-  const int radius = wide ? 28 : 34;
-  if (wide) {
-    place_idle_icon(x + 5, height / 2 - radius, radius);
-    x += 67;
-    w -= 67;
-  } else {
-    place_idle_icon(x + w / 2 - radius, title_top - 2 * radius - 7, radius);
-  }
+static void stick_idle_content(const screen_render_model_t *m, int x, int y,
+                               int w, int h, int radius) {
+  const int center_y = y + h / 2;
+  const int icon_top = center_y - radius;
+  const int icon_end = center_y + radius + 1;
+  const int title_top = icon_end + (y + h - icon_end - recorder_font.line_height) / 2;
+  place_idle_icon(x + w / 2 - radius, icon_top, radius);
   label(x, title_top, w, accent(m), m->view.title, true);
-  if (m->wake_status == 1)
-    label(x, title_top + 20, w, MUTED, "Скажите Затея", true);
+  if (m->wake_status == 1) {
+    const int hint_top = y + (icon_top - y - recorder_font.line_height) / 2;
+    label(x, hint_top, w, MUTED, "Скажите Затея", true);
+  }
 }
 
 static bool show_idle_icon(const screen_render_model_t *m) {
@@ -340,13 +338,13 @@ static void stick_status(const screen_render_model_t *m, int width, int height) 
       label(side, 52, 71, m->wifi ? MUTED : CAUTION, "Wi-Fi", true);
       label(side, 76, 71, m->backend_status == 200 ? MUTED : CAUTION, "Сервер", true);
     }
-    if (show_idle_icon(m)) stick_idle_content(m, content, 149, height, true);
+    if (show_idle_icon(m)) stick_idle_content(m, content, 8, 149, height - 16, 28);
     else state_content(m, content, 16, 149);
     return;
   }
   label(4, 10, 53, TEXT, "Затея", false);
   battery_label(m, 61, 10, 70);
-  if (show_idle_icon(m)) stick_idle_content(m, 6, 123, height, false);
+  if (show_idle_icon(m)) stick_idle_content(m, 6, 36, 123, 155, 34);
   else state_content(m, 6, 60, 123);
   box(8, 191, 119, 1, RULE);
   if (online) {
