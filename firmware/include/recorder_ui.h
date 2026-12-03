@@ -11,6 +11,20 @@
 #define RECORDER_CORE_SETTINGS_W 104
 #define RECORDER_CORE_ACTION_Y 174
 #define RECORDER_CORE_ACTION_H 44
+#define RECORDER_CORE_EDGE_H 24
+#define RECORDER_CORE_ICON_X 160
+#define RECORDER_CORE_ICON_Y 112
+#define RECORDER_CORE_ICON_RADIUS 45
+#define RECORDER_CORE_AP_ICON_X 231
+#define RECORDER_CORE_AP_ICON_Y 193
+#define RECORDER_CORE_AP_ICON_RADIUS 32
+#define RECORDER_CORE_SHADE_BUTTON_Y 193
+#define RECORDER_CORE_SHADE_BUTTON_H 39
+#define RECORDER_CORE_SHADE_CLOSE_X 16
+#define RECORDER_CORE_SHADE_CLOSE_W 108
+#define RECORDER_CORE_SHADE_WIFI_X 134
+#define RECORDER_CORE_SHADE_WIFI_W 170
+#define RECORDER_CORE_SLIDER_Y 160
 #define RECORDER_CORE_SLIDER_X 28
 #define RECORDER_CORE_SLIDER_W 264
 
@@ -26,6 +40,8 @@ typedef enum {
   RECORDER_UI_BRIGHTNESS_PREVIEW,
   RECORDER_UI_BRIGHTNESS_SAVE,
   RECORDER_UI_WIFI_SETUP,
+  RECORDER_UI_VOICE_TAP,
+  RECORDER_UI_BRIGHTNESS_REVERT,
 } recorder_ui_command_kind_t;
 
 typedef struct {
@@ -37,7 +53,8 @@ typedef enum {
   RECORDER_TOUCH_NONE,
   RECORDER_TOUCH_OTHER,
   RECORDER_TOUCH_VOICE,
-  RECORDER_TOUCH_SETTINGS,
+  RECORDER_TOUCH_SHADE_GESTURE,
+  RECORDER_TOUCH_BLOCKED,
   RECORDER_TOUCH_SLIDER,
   RECORDER_TOUCH_WIFI,
   RECORDER_TOUCH_BACK,
@@ -47,7 +64,10 @@ typedef struct {
   bool settings;
   recorder_ui_focus_t focus;
   recorder_touch_area_t touch;
-  bool touch_armed;
+  bool shade;
+  bool tap_moved;
+  int touch_x, touch_y;
+  uint32_t touch_ms;
   uint8_t slider_level;
   button_driver_t key1, key2;
   bool keys_sampled;
@@ -56,11 +76,14 @@ typedef struct {
 } recorder_ui_t;
 
 void recorder_ui_init(recorder_ui_t *ui);
-recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, bool down, int x, int y,
-                                        bool can_open, bool voice_visible, bool settings_visible);
+typedef struct {
+  bool interactive, voice_visible, setup, wifi_allowed;
+} recorder_touch_context_t;
+
+recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, unsigned points, int x, int y,
+                                        uint32_t now_ms, recorder_touch_context_t context);
 recorder_ui_command_t recorder_ui_keys(recorder_ui_t *ui, bool key1, bool key2,
                                        uint32_t now_ms, bool can_open, uint8_t brightness);
-bool recorder_ui_voice_touch(const recorder_ui_t *ui);
 bool recorder_ui_voice_key_allowed(const recorder_ui_t *ui);
 
 #endif

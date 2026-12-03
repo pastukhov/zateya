@@ -301,14 +301,12 @@ void board_panel_flush(screen_partial_rect_t area, uint16_t *pixels, screen_rota
   if (err != ESP_OK) ESP_LOGW(TAG, "LCD partial transfer: %s", esp_err_to_name(err));
 }
 
-bool board_touch_read(bool *down, int *x, int *y) {
+bool board_touch_read(unsigned *points, int *x, int *y) {
   if (!s_board_ready) return false;
   uint8_t sample[5];
   if (read_reg(s_touch, 0x02, sample, sizeof(sample)) != ESP_OK) return false;
-  unsigned points = sample[0] & 0x0f;
-  *down = points != 0;
-  /* Multitouch keeps a contact but cannot start an action. */
-  *x = points == 1 ? ((sample[1] & 0x0f) << 8) | sample[2] : SCREEN_W;
+  *points = sample[0] & 0x0f;
+  *x = ((sample[1] & 0x0f) << 8) | sample[2];
   *y = ((sample[3] & 0x0f) << 8) | sample[4];
   return true;
 }

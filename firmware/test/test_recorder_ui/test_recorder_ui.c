@@ -1,65 +1,145 @@
 #include <unity.h>
 
 #include "recorder_ui.h"
+#include "voice_wake_policy.h"
 #include "../test_main/fakes/hw_fakes.c"
 
 void setUp(void) {}
 void tearDown(void) {}
 
-static recorder_ui_command_t touch(recorder_ui_t *ui, bool down, int x, int y,
-                                  bool available) {
-  return recorder_ui_touch(ui, down, x, y, available, true, true);
+static const recorder_touch_context_t core = {
+  .interactive = true, .voice_visible = true, .wifi_allowed = true,
+};
+
+static recorder_ui_command_kind_t touch(recorder_ui_t *ui, unsigned points, int x, int y,
+                                        uint32_t now, recorder_touch_context_t context) {
+  return recorder_ui_touch(ui, points, x, y, now, context).kind;
 }
 
-static void core_opens_without_wifi_and_saves_only_on_release(void) {
+static void core_first_tap_survives_cue_and_second_tap_finishes_recording(void) {
   recorder_ui_t ui;
   recorder_ui_init(&ui);
-  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, true, 250, 190, true).kind);
-  TEST_ASSERT_FALSE(ui.settings);
-  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, false, 0, 0, true).kind);
-  TEST_ASSERT_TRUE(ui.settings);
-  TEST_ASSERT_FALSE(recorder_ui_voice_touch(&ui));
+  button_driver_t button;
+  button_init(&button, 0, 60);
+  voice_wake_t wake;
+  voice_wake_capture_init(&wake, 3000, 60000, true, VOICE_BUTTON_TOGGLE);
+  wake.manual_finish_only = true;
 
-  recorder_ui_command_t move = touch(&ui, true, 28, 110, true);
-  TEST_ASSERT_EQUAL(RECORDER_UI_BRIGHTNESS_PREVIEW, move.kind);
-  TEST_ASSERT_EQUAL(5, move.level);
-  move = touch(&ui, true, 292, 110, true);
-  TEST_ASSERT_EQUAL(RECORDER_UI_BRIGHTNESS_PREVIEW, move.kind);
-  TEST_ASSERT_EQUAL(0, move.level);
-  move = touch(&ui, false, 0, 0, true);
-  TEST_ASSERT_EQUAL(RECORDER_UI_BRIGHTNESS_SAVE, move.kind);
-  TEST_ASSERT_EQUAL(0, move.level);
-  TEST_ASSERT_FALSE(recorder_ui_voice_touch(&ui));
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 1, 160, 112, 0, core));
+  bool pulse = touch(&ui, 0, 0, 0, 80, core) == RECORDER_UI_VOICE_TAP;
+  TEST_ASSERT_EQUAL(BUTTON_EVENT_PRESSED, button_poll(&button, pulse, 80));
+  TEST_ASSERT_TRUE(voice_wake_activate(&wake, true, 80));
+  pulse = touch(&ui, 0, 0, 0, 90, core) == RECORDER_UI_VOICE_TAP;
+  button_event_t release = button_poll(&button, pulse, 90);
+  TEST_ASSERT_EQUAL(BUTTON_EVENT_RELEASED, release);
+  TEST_ASSERT_FALSE(voice_wake_button_finish(&wake, false, release == BUTTON_EVENT_RELEASED));
+  TEST_ASSERT_EQUAL(WAKE_NONE, voice_wake_tick(&wake, true, 90, false, false));
 
-  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, true, 80, 190, true).kind);
-  TEST_ASSERT_FALSE(recorder_ui_voice_touch(&ui));
-  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, false, 0, 0, true).kind);
-  TEST_ASSERT_FALSE(ui.settings);
-  TEST_ASSERT_FALSE(recorder_ui_voice_touch(&ui));
-
-  touch(&ui, true, 250, 190, true);
-  touch(&ui, false, 0, 0, true);
-  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, true, 228, 190, true).kind);
-  TEST_ASSERT_EQUAL(RECORDER_UI_WIFI_SETUP, touch(&ui, false, 0, 0, true).kind);
-  TEST_ASSERT_FALSE(ui.settings);
-  TEST_ASSERT_FALSE(recorder_ui_voice_touch(&ui));
+  voice_wake_cue_done(&wake, 300, true);
+  TEST_ASSERT_EQUAL(WAKE_START_RECORD, voice_wake_tick(&wake, true, 450, true, false));
+  TEST_ASSERT_EQUAL(WAKE_NONE, voice_wake_tick(&wake, true, 4000, false, false));
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 1, 160, 112, 4100, core));
+  pulse = touch(&ui, 0, 0, 0, 4180, core) == RECORDER_UI_VOICE_TAP;
+  button_event_t second = button_poll(&button, pulse, 4180);
+  TEST_ASSERT_EQUAL(BUTTON_EVENT_PRESSED, second);
+  bool finish = voice_wake_button_finish(&wake, second == BUTTON_EVENT_PRESSED, false);
+  TEST_ASSERT_EQUAL(WAKE_FINISH, voice_wake_tick(&wake, true, 4180, false, finish));
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 4190, core));
+  TEST_ASSERT_EQUAL(BUTTON_EVENT_RELEASED, button_poll(&button, false, 4190));
 }
 
-static void core_busy_and_drag_do_not_activate_another_control(void) {
+static void core_hold_drag_multitouch_and_wake_are_not_taps(void) {
   recorder_ui_t ui;
   recorder_ui_init(&ui);
-  touch(&ui, true, 250, 190, false);
-  touch(&ui, true, 80, 190, true);
-  TEST_ASSERT_FALSE(recorder_ui_voice_touch(&ui));
-  touch(&ui, false, 0, 0, true);
-  TEST_ASSERT_FALSE(ui.settings);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 1, 160, 112, 0, core));
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 500, core));
 
-  touch(&ui, true, 80, 190, true);
-  TEST_ASSERT_TRUE(recorder_ui_voice_touch(&ui));
-  touch(&ui, true, 250, 190, true);
-  TEST_ASSERT_TRUE(recorder_ui_voice_touch(&ui));
-  touch(&ui, false, 0, 0, true);
-  TEST_ASSERT_FALSE(ui.settings);
+  touch(&ui, 1, 160, 112, 600, core);
+  touch(&ui, 1, 191, 112, 650, core);
+  touch(&ui, 1, 160, 112, 700, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 710, core));
+
+  touch(&ui, 1, 160, 112, 800, core);
+  touch(&ui, 2, 160, 112, 820, core);
+  touch(&ui, 1, 160, 112, 850, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 870, core));
+
+  recorder_touch_context_t dim = core;
+  dim.interactive = false;
+  touch(&ui, 1, 160, 112, 900, dim);
+  touch(&ui, 1, 160, 112, 950, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 980, core));
+}
+
+static void core_shade_swallows_contact_and_wifi_requires_explicit_tap(void) {
+  recorder_ui_t ui;
+  recorder_ui_init(&ui);
+  recorder_touch_context_t busy = core;
+  busy.wifi_allowed = false;
+  touch(&ui, 1, 160, 12, 0, busy);
+  touch(&ui, 1, 160, 45, 50, busy);
+  TEST_ASSERT_FALSE(ui.shade);
+  touch(&ui, 1, 160, 65, 75, busy);
+  TEST_ASSERT_TRUE(ui.shade);
+  touch(&ui, 1, 160, 112, 100, busy);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 125, busy));
+
+  touch(&ui, 1, 228, 209, 200, busy);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 225, busy));
+  TEST_ASSERT_TRUE(ui.shade);
+  touch(&ui, 1, 160, 112, 300, busy);
+  touch(&ui, 1, 160, 60, 350, busy);
+  TEST_ASSERT_FALSE(ui.shade);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 375, busy));
+
+  touch(&ui, 1, 160, 12, 400, core);
+  touch(&ui, 1, 160, 63, 450, core);
+  touch(&ui, 0, 0, 0, 475, core);
+  touch(&ui, 1, 60, 209, 500, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 525, core));
+  TEST_ASSERT_FALSE(ui.shade);
+
+  touch(&ui, 1, 160, 12, 600, core);
+  touch(&ui, 1, 160, 63, 650, core);
+  touch(&ui, 0, 0, 0, 675, core);
+  touch(&ui, 1, 228, 209, 700, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_WIFI_SETUP, touch(&ui, 0, 0, 0, 725, core));
+  TEST_ASSERT_FALSE(ui.shade);
+}
+
+static void core_slider_previews_then_saves_one_level(void) {
+  recorder_ui_t ui;
+  recorder_ui_init(&ui);
+  ui.shade = true;
+  recorder_ui_command_t command = recorder_ui_touch(&ui, 1, 28, 161, 0, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_BRIGHTNESS_PREVIEW, command.kind);
+  TEST_ASSERT_EQUAL(5, command.level);
+  command = recorder_ui_touch(&ui, 1, 187, 161, 50, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_BRIGHTNESS_PREVIEW, command.kind);
+  TEST_ASSERT_EQUAL(2, command.level);
+  command = recorder_ui_touch(&ui, 0, 0, 0, 100, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_BRIGHTNESS_SAVE, command.kind);
+  TEST_ASSERT_EQUAL(2, command.level);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 110, core));
+
+  touch(&ui, 1, 28, 161, 200, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_BRIGHTNESS_REVERT, touch(&ui, 2, 28, 161, 220, core));
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 250, core));
+  TEST_ASSERT_TRUE(ui.shade);
+}
+
+static void core_setup_exposes_only_the_sd_icon(void) {
+  recorder_ui_t ui;
+  recorder_ui_init(&ui);
+  recorder_touch_context_t setup = core;
+  setup.setup = true;
+  touch(&ui, 1, 160, 112, 0, setup);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 100, setup));
+  touch(&ui, 1, 231, 193, 200, setup);
+  TEST_ASSERT_EQUAL(RECORDER_UI_VOICE_TAP, touch(&ui, 0, 0, 0, 300, setup));
+  setup.voice_visible = false;
+  touch(&ui, 1, 231, 193, 400, setup);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 500, setup));
 }
 
 static recorder_ui_command_t key(recorder_ui_t *ui, bool key1, bool key2, uint32_t now) {
@@ -124,8 +204,11 @@ static void stick_waking_key2_released_before_debounce_keeps_next_shortcut(void)
 
 int main(void) {
   UNITY_BEGIN();
-  RUN_TEST(core_opens_without_wifi_and_saves_only_on_release);
-  RUN_TEST(core_busy_and_drag_do_not_activate_another_control);
+  RUN_TEST(core_first_tap_survives_cue_and_second_tap_finishes_recording);
+  RUN_TEST(core_hold_drag_multitouch_and_wake_are_not_taps);
+  RUN_TEST(core_shade_swallows_contact_and_wifi_requires_explicit_tap);
+  RUN_TEST(core_slider_previews_then_saves_one_level);
+  RUN_TEST(core_setup_exposes_only_the_sd_icon);
   RUN_TEST(stick_settings_gestures_keep_voice_edges_out_of_menu);
   RUN_TEST(stick_waking_key2_release_does_not_change_brightness);
   RUN_TEST(stick_waking_key2_released_before_debounce_keeps_next_shortcut);

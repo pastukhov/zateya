@@ -1,6 +1,8 @@
 #include "recorder_ui.h"
 #include "screen_brightness.h"
 
+#include <stdlib.h>
+
 #define MENU_HOLD_MS 1000U
 
 void recorder_ui_init(recorder_ui_t *ui) {
@@ -9,24 +11,34 @@ void recorder_ui_init(recorder_ui_t *ui) {
   button_init(&ui->key2, BUTTON_DEBOUNCE_MS_DEFAULT, 0);
 }
 
+#define TAP_MAX_MS 450U
+#define TAP_SLOP 14
+#define SHADE_SWIPE_DISTANCE 40
+
+static bool in_span(int value, int start, int width) {
+  return value >= start && value < start + width;
+}
+
 static recorder_touch_area_t touch_area(const recorder_ui_t *ui, int x, int y,
-                                       bool voice_visible, bool settings_visible) {
-  if (ui->settings && x >= 16 && x < 304 && y >= 76 && y < 145)
-    return RECORDER_TOUCH_SLIDER;
-  if (y < RECORDER_CORE_ACTION_Y || y >= RECORDER_CORE_ACTION_Y + RECORDER_CORE_ACTION_H)
-    return RECORDER_TOUCH_OTHER;
-  if (ui->settings) {
-    if (x >= 16 && x < 124) return RECORDER_TOUCH_BACK;
-    if (x >= 134 && x < 304) return RECORDER_TOUCH_WIFI;
-  } else {
-    if (voice_visible && x >= RECORDER_CORE_ACTION_X &&
-        x < RECORDER_CORE_ACTION_X + RECORDER_CORE_ACTION_W)
-      return RECORDER_TOUCH_VOICE;
-    if (settings_visible && x >= RECORDER_CORE_SETTINGS_X &&
-        x < RECORDER_CORE_SETTINGS_X + RECORDER_CORE_SETTINGS_W)
-      return RECORDER_TOUCH_SETTINGS;
+                                       recorder_touch_context_t context) {
+  if (ui->shade) {
+    if (in_span(y, RECORDER_CORE_SLIDER_Y - 9, 24) && in_span(x, 16, 288))
+      return RECORDER_TOUCH_SLIDER;
+    if (in_span(y, RECORDER_CORE_SHADE_BUTTON_Y, RECORDER_CORE_SHADE_BUTTON_H)) {
+      if (in_span(x, RECORDER_CORE_SHADE_CLOSE_X, RECORDER_CORE_SHADE_CLOSE_W))
+        return RECORDER_TOUCH_BACK;
+      if (context.wifi_allowed &&
+          in_span(x, RECORDER_CORE_SHADE_WIFI_X, RECORDER_CORE_SHADE_WIFI_W))
+        return RECORDER_TOUCH_WIFI;
+    }
+    return RECORDER_TOUCH_SHADE_GESTURE;
   }
-  return RECORDER_TOUCH_OTHER;
+  if (y < RECORDER_CORE_EDGE_H) return RECORDER_TOUCH_SHADE_GESTURE;
+  if (!context.voice_visible) return RECORDER_TOUCH_OTHER;
+  const int radius = context.setup ? RECORDER_CORE_AP_ICON_RADIUS : RECORDER_CORE_ICON_RADIUS;
+  const int dx = x - (context.setup ? RECORDER_CORE_AP_ICON_X : RECORDER_CORE_ICON_X);
+  const int dy = y - (context.setup ? RECORDER_CORE_AP_ICON_Y : RECORDER_CORE_ICON_Y);
+  return dx * dx + dy * dy <= radius * radius ? RECORDER_TOUCH_VOICE : RECORDER_TOUCH_OTHER;
 }
 
 static uint8_t slider_level(int x) {
@@ -38,38 +50,55 @@ static uint8_t slider_level(int x) {
                    RECORDER_CORE_SLIDER_W);
 }
 
-recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, bool down, int x, int y,
-                                        bool can_open, bool voice_visible, bool settings_visible) {
-  if (down) {
-    recorder_touch_area_t area = touch_area(ui, x, y, voice_visible, can_open && settings_visible);
-    bool began = ui->touch == RECORDER_TOUCH_NONE;
+recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, unsigned points, int x, int y,
+                                        uint32_t now_ms, recorder_touch_context_t context) {
+  if (points > 1 || (points && !context.interactive)) {
+    const bool revert = ui->touch == RECORDER_TOUCH_SLIDER;
+    ui->touch = RECORDER_TOUCH_BLOCKED;
+    return (recorder_ui_command_t){revert ? RECORDER_UI_BRIGHTNESS_REVERT : RECORDER_UI_NONE};
+  }
+  if (points) {
+    if (ui->touch == RECORDER_TOUCH_BLOCKED) return (recorder_ui_command_t){0};
+    const recorder_touch_area_t area = touch_area(ui, x, y, context);
+    const bool began = ui->touch == RECORDER_TOUCH_NONE;
     if (began) {
       ui->touch = area;
-      ui->touch_armed = true;
-    } else if (area != ui->touch) {
-      ui->touch_armed = false;
+      ui->touch_x = x;
+      ui->touch_y = y;
+      ui->touch_ms = now_ms;
+      ui->tap_moved = false;
     }
-
+    const int dx = abs(x - ui->touch_x), dy = y - ui->touch_y;
+    if (dx > TAP_SLOP || abs(dy) > TAP_SLOP || area != ui->touch) ui->tap_moved = true;
     if (ui->touch == RECORDER_TOUCH_SLIDER) {
-      uint8_t level = slider_level(x);
+      const uint8_t level = slider_level(x);
       if (began || ui->slider_level != level) {
         ui->slider_level = level;
         return (recorder_ui_command_t){RECORDER_UI_BRIGHTNESS_PREVIEW, level};
+      }
+    } else if (ui->touch == RECORDER_TOUCH_SHADE_GESTURE ||
+               (ui->shade && ui->touch != RECORDER_TOUCH_BLOCKED)) {
+      const int travel = ui->shade ? -dy : dy;
+      if (travel >= SHADE_SWIPE_DISTANCE && travel > dx) {
+        ui->shade = !ui->shade;
+        ui->touch = RECORDER_TOUCH_BLOCKED;
       }
     }
     return (recorder_ui_command_t){0};
   }
 
-  recorder_touch_area_t released = ui->touch;
+  const recorder_touch_area_t released = ui->touch;
   ui->touch = RECORDER_TOUCH_NONE;
   if (released == RECORDER_TOUCH_SLIDER)
-    return (recorder_ui_command_t){RECORDER_UI_BRIGHTNESS_SAVE, ui->slider_level};
-  if (!ui->touch_armed) return (recorder_ui_command_t){0};
-  if (released == RECORDER_TOUCH_SETTINGS && can_open) {
-    ui->settings = true;
-    ui->focus = RECORDER_UI_FOCUS_BRIGHTNESS;
-  } else if (released == RECORDER_TOUCH_BACK || released == RECORDER_TOUCH_WIFI) {
-    ui->settings = false;
+    return (recorder_ui_command_t){context.interactive ? RECORDER_UI_BRIGHTNESS_SAVE :
+                                  RECORDER_UI_BRIGHTNESS_REVERT, ui->slider_level};
+  if (!context.interactive || ui->tap_moved || now_ms - ui->touch_ms > TAP_MAX_MS)
+    return (recorder_ui_command_t){0};
+  if (released == RECORDER_TOUCH_VOICE &&
+      touch_area(ui, ui->touch_x, ui->touch_y, context) == RECORDER_TOUCH_VOICE)
+    return (recorder_ui_command_t){.kind = RECORDER_UI_VOICE_TAP};
+  if (released == RECORDER_TOUCH_BACK || (released == RECORDER_TOUCH_WIFI && context.wifi_allowed)) {
+    ui->shade = false;
     if (released == RECORDER_TOUCH_WIFI)
       return (recorder_ui_command_t){.kind = RECORDER_UI_WIFI_SETUP};
   }
@@ -125,10 +154,6 @@ recorder_ui_command_t recorder_ui_keys(recorder_ui_t *ui, bool key1, bool key2,
     }
   }
   return (recorder_ui_command_t){0};
-}
-
-bool recorder_ui_voice_touch(const recorder_ui_t *ui) {
-  return ui->touch == RECORDER_TOUCH_VOICE;
 }
 
 bool recorder_ui_voice_key_allowed(const recorder_ui_t *ui) {

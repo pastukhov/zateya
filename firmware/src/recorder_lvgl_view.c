@@ -199,37 +199,6 @@ static void battery_label(const screen_render_model_t *m, int x, int y, int w) {
   s_view.battery_icon_used = true;
 }
 
-static void core_footer(const screen_render_model_t *m) {
-  const char *notice = m->device_id;
-  uint32_t color = MUTED;
-  if (m->offline.just_saved) {
-    notice = "Сохранено на SD";
-    color = READY;
-  } else if (m->offline.storage_error) {
-    notice = "Ошибка SD";
-    color = ERROR;
-  } else if (m->offline.delivery_blocked) {
-    notice = "Нет подтверждения";
-    color = CAUTION;
-  }
-  label(16, 220, 180, color, notice, false);
-  if (m->offline.card_ready || m->offline.pending) {
-    char pending[33];
-    snprintf(pending, sizeof(pending), "В очереди %u", m->offline.pending);
-    label(190, 220, 114, MUTED, pending, true);
-  }
-}
-
-static void core_controls(const screen_render_model_t *m) {
-  const char *action = screen_ui_core_action(m);
-  if (action)
-    control(RECORDER_CORE_ACTION_X, RECORDER_CORE_ACTION_Y, RECORDER_CORE_ACTION_W,
-            RECORDER_CORE_ACTION_H, accent(m), BACKGROUND, action);
-  if (screen_ui_core_settings(m))
-    control(RECORDER_CORE_SETTINGS_X, RECORDER_CORE_ACTION_Y, RECORDER_CORE_SETTINGS_W,
-            RECORDER_CORE_ACTION_H, SURFACE, TEXT, "Настройки");
-}
-
 static void icon_circle(lv_layer_t *layer, int x, int y, int radius, uint32_t color) {
   lv_draw_rect_dsc_t circle;
   lv_draw_rect_dsc_init(&circle);
@@ -305,22 +274,48 @@ static void state_content(const screen_render_model_t *m, int x, int y, int w) {
   }
 }
 
+static void shade_handle(void) {
+  box(139, 8, 42, 4, MUTED);
+}
+
 static void core_status(const screen_render_model_t *m) {
-  label(16, 10, 85, TEXT, "Затея", false);
-  label(115, 10, 74, m->backend_status == 200 ? READY : CAUTION, "Сервер", true);
-  label(186, 10, 47, m->wifi ? READY : MUTED, "Wi-Fi", true);
-  battery_label(m, 234, 10, 70);
-  box(16, 38, 288, 1, RULE);
-  box(16, 55, 3, 104, accent(m));
-  if (show_idle_icon(m)) {
-    label(25, 51, 270, accent(m), m->view.title, true);
-    place_idle_icon(123, 73, 37);
-    if (m->wake_status == 1) label(25, 152, 270, MUTED, "Скажите Затея", true);
-  } else {
-    state_content(m, 25, 62, 270);
+  shade_handle();
+  if (m->state != STATE_IDLE || m->wake_status >= 2 || !m->touch_ready)
+    label(16, 33, 288, accent(m), m->view.title, true);
+  place_idle_icon(RECORDER_CORE_ICON_X - RECORDER_CORE_ICON_RADIUS,
+                  RECORDER_CORE_ICON_Y - RECORDER_CORE_ICON_RADIUS, RECORDER_CORE_ICON_RADIUS);
+
+  const char *hint = m->view.hint;
+  const bool actionable = screen_ui_core_action(m) != NULL;
+  switch (m->state) {
+    case STATE_RECORDING: {
+      const uint32_t color = m->timer.warning == SCREEN_RECORDING_FIVE_SECONDS ? ERROR :
+                             m->timer.warning == SCREEN_RECORDING_TEN_SECONDS ? CAUTION : TEXT;
+      label(16, 168, 288, color, m->timer.text, true);
+      label(16, 197, 288, MUTED, "Коснитесь для отправки", true);
+      return;
+    }
+    case STATE_IDLE:
+      if (m->wake_status >= 2) {
+        label(16, 196, 288, MUTED, "Коснитесь для отмены", true);
+      } else if (actionable) {
+        hint = m->wake_status == 1 ? "Коснитесь или скажите Затея" : "Коснитесь для записи";
+      }
+      break;
+    case STATE_PROCESSING:
+    case STATE_PLAYING:
+      label(16, 196, 288, MUTED, "Коснитесь для остановки", true);
+      if (m->state == STATE_PLAYING) hint = NULL;
+      break;
+    case STATE_ERROR:
+      label(16, 196, 288, MUTED, "Коснитесь для сброса", true);
+      break;
+    default:
+      break;
   }
-  core_controls(m);
-  core_footer(m);
+  label(16, 168, 288, MUTED, hint, true);
+  if (m->offline.just_saved && m->state == STATE_IDLE && m->wake_status < 2)
+    label(16, 210, 288, READY, "Сохранено на SD", true);
 }
 
 static void stick_status(const screen_render_model_t *m, int width, int height) {
@@ -355,20 +350,50 @@ static void stick_status(const screen_render_model_t *m, int width, int height) 
   }
 }
 
-static void core_settings(const char *percent, unsigned level, bool save_failed) {
-  label(16, 10, 288, TEXT, "Настройки", false);
-  box(16, 37, 288, 1, RULE);
-  label(16, 53, 214, TEXT, "Яркость экрана", false);
-  label(231, 53, 73, READY, percent, true);
-  int marker = RECORDER_CORE_SLIDER_X + (SCREEN_BRIGHTNESS_LEVEL_COUNT - 1 - level) *
+static void core_shade(const screen_render_model_t *m) {
+  shade_handle();
+  label(16, 20, 112, TEXT, "Состояние", false);
+  battery_label(m, 218, 20, 86);
+  if (m->state == STATE_RECORDING)
+    label(127, 20, 85, accent(m), m->timer.text, true);
+  else if (!m->shade_wifi_allowed)
+    label(127, 20, 85, accent(m), m->state == STATE_PLAYING ? "Ответ" : "Занято", true);
+  box(16, 46, 288, 1, RULE);
+  label(16, 54, 140, m->wifi ? READY : CAUTION, m->wifi ? "Wi-Fi подключён" : "Wi-Fi отключён", false);
+  label(163, 54, 141, m->backend_status == 200 ? READY : CAUTION,
+        m->backend_status == 200 ? "Сервер готов" : "Сервер не готов", false);
+  label(16, 78, 288, MUTED, m->device_id, false);
+  const char *sd = m->offline.storage_error ? "Ошибка SD" :
+                   m->offline.just_saved ? "Сохранено на SD" :
+                   m->offline.delivery_blocked ? "Нет подтверждения" :
+                   m->offline.card_ready ? "SD подключена" : "SD недоступна";
+  const uint32_t sd_color = m->offline.storage_error ? ERROR :
+                            m->offline.delivery_blocked ? CAUTION : MUTED;
+  label(16, 102, 171, sd_color, sd, false);
+  char pending[28];
+  snprintf(pending, sizeof(pending), "В очереди %u", m->offline.pending);
+  label(190, 102, 114, MUTED, pending, true);
+
+  screen_brightness_t brightness = {0};
+  screen_brightness_restore(&brightness, m->brightness_level);
+  char percent[8];
+  snprintf(percent, sizeof(percent), "%u%%", screen_brightness_percent(&brightness));
+  label(16, 127, 214, TEXT, "Яркость экрана", false);
+  label(232, 127, 72, READY, percent, true);
+  int marker = RECORDER_CORE_SLIDER_X + (SCREEN_BRIGHTNESS_LEVEL_COUNT - 1 - brightness.level) *
               RECORDER_CORE_SLIDER_W / (SCREEN_BRIGHTNESS_LEVEL_COUNT - 1);
-  box(RECORDER_CORE_SLIDER_X, 112, RECORDER_CORE_SLIDER_W + 1, 6, RULE);
+  box(RECORDER_CORE_SLIDER_X, RECORDER_CORE_SLIDER_Y, RECORDER_CORE_SLIDER_W + 1, 6, RULE);
   if (marker > RECORDER_CORE_SLIDER_X)
-    box(RECORDER_CORE_SLIDER_X, 113, marker - RECORDER_CORE_SLIDER_X, 4, READY);
-  box(marker - 5, 105, 11, 20, READY);
-  if (save_failed) label(16, 143, 288, ERROR, "Не удалось сохранить яркость", true);
-  control(16, RECORDER_CORE_ACTION_Y, 108, RECORDER_CORE_ACTION_H, SURFACE, TEXT, "Назад");
-  control(134, RECORDER_CORE_ACTION_Y, 170, RECORDER_CORE_ACTION_H, SURFACE, TEXT, "Настройка Wi-Fi");
+    box(RECORDER_CORE_SLIDER_X, RECORDER_CORE_SLIDER_Y + 1, marker - RECORDER_CORE_SLIDER_X, 4, READY);
+  box(marker - 5, RECORDER_CORE_SLIDER_Y - 6, 11, 18, READY);
+  if (m->brightness_save_failed)
+    label(16, 173, 288, ERROR, "Не удалось сохранить яркость", true);
+
+  control(RECORDER_CORE_SHADE_CLOSE_X, RECORDER_CORE_SHADE_BUTTON_Y,
+          RECORDER_CORE_SHADE_CLOSE_W, RECORDER_CORE_SHADE_BUTTON_H, SURFACE, TEXT, "Закрыть");
+  control(RECORDER_CORE_SHADE_WIFI_X, RECORDER_CORE_SHADE_BUTTON_Y,
+          RECORDER_CORE_SHADE_WIFI_W, RECORDER_CORE_SHADE_BUTTON_H, SURFACE,
+          m->shade_wifi_allowed ? TEXT : MUTED, "Настройка Wi-Fi");
 }
 
 static void stick_settings(const screen_render_model_t *m, int width, int height, const char *percent) {
@@ -467,15 +492,20 @@ static void setup_qr(const char *ssid, int x, int y) {
 static void access_point(const screen_render_model_t *m, int width, int height) {
   const char *ssid = m->ssid;
   if (m->touch_input) {
-    label(16, 10, 288, TEXT, "Настройка Wi-Fi", false);
-    box(16, 37, 288, 1, RULE);
+    shade_handle();
+    label(16, 20, 288, TEXT, "Настройка Wi-Fi", false);
+    box(16, 45, 288, 1, RULE);
     setup_qr(ssid, 16, 50);
     label(142, 52, 162, MUTED, "Подключитесь к Wi-Fi", false);
     label(142, 97, 162, TEXT, ssid, false);
     label(142, 121, 162, READY, "192.168.4.1", false);
-    label(142, 145, 162, MUTED, m->device_id, false);
-    core_controls(m);
-    core_footer(m);
+    label(142, 142, 162, MUTED, m->device_id, false);
+    if (screen_ui_core_action(m)) {
+      place_idle_icon(RECORDER_CORE_AP_ICON_X - RECORDER_CORE_AP_ICON_RADIUS,
+                      RECORDER_CORE_AP_ICON_Y - RECORDER_CORE_AP_ICON_RADIUS,
+                      RECORDER_CORE_AP_ICON_RADIUS);
+      label(16, 180, 176, MUTED, "Коснитесь иконки для записи на SD", false);
+    }
   } else if (width > height) {
     bool left = m->rotation == SCREEN_ROTATION_270;
     int text_x = left ? 5 : 122;
@@ -511,13 +541,14 @@ void recorder_lvgl_view(const screen_render_model_t *m, int width, int height) {
   s_view.labels_used = s_view.boxes_used = 0;
   s_view.qr_used = s_view.idle_icon_used = s_view.battery_icon_used = false;
 
-  if (m->settings_menu) {
+  if (m->touch_input && m->shade) {
+    core_shade(m);
+  } else if (m->settings_menu) {
     screen_brightness_t brightness = {0};
     screen_brightness_restore(&brightness, m->brightness_level);
     char percent[8];
     snprintf(percent, sizeof(percent), "%u%%", screen_brightness_percent(&brightness));
-    if (m->touch_input) core_settings(percent, brightness.level, m->brightness_save_failed);
-    else stick_settings(m, width, height, percent);
+    stick_settings(m, width, height, percent);
   } else if (m->setup) {
     access_point(m, width, height);
   } else if (m->touch_input) {

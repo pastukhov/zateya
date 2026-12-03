@@ -54,7 +54,9 @@ static char s_screen_device_id[16];
 static recorder_ui_t s_recorder_ui;
 static bool s_user_active;
 static bool s_voice_visible;
-static bool s_settings_visible;
+static bool s_setup_visible;
+static bool s_shade_wifi_allowed;
+static bool s_voice_tap;
 static bool s_brightness_save_failed;
 static voice_wifi_portal_t s_portal;
 static _Atomic unsigned s_saved_brightness = SCREEN_BRIGHTNESS_LEVEL_COUNT;
@@ -232,17 +234,27 @@ esp_err_t board_brightness_save(uint8_t level) {
 
 bool board_ui_menu_open(void) { return s_recorder_ui.settings; }
 bool board_ui_voice_key_allowed(void) { return recorder_ui_voice_key_allowed(&s_recorder_ui); }
-bool board_ui_voice_touch_down(void) { return recorder_ui_voice_touch(&s_recorder_ui); }
+bool board_ui_voice_touch_down(void) { return s_voice_tap; }
 
 void board_ui_tick(bool can_open_settings, uint32_t now_ms) {
   recorder_ui_command_t command;
 #ifdef VOICE_BOARD_CORES3_LITE
-  bool down;
+  s_voice_tap = false;
+  s_shade_wifi_allowed = can_open_settings;
+  unsigned points;
   int x, y;
-  if (!board_touch_read(&down, &x, &y)) return;
-  s_user_active = down;
-  command = recorder_ui_touch(&s_recorder_ui, down, x, y, can_open_settings,
-                              s_voice_visible, s_settings_visible);
+  if (!board_touch_read(&points, &x, &y)) return;
+  s_user_active = points != 0;
+  const recorder_touch_context_t context = {
+    .interactive = board_panel_is_lit(),
+    .voice_visible = s_voice_visible,
+    .setup = s_setup_visible,
+    .wifi_allowed = s_shade_wifi_allowed,
+  };
+  command = recorder_ui_touch(&s_recorder_ui, points, x, y, now_ms, context);
+  /* The zero-debounce Core button driver sees one press edge for a completed
+   * tap and a release on the next loop. Toggle dictation consumes the edges. */
+  s_voice_tap = command.kind == RECORDER_UI_VOICE_TAP;
 #else
   bool key1 = hw_button_raw();
   bool key2 = board_setup_pressed();
@@ -254,6 +266,8 @@ void board_ui_tick(bool can_open_settings, uint32_t now_ms) {
     s_portal.active = true;
     s_portal.opened_ms = now_ms;
     s_manual_setup = true;
+  } else if (command.kind == RECORDER_UI_BRIGHTNESS_REVERT) {
+    board_panel_request_brightness(board_brightness_saved());
   } else if (command.kind == RECORDER_UI_BRIGHTNESS_PREVIEW) {
     s_brightness_save_failed = false;
     board_panel_request_brightness(command.level);
@@ -346,12 +360,14 @@ void board_display_update(state_t state, uint32_t now_ms,
   model.touch_ready = (offline.card_ready || (backend_status != 0 && s_wifi_connected)) &&
       !diag_busy && !ota_busy && !ota_pending;
   model.settings_menu = s_recorder_ui.settings;
+  model.shade = s_recorder_ui.shade;
+  model.shade_wifi_allowed = s_shade_wifi_allowed;
   model.focus = s_recorder_ui.focus;
   model.brightness_level = s_recorder_ui.touch == RECORDER_TOUCH_SLIDER ?
                            s_recorder_ui.slider_level : board_brightness_saved();
   model.brightness_save_failed = s_brightness_save_failed;
   s_voice_visible = BOARD_TOUCH_INPUT && screen_ui_core_action(&model);
-  s_settings_visible = BOARD_TOUCH_INPUT && screen_ui_core_settings(&model);
+  s_setup_visible = model.setup;
 
   if (!board_panel_is_lit()) {
     s_frame_valid = false;
@@ -363,7 +379,7 @@ void board_display_update(state_t state, uint32_t now_ms,
     rotation, state, processing_phase, error, model.wifi, model.backend_status,
     model.battery_percent, model.usb, model.charging, model.setup, model.hold_mode,
     diag_busy, ota_busy, ota_pending, ota_percent, wake_status, model.touch_ready,
-    model.settings_menu, model.focus, model.brightness_level, model.brightness_save_failed,
+    model.settings_menu, model.shade, model.shade_wifi_allowed, model.focus, model.brightness_level, model.brightness_save_failed,
     offline.card_ready, offline.just_saved, offline.storage_error, offline.delivery_blocked,
     offline.pending, recording_timer.warning,
   };
