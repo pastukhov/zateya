@@ -257,11 +257,7 @@ static void draw_idle_icon(lv_event_t *event) {
   icon_circle(layer, x + 23 * radius / 37, y, 3 * radius / 37, white);
 }
 
-static void idle_content(const screen_render_model_t *m, int x, int y, int w,
-                         int radius) {
-  const int icon_top = m->touch_input ? y + 22 : y;
-  const int title_top = m->touch_input ? y : icon_top + radius * 2 + 7;
-  label(x, title_top, w, accent(m), m->view.title, true);
+static void place_idle_icon(int x, int y, int radius) {
   if (!s_view.idle_icon) {
     s_view.idle_icon = lv_obj_create(s_view.root);
     if (!s_view.idle_icon) return;
@@ -270,13 +266,25 @@ static void idle_content(const screen_render_model_t *m, int x, int y, int w,
     lv_obj_add_event_cb(s_view.idle_icon, draw_idle_icon, LV_EVENT_DRAW_MAIN, NULL);
   }
   lv_obj_set_size(s_view.idle_icon, radius * 2 + 1, radius * 2 + 1);
-  lv_obj_set_pos(s_view.idle_icon, x + w / 2 - radius, icon_top);
+  lv_obj_set_pos(s_view.idle_icon, x, y);
   visibility(s_view.idle_icon, true);
   s_view.idle_icon_used = true;
+}
 
+static void stick_idle_content(const screen_render_model_t *m, int x, int w,
+                               int height, bool wide) {
+  const int title_top = (height - recorder_font.line_height) / 2;
+  const int radius = wide ? 28 : 34;
+  if (wide) {
+    place_idle_icon(x + 5, height / 2 - radius, radius);
+    x += 67;
+    w -= 67;
+  } else {
+    place_idle_icon(x + w / 2 - radius, title_top - 2 * radius - 7, radius);
+  }
+  label(x, title_top, w, accent(m), m->view.title, true);
   if (m->wake_status == 1)
-    label(x, m->touch_input ? y + 27 + radius * 2 : title_top + 20,
-          w, MUTED, "Скажите Затея", true);
+    label(x, title_top + 20, w, MUTED, "Скажите Затея", true);
 }
 
 static bool show_idle_icon(const screen_render_model_t *m) {
@@ -306,8 +314,13 @@ static void core_status(const screen_render_model_t *m) {
   battery_label(m, 234, 10, 70);
   box(16, 38, 288, 1, RULE);
   box(16, 55, 3, 104, accent(m));
-  if (show_idle_icon(m)) idle_content(m, 25, 51, 270, 37);
-  else state_content(m, 25, 62, 270);
+  if (show_idle_icon(m)) {
+    label(25, 51, 270, accent(m), m->view.title, true);
+    place_idle_icon(123, 73, 37);
+    if (m->wake_status == 1) label(25, 152, 270, MUTED, "Скажите Затея", true);
+  } else {
+    state_content(m, 25, 62, 270);
+  }
   core_controls(m);
   core_footer(m);
 }
@@ -327,13 +340,13 @@ static void stick_status(const screen_render_model_t *m, int width, int height) 
       label(side, 52, 71, m->wifi ? MUTED : CAUTION, "Wi-Fi", true);
       label(side, 76, 71, m->backend_status == 200 ? MUTED : CAUTION, "Сервер", true);
     }
-    if (show_idle_icon(m)) idle_content(m, content, 16, 149, 31);
+    if (show_idle_icon(m)) stick_idle_content(m, content, 149, height, true);
     else state_content(m, content, 16, 149);
     return;
   }
   label(4, 10, 53, TEXT, "Затея", false);
   battery_label(m, 61, 10, 70);
-  if (show_idle_icon(m)) idle_content(m, 6, 58, 123, 34);
+  if (show_idle_icon(m)) stick_idle_content(m, 6, 123, height, false);
   else state_content(m, 6, 60, 123);
   box(8, 191, 119, 1, RULE);
   if (online) {
