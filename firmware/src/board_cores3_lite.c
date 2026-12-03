@@ -3,7 +3,6 @@
 #include "board_profile.h"
 #include "hardware.h"
 #include "power_policy.h"
-#include "axp2101_pek.h"
 #include "screen_brightness.h"
 #include "screen_renderer.h"
 #include <stdatomic.h>
@@ -302,23 +301,6 @@ void board_panel_flush(screen_partial_rect_t area, uint16_t *pixels, screen_rota
   if (err != ESP_OK) ESP_LOGW(TAG, "LCD partial transfer: %s", esp_err_to_name(err));
 }
 
-static bool read_pek_status(uint8_t reg, uint8_t *status) {
-  return read_reg(s_axp, reg, status, 1) == ESP_OK;
-}
-
-static bool acknowledge_pek_status(uint8_t reg, uint8_t mask) {
-  return write_reg(s_axp, reg, mask) == ESP_OK;
-}
-
-bool board_power_key_short_press(void) {
-  static axp2101_pek_t key;
-  if (!s_board_ready) return false;
-  xSemaphoreTake(s_axp_lock, portMAX_DELAY);
-  const bool pressed = axp2101_pek_poll(&key, read_pek_status, acknowledge_pek_status);
-  xSemaphoreGive(s_axp_lock);
-  return pressed;
-}
-
 bool board_touch_read(unsigned *points, int *x, int *y) {
   if (!s_board_ready) return false;
   uint8_t sample[5];
@@ -329,7 +311,7 @@ bool board_touch_read(unsigned *points, int *x, int *y) {
   return true;
 }
 
-bool hw_button_raw(void) { return board_ui_voice_pulse(); }
+bool hw_button_raw(void) { return board_ui_voice_touch_down(); }
 
 static void sd_release_cs(void) {
   gpio_set_level(SD_CS, 1);

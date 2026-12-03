@@ -1,7 +1,6 @@
 #include <unity.h>
 
 #include "recorder_ui.h"
-#include "power_policy.h"
 #include "voice_wake_policy.h"
 #include "../test_main/fakes/hw_fakes.c"
 
@@ -186,70 +185,6 @@ static void core_wake_row_taps_are_isolated_from_slider_and_swipe(void) {
   TEST_ASSERT_FALSE(ui.shade);
 }
 
-static void core_power_pulse_respects_shade_and_merges_overlapping_touch(void) {
-  recorder_ui_t ui;
-  recorder_ui_init(&ui);
-  ui.shade = true;
-  TEST_ASSERT_FALSE(recorder_ui_core_voice_input(&ui, true, true, false, RECORDER_UI_NONE, 20));
-  TEST_ASSERT_EQUAL(RECORDER_UI_POWER_KEY,
-      recorder_ui_core_voice_input(&ui, true, true, true, RECORDER_UI_NONE, 40));
-  TEST_ASSERT_TRUE(ui.shade);
-  ui.shade = false;
-  TEST_ASSERT_FALSE(recorder_ui_core_voice_input(&ui, true, false, false, RECORDER_UI_NONE, 100));
-
-  touch(&ui, 1, 160, 112, 200, core);
-  TEST_ASSERT_TRUE(recorder_ui_core_voice_input(&ui, true, true, false, RECORDER_UI_NONE, 210));
-  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 230, core));
-
-  touch(&ui, 1, 160, 112, 500, core);
-  recorder_ui_command_kind_t command = touch(&ui, 0, 0, 0, 575, core);
-  TEST_ASSERT_TRUE(recorder_ui_core_voice_input(&ui, false, true, false, command, 575));
-  TEST_ASSERT_FALSE(recorder_ui_core_voice_input(&ui, true, true, false, RECORDER_UI_NONE, 590));
-
-  TEST_ASSERT_TRUE(recorder_ui_core_voice_input(&ui, true, true, false, RECORDER_UI_NONE, 900));
-  touch(&ui, 1, 160, 112, 910, core);
-  command = touch(&ui, 0, 0, 0, 1270, core);
-  TEST_ASSERT_EQUAL(RECORDER_UI_VOICE_TAP, command);
-  TEST_ASSERT_FALSE(recorder_ui_core_voice_input(&ui, false, true, false, command, 1270));
-
-  TEST_ASSERT_TRUE(recorder_ui_core_voice_input(&ui, true, true, false, RECORDER_UI_NONE, 1400));
-  TEST_ASSERT_FALSE(recorder_ui_core_voice_input(&ui, false, true, false, RECORDER_UI_NONE, 1410));
-  TEST_ASSERT_TRUE(recorder_ui_core_voice_input(&ui, true, true, false, RECORDER_UI_NONE, 1450));
-}
-
-static void core_power_key_uses_existing_record_and_send_edges(void) {
-  recorder_ui_t ui;
-  recorder_ui_init(&ui);
-  button_driver_t button;
-  button_init(&button, 0, 60);
-  voice_wake_t wake;
-  voice_wake_capture_init(&wake, 3000, 60000, true, VOICE_BUTTON_TOGGLE);
-  wake.manual_finish_only = true;
-
-  power_policy_t power = {0};
-  TEST_ASSERT_FALSE(power_policy_should_sleep(&power, 0, true, false, 50));
-  TEST_ASSERT_TRUE(power_policy_should_sleep(&power, 60, true, false, 50));
-  bool down = recorder_ui_core_voice_input(&ui, true, true, false, RECORDER_UI_NONE, 80) ==
-              RECORDER_UI_POWER_KEY;
-  TEST_ASSERT_TRUE(down);
-  TEST_ASSERT_FALSE(power_policy_should_sleep(&power, 80, true, down, 50));
-  TEST_ASSERT_EQUAL(BUTTON_EVENT_PRESSED, button_poll(&button, down, 80));
-  TEST_ASSERT_TRUE(voice_wake_activate(&wake, true, 80));
-  TEST_ASSERT_EQUAL(BUTTON_EVENT_RELEASED, button_poll(&button, false, 90));
-  TEST_ASSERT_FALSE(voice_wake_button_finish(&wake, false, true));
-  voice_wake_cue_done(&wake, 300, true);
-  TEST_ASSERT_EQUAL(WAKE_START_RECORD, voice_wake_tick(&wake, true, 450, true, false));
-  TEST_ASSERT_EQUAL(WAKE_NONE, voice_wake_tick(&wake, true, 4000, false, false));
-
-  ui.shade = true;
-  down = recorder_ui_core_voice_input(&ui, true, true, true, RECORDER_UI_NONE, 4180) ==
-         RECORDER_UI_POWER_KEY;
-  button_event_t second = button_poll(&button, down, 4180);
-  TEST_ASSERT_EQUAL(BUTTON_EVENT_PRESSED, second);
-  bool finish = voice_wake_button_finish(&wake, second == BUTTON_EVENT_PRESSED, false);
-  TEST_ASSERT_EQUAL(WAKE_FINISH, voice_wake_tick(&wake, true, 4180, false, finish));
-}
-
 static recorder_ui_command_t key(recorder_ui_t *ui, bool key1, bool key2, uint32_t now) {
   return recorder_ui_keys(ui, key1, key2, now, true, 2);
 }
@@ -318,8 +253,6 @@ int main(void) {
   RUN_TEST(core_slider_previews_then_saves_one_level);
   RUN_TEST(core_upward_swipe_from_slider_closes_without_saving);
   RUN_TEST(core_setup_exposes_only_the_sd_icon);
-  RUN_TEST(core_power_pulse_respects_shade_and_merges_overlapping_touch);
-  RUN_TEST(core_power_key_uses_existing_record_and_send_edges);
   RUN_TEST(core_wake_row_taps_are_isolated_from_slider_and_swipe);
   RUN_TEST(stick_settings_gestures_keep_voice_edges_out_of_menu);
   RUN_TEST(stick_waking_key2_release_does_not_change_brightness);
