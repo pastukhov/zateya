@@ -278,7 +278,7 @@ static void shade_handle(void) {
   box(139, 8, 42, 4, MUTED);
 }
 
-static void core_status(const screen_render_model_t *m) {
+static void core_status(const screen_render_model_t *m, int height) {
   shade_handle();
   if (m->state != STATE_IDLE || m->wake_status >= 2 || !m->touch_ready)
     label(16, 33, 288, accent(m), m->view.title, true);
@@ -299,7 +299,12 @@ static void core_status(const screen_render_model_t *m) {
       if (m->wake_status >= 2) {
         label(16, 196, 288, MUTED, "Коснитесь для отмены", true);
       } else if (actionable) {
-        hint = m->wake_status == 1 ? "Коснитесь или скажите Затея" : "Коснитесь для записи";
+        const char *caption = m->wake_status == 1 ?
+                              "Коснитесь или скажите Затея" : "Коснитесь для записи";
+        label(16, height - recorder_font.line_height - 8, 288,
+              m->offline.just_saved ? READY : MUTED,
+              m->offline.just_saved ? "Сохранено на SD" : caption, true);
+        return;
       }
       break;
     case STATE_PROCESSING:
@@ -552,7 +557,7 @@ void recorder_lvgl_view(const screen_render_model_t *m, int width, int height) {
   } else if (m->setup) {
     access_point(m, width, height);
   } else if (m->touch_input) {
-    core_status(m);
+    core_status(m, height);
   } else {
     stick_status(m, width, height);
   }
