@@ -11,4 +11,8 @@ typedef struct {
 void screen_brightness_restore(screen_brightness_t *state, unsigned level);
 bool screen_brightness_tick(screen_brightness_t *state, bool down, uint32_t now_ms);
 unsigned screen_brightness_percent(const screen_brightness_t *state);
+bool screen_brightness_parse_level(char value, uint8_t *level);
+uint8_t screen_brightness_core_voltage_code(unsigned level);
+bool screen_brightness_needs_update(bool powered, bool desired_power,
+                                    unsigned applied_level, unsigned desired_level);
 #endif

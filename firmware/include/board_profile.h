@@ -10,6 +10,7 @@
 #define BOARD_MODEL "CoreS3 Lite"
 #define BOARD_TOUCH_INPUT 1
 void board_panel_controls(bool action, bool setup);
+void board_panel_request_brightness(uint8_t level);
 #define SCREEN_W 320
 #else
 #define BOARD_NAME "sticks3"

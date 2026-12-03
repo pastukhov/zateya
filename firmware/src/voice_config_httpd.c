@@ -1,5 +1,6 @@
 #include "voice_config_httpd.h"
 #include "board_profile.h"
+#include "screen_brightness.h"
 #include "voice_mdns.h"
 #include "voice_diagnostics.h"
 
@@ -140,6 +141,21 @@ static const char k_html[] =
   "<div class='muted' id='info'>\n"
   "</div>\n"
   "</div>\n"
+#ifdef VOICE_BOARD_CORES3_LITE
+  "<div class='card' id='brightness-control' hidden>\n"
+  "<b>Экран</b>\n"
+  "<label for='brightness-level'>Яркость подсветки</label>\n"
+  "<div class='row'>\n"
+  "<select id='brightness-level' aria-describedby='brightness-status'>\n"
+  "<option value='0'>100%</option><option value='1'>60%</option>\n"
+  "<option value='2'>30%</option><option value='3'>10%</option>\n"
+  "<option value='4'>5%</option><option value='5'>2%</option>\n"
+  "</select>\n"
+  "<button type='button' id='brightness-save' onclick='saveBrightness()'>Применить</button>\n"
+  "</div>\n"
+  "<p class='muted' id='brightness-status' role='status'></p>\n"
+  "</div>\n"
+#endif
   "<div class='card'>\n"
   "<b>Сброс настроек</b>\n"
   "<p class='muted'>Удалить все сети Wi-Fi, пароли, настройки сервера. Таймер сна вернётся к 30 секундам, яркость — к 100%, режим кнопки — к нажатию.</p>\n"
@@ -268,6 +284,10 @@ static const char k_html[] =
   "      $(id).value='';\n"
   "      if(j[key+'_set'])$(id).placeholder='Сохранено — пусто, чтобы оставить';\n"
   "    }\n"
+  "    const brightness=$('brightness-control');\n"
+  "    if(brightness&&Number.isInteger(j.brightness_level)&&/^[0-5]$/.test(String(j.brightness_level))){\n"
+  "      $('brightness-level').value=String(j.brightness_level);brightness.hidden=false;\n"
+  "    }\n"
   "    $('sleep-seconds').value=String(j.sleep_timeout_seconds??30);\n"
   "    $('wake-enabled').checked=j.wake_enabled??true;\n"
   "    $('wake-pause').value=String(j.wake_pause_seconds??3);\n"
@@ -277,6 +297,19 @@ static const char k_html[] =
   "    $('ip').textContent=j.ip&&j.ip!=='0.0.0.0'?'· '+j.ip:'';\n"
   "    $('status').textContent=j.wifi_connected?'Wi-Fi подключён · '+(j.active_ssid||'')+' · '+j.ip:'Точка доступа для настройки · '+j.ap_ip;\n"
   "  }catch(e){$('status').textContent='Не удалось получить состояние';}\n"
+  "}\n"
+  "async function saveBrightness(){\n"
+  "  const control=$('brightness-control'),button=$('brightness-save');\n"
+  "  if(!control||control.hidden||button.disabled)return;\n"
+  "  const level=$('brightness-level').value,status=$('brightness-status');\n"
+  "  if(!/^[0-5]$/.test(level)){status.textContent='Выберите допустимый уровень яркости.';return;}\n"
+  "  button.disabled=true;status.textContent='Сохраняю…';\n"
+  "  try{\n"
+  "    const response=await fetch('/config/brightness',{method:'POST',headers:{'X-Zateya-Setup':'1'},body:level});\n"
+  "    if(!response.ok)throw new Error('brightness save failed');\n"
+  "    status.textContent='Яркость сохранена.';\n"
+  "  }catch(e){status.textContent='Не удалось сохранить яркость. Повторите попытку.';}\n"
+  "  finally{button.disabled=false;}\n"
   "}\n"
   "function buttonModeHint(){\n"
   "  $('button-mode-help').textContent=$('button-mode').value==='hold'\n"
@@ -411,6 +444,10 @@ static esp_err_t h_config_get(httpd_req_t *req) {
   char body[4096];
   if (!voice_config_public_status(s_settings, body, sizeof(body))) return ESP_FAIL;
   size_t used = strlen(body) - 1; // Extend the allowlisted metadata object.
+#ifdef VOICE_BOARD_CORES3_LITE
+  used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"brightness_level\":%u",
+                          (unsigned)voice_settings_load_brightness());
+#endif
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"wifi_networks\":[");
   for (int i = 0; i < VOICE_WIFI_PROFILE_COUNT; ++i) {
     used += (size_t)snprintf(body + used, sizeof(body) - used, "%s{\"ssid\":", i ? "," : "");
@@ -428,15 +465,40 @@ static esp_err_t h_config_get(httpd_req_t *req) {
   return send_json(req, body);
 }
 
-static esp_err_t h_config_post(httpd_req_t *req) {
-  if (!allow_setup_client(req)) return ESP_OK;
+static bool allow_setup_write(httpd_req_t *req) {
+  if (!allow_setup_client(req)) return false;
   char setup_header[4];
   // Cross-origin forms cannot supply this header; no CORS is enabled.
   if (httpd_req_get_hdr_value_str(req, "X-Zateya-Setup", setup_header, sizeof(setup_header)) != ESP_OK ||
       strcmp(setup_header, "1") != 0) {
     httpd_resp_set_status(req, "403 Forbidden");
-    return send_json(req, "{\"ok\":false,\"error\":\"setup header required\"}");
+    send_json(req, "{\"ok\":false,\"error\":\"setup header required\"}");
+    return false;
   }
+  return true;
+}
+
+#ifdef VOICE_BOARD_CORES3_LITE
+static esp_err_t h_brightness_post(httpd_req_t *req) {
+  if (!allow_setup_write(req)) return ESP_OK;
+  char raw;
+  uint8_t level;
+  if (req->content_len != 1 || httpd_req_recv(req, &raw, 1) != 1 ||
+      !screen_brightness_parse_level(raw, &level)) {
+    httpd_resp_set_status(req, "400 Bad Request");
+    return send_json(req, "{\"ok\":false,\"error\":\"invalid brightness level\"}");
+  }
+  if (voice_settings_save_brightness(level) != ESP_OK) {
+    httpd_resp_set_status(req, "500 Internal Server Error");
+    return send_json(req, "{\"ok\":false,\"error\":\"brightness save failed\"}");
+  }
+  board_panel_request_brightness(level);
+  return send_json(req, "{\"ok\":true}");
+}
+#endif
+
+static esp_err_t h_config_post(httpd_req_t *req) {
+  if (!allow_setup_write(req)) return ESP_OK;
   if (req->content_len <= 0 || req->content_len >= 4096) return ESP_ERR_INVALID_SIZE;
   char body[4096]; int got = 0;
   while (got < req->content_len) { int n = httpd_req_recv(req, body + got, req->content_len - got); if (n <= 0) return ESP_FAIL; got += n; }
@@ -592,6 +654,12 @@ void voice_config_httpd_start(voice_settings_t *settings) {
   static const httpd_uri_t scan = {.uri = "/wifi_scan", .method = HTTP_GET, .handler = h_wifi_scan};
   static const httpd_uri_t reset_cfg = {.uri = "/config/reset", .method = HTTP_POST, .handler = h_config_reset};
   static const httpd_uri_t diagnostics = {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = h_diagnostics_get};
+#ifdef VOICE_BOARD_CORES3_LITE
+  static const httpd_uri_t brightness = {
+    .uri = "/config/brightness", .method = HTTP_POST, .handler = h_brightness_post,
+  };
+  httpd_register_uri_handler(s_server, &brightness);
+#endif
   httpd_register_uri_handler(s_server, &reset_cfg);
   httpd_register_uri_handler(s_server, &root); httpd_register_uri_handler(s_server, &get_cfg);
   httpd_register_uri_handler(s_server, &post_cfg); httpd_register_uri_handler(s_server, &scan);

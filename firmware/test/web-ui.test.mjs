@@ -18,15 +18,17 @@ class Element {
   setAttribute(name,value) { this[name]=value; }
   focus() { this.focused=true; }
 }
-async function openSetupPage(config = {}, scan = {ok:true, networks:[{ssid:'Atitlan',rssi:-52}]}) {
+async function openSetupPage(config = {}, scan = {ok:true, networks:[{ssid:'Atitlan',rssi:-52}]}, brightnessResponse = {ok:true}) {
   const elements = Object.fromEntries([...html.matchAll(/id='([^']+)'/g)].map(m=>[m[1],new Element()]));
   elements['wifi-editor'].hidden = true;
+  if (elements['brightness-control']) elements['brightness-control'].hidden = true;
   const requested = [], intervals = [];
   const context = {
     document: {getElementById:id=>elements[id],createElement:()=>new Element()},
     URLSearchParams, URL, TextEncoder,
     fetch: async(path,options)=>{
       requested.push({path,options});
+      if (path === '/config/brightness') return brightnessResponse;
       return {ok:true,json:async()=>path==='/config'
         ? {wifi_ssid:'',gateway_url:'',device_token_set:true,ip:'0.0.0.0',ap_ip:'192.168.4.1',...config}
         : scan};
@@ -300,4 +302,31 @@ test('manual hold setting is saved without changing wake or configured pause',as
  const body=page.requested.find(r=>r.options?.method==='POST').options.body;
  assert.equal(body.get('button_mode'),'hold');assert.equal(body.get('wake_enabled'),'1');assert.equal(body.get('wake_pause_seconds'),'7');
  assert.match(html,/После слова «Затея» и уточняющего вопроса/);
+});
+
+test('CoreS3 Lite shows its saved brightness and applies it separately', async () => {
+  const page = await openSetupPage({brightness_level:2});
+  assert.equal(page.elements['brightness-control'].hidden, false);
+  assert.equal(page.elements['brightness-level'].value, '2');
+  page.elements['brightness-level'].value = '5';
+  await page.context.saveBrightness();
+  const post = page.requested.find(r => r.path === '/config/brightness');
+  assert.equal(post.options.method, 'POST');
+  assert.equal(post.options.body, '5');
+  assert.equal(post.options.headers['X-Zateya-Setup'], '1');
+  assert.match(page.elements['brightness-status'].textContent, /сохранена/i);
+  assert.equal(page.requested.some(r => r.path === '/config' && r.options?.method === 'POST'), false);
+});
+
+test('brightness is unavailable without CoreS3 metadata and reports save errors', async () => {
+  const stick = await openSetupPage();
+  assert.equal(stick.elements['brightness-control'].hidden, true);
+
+  const core = await openSetupPage({brightness_level:1}, undefined, {ok:false});
+  core.elements['brightness-level'].value = '6';
+  await core.context.saveBrightness();
+  assert.equal(core.requested.some(r => r.path === '/config/brightness'), false);
+  core.elements['brightness-level'].value = '4';
+  await core.context.saveBrightness();
+  assert.match(core.elements['brightness-status'].textContent, /не удалось/i);
 });

@@ -51,7 +51,8 @@ static _Atomic bool s_usb_powered;
 static int s_battery_percent = -1;
 static bool s_battery_charging;
 static bool s_backlight_on;
-static screen_brightness_t s_brightness;
+static _Atomic unsigned s_requested_brightness = SCREEN_BRIGHTNESS_LEVEL_COUNT;
+static unsigned s_applied_brightness;
 static screen_touch_area_t s_contact;
 static bool s_action_enabled;
 static bool s_setup_enabled;
@@ -183,16 +184,26 @@ static const lcd_command_t init_ili9342e[] = {
   {0xe5, 15, {0x02, 0x03, 0x07, 0x06, 0x12, 0x07, 0x36, 0x5f, 0x48, 0x06, 0x10, 0x0c, 0x16, 0x14, 0x09}},
 };
 
-static esp_err_t set_backlight(bool on) {
-  if (on) {
-    unsigned level = screen_brightness_percent(&s_brightness);
-    ESP_RETURN_ON_ERROR(write_reg(s_axp, 0x99, 20 + 8 * level / 100),
-                        TAG, "set backlight voltage");
-  }
+void board_panel_request_brightness(uint8_t level) {
+  s_requested_brightness = level;
+}
+
+static esp_err_t set_backlight(bool on, unsigned level) {
   xSemaphoreTake(s_axp_lock, portMAX_DELAY);
-  esp_err_t err = update_reg(s_axp, AXP_LDO_ENABLE, AXP_BACKLIGHT, on ? AXP_BACKLIGHT : 0);
+  esp_err_t err = ESP_OK;
+  if (on)
+    err = write_reg(s_axp, 0x99, screen_brightness_core_voltage_code(level));
+  if (err == ESP_OK)
+    err = update_reg(s_axp, AXP_LDO_ENABLE, AXP_BACKLIGHT, on ? AXP_BACKLIGHT : 0);
   xSemaphoreGive(s_axp_lock);
-  if (err == ESP_OK) s_backlight_on = on;
+
+  if (err == ESP_OK) {
+    s_backlight_on = on;
+    if (on) {
+      s_applied_brightness = level;
+      ESP_LOGI(TAG, "Backlight voltage preset %u applied", level);
+    }
+  }
   return err;
 }
 
@@ -250,9 +261,13 @@ static esp_err_t panel_init(void) {
   ESP_RETURN_ON_ERROR(lcd_command(0x11, NULL, 0), TAG, "LCD sleep exit");
   vTaskDelay(pdMS_TO_TICKS(120));
   ESP_RETURN_ON_ERROR(lcd_command(0x29, NULL, 0), TAG, "LCD on");
-  screen_brightness_restore(&s_brightness, voice_settings_load_brightness());
+  if (s_requested_brightness == SCREEN_BRIGHTNESS_LEVEL_COUNT) {
+    unsigned expected = SCREEN_BRIGHTNESS_LEVEL_COUNT;
+    unsigned saved = voice_settings_load_brightness();
+    (void)atomic_compare_exchange_strong(&s_requested_brightness, &expected, saved);
+  }
   ESP_LOGI(TAG, "LCD ILI9342%c, touch firmware 0x%02x", panel_e ? 'E' : 'C', touch_firmware);
-  return set_backlight(true);
+  return set_backlight(true, s_requested_brightness);
 }
 
 bool board_panel_init(void) {
@@ -394,5 +409,12 @@ void board_power_idle_tick(bool busy, bool setup_pressed, uint32_t now_ms, uint3
   }
   bool standby = power_policy_should_sleep(&policy, now_ms, battery_only,
                                            busy || s_contact != SCREEN_TOUCH_NONE, timeout_ms);
-  if (standby == s_backlight_on) (void)set_backlight(!standby);
+  unsigned requested = s_requested_brightness;
+  static uint32_t retry_at;
+  if ((!retry_at || (int32_t)(now_ms - retry_at) >= 0) &&
+      screen_brightness_needs_update(s_backlight_on, !standby, s_applied_brightness, requested)) {
+    esp_err_t err = set_backlight(!standby, requested);
+    retry_at = err == ESP_OK ? 0 : now_ms + 1000;
+    if (err != ESP_OK) ESP_LOGW(TAG, "Backlight update: %s", esp_err_to_name(err));
+  }
 }

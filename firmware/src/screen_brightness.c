@@ -26,3 +26,21 @@ bool screen_brightness_tick(screen_brightness_t *s, bool down, uint32_t now) {
   }
   return false;
 }
+
+bool screen_brightness_parse_level(char value, uint8_t *level) {
+  if (!level || value < '0' || (unsigned)(value - '0') >= SCREEN_BRIGHTNESS_LEVEL_COUNT)
+    return false;
+  *level = (uint8_t)(value - '0');
+  return true;
+}
+
+uint8_t screen_brightness_core_voltage_code(unsigned level) {
+  /* DLDO1 steps by 100 mV. Keep distinct presets within the BSP's 2.5–3.3 V range. */
+  static const uint8_t codes[] = {28, 25, 23, 22, 21, 20};
+  return codes[level < SCREEN_BRIGHTNESS_LEVEL_COUNT ? level : 0];
+}
+
+bool screen_brightness_needs_update(bool powered, bool desired_power,
+                                    unsigned applied_level, unsigned desired_level) {
+  return powered != desired_power || (desired_power && applied_level != desired_level);
+}

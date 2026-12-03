@@ -52,9 +52,36 @@ static void restore_saved_level(void) {
   screen_brightness_restore(&b, 255);
   TEST_ASSERT_EQUAL(100, screen_brightness_percent(&b));
 }
+static void core_accepts_only_discrete_portal_levels(void) {
+  uint8_t level = 255;
+  for (uint8_t i = 0; i < SCREEN_BRIGHTNESS_LEVEL_COUNT; ++i) {
+    TEST_ASSERT_TRUE(screen_brightness_parse_level('0' + i, &level));
+    TEST_ASSERT_EQUAL_UINT8(i, level);
+  }
+  TEST_ASSERT_FALSE(screen_brightness_parse_level('6', &level));
+  TEST_ASSERT_FALSE(screen_brightness_parse_level(' ', &level));
+  TEST_ASSERT_EQUAL_UINT8(5, level);
+}
+
+static void core_voltage_presets_are_distinct_and_sleep_stays_dark(void) {
+  TEST_ASSERT_EQUAL_UINT8(28, screen_brightness_core_voltage_code(0));
+  TEST_ASSERT_EQUAL_UINT8(20, screen_brightness_core_voltage_code(5));
+  for (unsigned i = 1; i < SCREEN_BRIGHTNESS_LEVEL_COUNT; ++i)
+    TEST_ASSERT_LESS_THAN_UINT8(screen_brightness_core_voltage_code(i - 1),
+                               screen_brightness_core_voltage_code(i));
+
+  TEST_ASSERT_TRUE(screen_brightness_needs_update(true, true, 0, 5));
+  TEST_ASSERT_FALSE(screen_brightness_needs_update(true, true, 5, 5));
+  TEST_ASSERT_TRUE(screen_brightness_needs_update(true, false, 0, 5));
+  TEST_ASSERT_FALSE(screen_brightness_needs_update(false, false, 0, 5));
+  TEST_ASSERT_TRUE(screen_brightness_needs_update(false, true, 0, 5));
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(restore_saved_level);
+  RUN_TEST(core_accepts_only_discrete_portal_levels);
+  RUN_TEST(core_voltage_presets_are_distinct_and_sleep_stays_dark);
   RUN_TEST(cycle); RUN_TEST(bounce_and_long_hold); RUN_TEST(wake_button_and_clock_wrap);
   return UNITY_END();
 }
