@@ -1,0 +1,31 @@
+name: Gateway CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gateway-tests:
+    name: Gateway tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install system dependencies
+        run: |
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends ffmpeg libopus0 python3-cryptography
+          docker compose version
+          sudo visudo -cf deploy/github/zateya-apply.sudoers
+      - name: Install Python dependencies
+        run: python -m pip install -r backend/requirements.txt pytest
+      - name: Run gateway and deployment tests
+        run: python -m pytest -q backend deploy/github deploy/test_*.py

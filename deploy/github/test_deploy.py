@@ -87,30 +87,24 @@ class DeliveryTest(unittest.TestCase):
             receipt.write_text(prior)
             with patch.dict(
                 self.deploy, RECEIPT=receipt, read_request=lambda _: (RUN, SHA, SEQ, "plaintext")
-            ), patch.object(os, "open", side_effect=FileNotFoundError), contextlib.redirect_stdout(io.StringIO()):
+            ), patch.object(os, "open", side_effect=FileNotFoundError), patch("sys.argv", [str(HELPER)]), \
+                contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(self.deploy["main"](), 1)
             self.assertEqual(receipt.read_text(), prior)
 
-    def test_request_header_leaves_bundle_bytes_for_receiver(self):
-        bundle = b"# v2 git bundle\n\xff\x00"
-        stream = io.BytesIO(f"{RUN} {SHA} {SEQ} QUJD\n".encode() + bundle)
-        self.assertEqual(self.deploy["read_request"](stream), (RUN, SHA, SEQ, "QUJD"))
-        destination = io.BytesIO()
-        with patch.dict(self.deploy, BUNDLE_LIMIT=len(bundle)):
-            self.deploy["receive_bundle"](stream, destination)
-            self.assertEqual(destination.getvalue(), bundle)
-            with self.assertRaisesRegex(self.deploy["DeploymentError"], "size limit"):
-                self.deploy["receive_bundle"](io.BytesIO(bundle + b"!"), io.BytesIO())
-            with self.assertRaisesRegex(self.deploy["DeploymentError"], "missing"):
-                self.deploy["receive_bundle"](io.BytesIO(), io.BytesIO())
+    def test_request_accepts_one_header_only(self):
+        request = f"{RUN} {SHA} {SEQ} QUJD\n".encode()
+        read_request = self.deploy["read_request"]
+        self.assertEqual(read_request(io.BytesIO(request)), (RUN, SHA, SEQ, "QUJD"))
+        for invalid in (b"", request[:-1], request + b"extra"):
+            with self.assertRaisesRegex(self.deploy["DeploymentError"], "invalid request"):
+                read_request(io.BytesIO(invalid))
 
-    def test_verified_bundle_updates_only_to_current_main(self):
+    def test_fetch_updates_only_to_current_main_by_fast_forward(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             upstream = directory / "upstream"
             checkout = directory / "checkout"
-            bundle = directory / "main.bundle"
-            damaged = directory / "corrupt.bundle"
 
             def git(repo, *args):
                 return subprocess.check_output(
@@ -125,17 +119,21 @@ class DeliveryTest(unittest.TestCase):
             git(directory, "clone", str(upstream), str(checkout))
             git(upstream, "commit", "--allow-empty", "-m", "candidate")
             candidate = git(upstream, "rev-parse", "HEAD")
-            git(upstream, "bundle", "create", str(bundle), "refs/heads/main")
-            damaged.write_bytes(bundle.read_bytes()[:-1])
             update = self.deploy["update_checkout"]
             with patch.dict(self.deploy, CHECKOUT=checkout, REMOTE=str(upstream)):
-                with self.assertRaisesRegex(self.deploy["DeploymentError"], "does not advertise"):
-                    update(baseline, str(bundle))
-                with self.assertRaises(subprocess.CalledProcessError):
-                    update(candidate, str(damaged))
+                with self.assertRaisesRegex(self.deploy["DeploymentError"], "differs from GitHub main"):
+                    update(baseline)
                 self.assertEqual(git(checkout, "rev-parse", "HEAD"), baseline)
-                update(candidate, str(bundle))
+                update(candidate)
                 self.assertEqual(git(checkout, "rev-parse", "HEAD"), candidate)
+
+                git(checkout, "commit", "--allow-empty", "-m", "local change")
+                local = git(checkout, "rev-parse", "HEAD")
+                git(upstream, "commit", "--allow-empty", "-m", "next candidate")
+                next_candidate = git(upstream, "rev-parse", "HEAD")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    update(next_candidate)
+                self.assertEqual(git(checkout, "rev-parse", "HEAD"), local)
 
     def test_dotenv_presentation_and_effective_settings(self):
         original = (
@@ -157,7 +155,8 @@ class DeliveryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             env_file = Path(directory) / "synthetic.env"
             env_file.write_bytes(updated)
-            with patch.dict(self.deploy, CHECKOUT=ROOT):
+            env = {**self.deploy["COMMAND_ENV"], "HOME": str(Path.home())}
+            with patch.dict(self.deploy, CHECKOUT=ROOT, COMMAND_ENV=env):
                 model, settings = self.deploy["config"](env_file)
         self.assertEqual(settings, {key: value.replace("$", "$$") for key, value in SETTINGS.items()})
         self.assertIn("alice-proxy", model["services"])
@@ -177,18 +176,24 @@ class DeliveryTest(unittest.TestCase):
             def config(path):
                 return model, {} if path == env_file else rendered
 
-            def reconcile(path, proxy_enabled, *, build):
-                operations.append((path.read_bytes(), proxy_enabled, build))
-                if build:
-                    self.assertNotEqual(path.read_bytes(), original)
+            def compose(path, *args, **kwargs):
+                self.assertEqual(args, ("build", "backend"))
+                self.assertNotEqual(path.read_bytes(), original)
+                self.assertEqual(env_file.read_bytes(), original)
+                operations.append("build")
+
+            def reconcile(path, proxy_enabled):
+                self.assertFalse(proxy_enabled)
+                operations.append(path.read_bytes())
+                if path.read_bytes() != original:
                     raise self.deploy["ComposeError"]("synthetic readiness failure")
 
             with patch.dict(
                 self.deploy, CHECKOUT=checkout, update_checkout=lambda *_: None, config=config,
-                read_private=lambda path, _: path.read_bytes(), reconcile=reconcile,
+                read_private=lambda path, _: path.read_bytes(), compose=compose, reconcile=reconcile,
             ), self.assertRaises(self.deploy["ComposeError"]):
-                self.deploy["deploy"](SHA, SETTINGS, "unused.bundle")
-            self.assertEqual(operations[-1], (original, False, False))
+                self.deploy["deploy"](SHA, SETTINGS)
+            self.assertEqual(operations, ["build", self.deploy["updated_env"](original, SETTINGS), original])
             self.assertEqual(env_file.read_bytes(), original)
             self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
             self.assertEqual(list(checkout.glob(".env.deploy-*")), [])
