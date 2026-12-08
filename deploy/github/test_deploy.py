@@ -1,0 +1,152 @@
+"""Synthetic tests for the deployment envelope and environment transaction."""
+
+import base64
+import contextlib
+import io
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+HELPER = ROOT / "deploy/github/zateya-deploy"
+WORKFLOW = ROOT / ".github/workflows/deploy.yml"
+SETTINGS = {
+    "LLM_API_KEY": """test-api-key- ${literal}# ' " \\ """,
+    "VOICE_DEVICE_TOKENS": 'test-device:first\nsecond:another',
+    "VOICE_API_KEY": "",
+    "ALICE_SKILL_ID": "test-skill",
+    "ALICE_ALLOWED_YANDEX_ID": "test-user",
+}
+KEY = base64.b64encode(bytes(range(32))).decode()
+RUN = "1234-1"
+SEQ = "51"
+SHA = "b" * 40
+
+
+class DeliveryTest(unittest.TestCase):
+    def setUp(self):
+        self.deploy = runpy.run_path(str(HELPER))["main"].__globals__
+
+    def test_workflow_round_trip_and_authentication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            source = WORKFLOW.read_text().split("<<'PY'\n", 1)[1].split("\n          PY", 1)[0]
+            subprocess.run(
+                ["/usr/bin/python3", "-c", textwrap.dedent(source)], check=True,
+                env={
+                    **os.environ, **SETTINGS, "GITHUB_OUTPUT": str(output), "DEPLOY_RUN": RUN,
+                    "DEPLOY_SEQUENCE": SEQ, "DEPLOY_SHA": SHA, "ZATEYA_DELIVERY_KEY": KEY + "\n",
+                },
+                capture_output=True,
+            )
+            envelope, sealed_run = [line.split("=", 1)[1] for line in output.read_text().splitlines()]
+        self.assertEqual(sealed_run, RUN)
+        self.assertNotIn(SETTINGS["ALICE_SKILL_ID"], envelope)
+        decrypt = self.deploy["decrypt_settings"]
+        with patch.dict(self.deploy, read_private=lambda *_: KEY.encode() + b"\n"):
+            self.assertEqual(decrypt(RUN, SHA, SEQ, envelope), SETTINGS)
+            for args in [
+                ("1234-2", SHA, SEQ, envelope), (RUN, "c" * 40, SEQ, envelope),
+                (RUN, SHA, "52", envelope), (RUN, SHA, SEQ, "AAAA" + envelope[4:]),
+                (RUN, SHA, SEQ, "plaintext"),
+            ]:
+                with self.subTest(args=args[:3]), self.assertRaises(self.deploy["DeploymentError"]):
+                    decrypt(*args)
+        with patch.dict(self.deploy, read_private=lambda *_: base64.b64encode(bytes(32))):
+            with self.assertRaises(self.deploy["DeploymentError"]):
+                decrypt(RUN, SHA, SEQ, envelope)
+
+    def test_replay_after_new_attempt_and_new_sequence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            watermark = directory / "accepted"
+            with patch.dict(
+                self.deploy, DELIVERY=directory, WATERMARK=watermark,
+                read_private=lambda path, _: path.read_bytes(),
+            ):
+                accept = self.deploy["accept_run"]
+                accept(SEQ, RUN)
+                with self.assertRaises(self.deploy["DeploymentError"]):
+                    accept(SEQ, RUN)
+                accept(SEQ, "1234-2")
+                accept("52", "1235-1")
+                with self.assertRaises(self.deploy["DeploymentError"]):
+                    accept(SEQ, "1234-3")
+                self.assertEqual(watermark.read_text(), "52 1\n")
+                self.assertEqual(watermark.stat().st_mode & 0o777, 0o600)
+
+    def test_invalid_request_cannot_publish_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            receipt = Path(directory) / "receipt"
+            prior = f"{RUN} {SHA} success\n"
+            receipt.write_text(prior)
+            with patch.dict(
+                self.deploy, RECEIPT=receipt, read_request=lambda: (RUN, SHA, SEQ, "plaintext")
+            ), patch.object(os, "open", side_effect=FileNotFoundError), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.deploy["main"](), 1)
+            self.assertEqual(receipt.read_text(), prior)
+
+    def test_dotenv_presentation_and_effective_settings(self):
+        original = (
+            b"# retained\r\nCOMPOSE_PROFILES=alice\r\n"
+            b"export LLM_API_KEY : 'old\nmultiline settings' # comment\r\n"
+            b'TTS_INSTRUCTIONS="line one\nLLM_API_KEY=just a string"\n'
+            b"LLM_API_KEY=remove duplicate\n"
+            b"VOICE_BIND_PORT=9999"
+        )
+        updated = self.deploy["updated_env"](original, SETTINGS)
+        self.assertIn(b"# retained\r\nCOMPOSE_PROFILES=alice\r\n", updated)
+        self.assertIn(b'TTS_INSTRUCTIONS="line one\nLLM_API_KEY=just a string"\n', updated)
+        self.assertNotIn(b"remove duplicate", updated)
+        self.assertNotIn(b"multiline settings", updated)
+        try:
+            subprocess.run(["/usr/bin/docker", "compose", "version"], capture_output=True, check=True)
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            self.skipTest("Compose unavailable")
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / "synthetic.env"
+            env_file.write_bytes(updated)
+            with patch.dict(self.deploy, CHECKOUT=ROOT):
+                model, settings = self.deploy["config"](env_file)
+        self.assertEqual(settings, {key: value.replace("$", "$$") for key, value in SETTINGS.items()})
+        self.assertIn("alice-proxy", model["services"])
+        self.assertEqual(model["services"]["backend"]["environment"]["VOICE_BIND_PORT"], "9999")
+
+    def test_failed_release_restores_exact_environment_and_reconciles(self):
+        original = b"# exact original bytes\r\nLLM_API_KEY=old\r\n"
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory)
+            env_file = checkout / ".env"
+            env_file.write_bytes(original)
+            env_file.chmod(0o600)
+            model = {"services": {"backend": {}}}
+            rendered = {key: value.replace("$", "$$") for key, value in SETTINGS.items()}
+            operations = []
+
+            def config(path):
+                return model, {} if path == env_file else rendered
+
+            def reconcile(path, proxy_enabled, *, build):
+                operations.append((path.read_bytes(), proxy_enabled, build))
+                if build:
+                    self.assertNotEqual(path.read_bytes(), original)
+                    raise self.deploy["ComposeError"]("synthetic readiness failure")
+
+            with patch.dict(
+                self.deploy, CHECKOUT=checkout, update_checkout=lambda _: None, config=config,
+                read_private=lambda path, _: path.read_bytes(), reconcile=reconcile,
+            ), self.assertRaises(self.deploy["ComposeError"]):
+                self.deploy["deploy"](SHA, SETTINGS)
+            self.assertEqual(operations[-1], (original, False, False))
+            self.assertEqual(env_file.read_bytes(), original)
+            self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(list(checkout.glob(".env.deploy-*")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

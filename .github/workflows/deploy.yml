@@ -12,8 +12,67 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  seal:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: zateya-production
+    timeout-minutes: 5
+    outputs:
+      envelope: ${{ steps.seal.outputs.envelope }}
+      run: ${{ steps.seal.outputs.run }}
+    steps:
+      - name: Ensure system AES-GCM library is available
+        run: |
+          if ! /usr/bin/python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM' 2>/dev/null; then
+            sudo apt-get -q update
+            sudo apt-get install -y --no-install-recommends python3-cryptography
+          fi
+      - name: Seal production settings
+        id: seal
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+          DEPLOY_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+          DEPLOY_SEQUENCE: ${{ github.run_number }}
+          ZATEYA_DELIVERY_KEY: ${{ secrets.ZATEYA_DELIVERY_KEY }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          VOICE_DEVICE_TOKENS: ${{ secrets.VOICE_DEVICE_TOKENS }}
+          VOICE_API_KEY: ${{ secrets.VOICE_API_KEY }}
+          ALICE_SKILL_ID: ${{ secrets.ALICE_SKILL_ID }}
+          ALICE_ALLOWED_YANDEX_ID: ${{ secrets.ALICE_ALLOWED_YANDEX_ID }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import base64
+          import json
+          import os
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+          try:
+              run = os.environ["DEPLOY_RUN"]
+              sha = os.environ["DEPLOY_SHA"]
+              sequence = os.environ["DEPLOY_SEQUENCE"]
+              key = base64.b64decode(os.environ["ZATEYA_DELIVERY_KEY"].removesuffix("\n"),
+                                     validate=True)
+              names = ("LLM_API_KEY", "VOICE_DEVICE_TOKENS", "VOICE_API_KEY",
+                       "ALICE_SKILL_ID", "ALICE_ALLOWED_YANDEX_ID")
+              values = {name: os.environ[name] for name in names}
+              if len(key) != 32 or any(not value for name, value in values.items()
+                                       if name != "VOICE_API_KEY"):
+                  raise ValueError
+              nonce = os.urandom(12)
+              aad = f"zateya-secrets-v1 {run} {sha} {sequence}".encode("ascii")
+              ciphertext = AESGCM(key).encrypt(nonce, json.dumps(values).encode(), aad)
+              envelope = base64.b64encode(nonce + ciphertext).decode("ascii")
+              if len(envelope) > 65536:
+                  raise ValueError
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  out.write(f"envelope={envelope}\nrun={run}\n")
+          except (OSError, KeyError, ValueError):
+              raise SystemExit("Unable to seal production settings. Check the environment secrets.")
+          PY
+
   deploy:
     if: github.ref == 'refs/heads/main'
+    needs: seal
     runs-on: [self-hosted, linux, zateya-deploy]
     timeout-minutes: 18
     steps:
@@ -22,12 +81,23 @@ jobs:
         env:
           DEPLOY_SHA: ${{ github.sha }}
           DEPLOY_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+          DEPLOY_SEQUENCE: ${{ github.run_number }}
+          SEALED_RUN: ${{ needs.seal.outputs.run }}
+          ENVELOPE: ${{ needs.seal.outputs.envelope }}
         run: |
+          if [[ "$SEALED_RUN" != "$DEPLOY_RUN" ]]; then
+            printf 'This attempt has no matching sealed settings. Re-run all jobs.\n' >&2
+            exit 1
+          fi
+          if [[ ! "$ENVELOPE" =~ ^[A-Za-z0-9+/]+=*$ ]] || ((${#ENVELOPE} > 65536)); then
+            printf 'The sealed production settings are missing or invalid.\n' >&2
+            exit 1
+          fi
           request=/var/lib/zateya-delivery/request
           receipt=/var/lib/zateya-delivery/receipt
           submit() (
             flock --exclusive --timeout 5 9
-            printf '%s %s\n' "$DEPLOY_RUN" "$DEPLOY_SHA" > "$request"
+            printf '%s %s %s %s\n' "$DEPLOY_RUN" "$DEPLOY_SHA" "$DEPLOY_SEQUENCE" "$ENVELOPE" > "$request"
           ) 9<>"$request"
 
           submit
