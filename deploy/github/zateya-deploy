@@ -8,6 +8,7 @@ import re
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -15,7 +16,9 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 DELIVERY = Path("/var/lib/zateya-delivery")
-REQUEST = DELIVERY / "request"
+LOCK = DELIVERY / "lock"
+BUNDLE_LIMIT = 256 * 1024 * 1024
+RECEIVE_SECONDS = 120
 RECEIPT = DELIVERY / "receipt"
 WATERMARK = DELIVERY / "accepted"
 CHECKOUT = Path("/opt/zateya")
@@ -48,27 +51,35 @@ class ComposeError(DeploymentError):
     pass
 
 
-def read_request():
-    descriptor = os.open(REQUEST, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as request:
-        info = os.fstat(request.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
-            raise DeploymentError("request must be a root-owned regular file")
+def receive_timed_out(_signum, _frame):
+    raise DeploymentError("deployment input timed out")
 
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                fcntl.flock(request, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise DeploymentError("request lock timed out") from None
-                time.sleep(0.1)
 
-        match = REQUEST_FORMAT.fullmatch(request.read(65632))
+def read_request(stream):
+    signal.alarm(5)
+    try:
+        match = REQUEST_FORMAT.fullmatch(stream.readline(65632))
         if not match or len(match[4]) > 65536:
             raise DeploymentError("invalid request format")
         return tuple(part.decode("ascii") for part in match.groups())
+    finally:
+        signal.alarm(0)
+
+
+def receive_bundle(stream, destination):
+    signal.alarm(RECEIVE_SECONDS)
+    try:
+        remaining = BUNDLE_LIMIT
+        while chunk := stream.read(min(1024 * 1024, remaining + 1)):
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise DeploymentError("Git bundle exceeds its size limit")
+            destination.write(chunk)
+        if remaining == BUNDLE_LIMIT:
+            raise DeploymentError("missing Git bundle")
+        destination.flush()
+    finally:
+        signal.alarm(0)
 
 
 def read_private(path, limit):
@@ -213,16 +224,27 @@ def readiness(env_path, service, *args):
             time.sleep(2)
 
 
-def update_checkout(sha):
+def check_main(sha):
+    advertised = git("ls-remote", "--exit-code", "--refs", REMOTE, "refs/heads/main")
+    if advertised != f"{sha}\trefs/heads/main":
+        raise DeploymentError("requested SHA differs from GitHub main")
+
+
+def update_checkout(sha, bundle):
     if git("symbolic-ref", "--quiet", "HEAD") != "refs/heads/main":
         raise DeploymentError("production checkout must be on main")
     if git("status", "--porcelain", "--untracked-files=no"):
         raise DeploymentError("production checkout has tracked changes")
 
-    git("fetch", "--no-tags", REMOTE, "refs/heads/main")
-    if git("rev-parse", "FETCH_HEAD") != sha:
-        raise DeploymentError("requested SHA differs from GitHub main")
+    if git("bundle", "list-heads", bundle) != f"{sha} refs/heads/main":
+        raise DeploymentError("Git bundle does not advertise the requested main SHA")
+    git("bundle", "verify", bundle)
+    git("-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-auto-maintenance",
+        "--no-recurse-submodules", bundle, "refs/heads/main")
+    if git("rev-parse", "FETCH_HEAD^{commit}") != sha:
+        raise DeploymentError("Git bundle does not contain the requested commit")
 
+    check_main(sha)
     git("merge", "--ff-only", "--no-overwrite-ignore", sha)
     if git("rev-parse", "HEAD") != sha:
         raise DeploymentError("production checkout does not match the requested SHA")
@@ -249,8 +271,8 @@ def reconcile(env_path, proxy_enabled, *, build):
                   "http://127.0.0.1:8080/health/ready")
 
 
-def deploy(sha, values):
-    update_checkout(sha)
+def deploy(sha, values, bundle):
+    update_checkout(sha, bundle)
     env_path = CHECKOUT / ".env"
     original = read_private(env_path, 1024 * 1024)
     baseline, _ = config(env_path)
@@ -289,40 +311,45 @@ def interrupted(_signum, _frame):
     raise DeploymentError("deployment interrupted")
 
 
+def deploy_request(stream, run_id, sha, sequence, values):
+    with LOCK.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise DeploymentError("another deployment is running") from None
+
+        check_main(sha)
+        accept_run(sequence, run_id)
+        print(f"Deploying {sha} for run {run_id}", flush=True)
+        try:
+            with tempfile.NamedTemporaryFile(dir=DELIVERY, prefix=".bundle-") as bundle:
+                receive_bundle(stream, bundle)
+                deploy(sha, values, bundle.name)
+        except (OSError, DeploymentError, subprocess.SubprocessError) as error:
+            write_receipt(run_id, sha, "failed")
+            print(f"Deployment of {sha} failed: {error}", flush=True)
+            return 1
+
+        write_receipt(run_id, sha, "success")
+        print(f"Deployed {sha}", flush=True)
+        return 0
+
+
 def main():
     signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
+    signal.signal(signal.SIGALRM, receive_timed_out)
+    os.umask(0o077)
     try:
-        run_id, sha, sequence, envelope = read_request()
-    except (OSError, DeploymentError) as error:
-        print(f"Deployment request rejected: {error}", flush=True)
-        return 1
-
-    try:
+        if os.environ.get("SSH_ORIGINAL_COMMAND"):
+            raise DeploymentError("SSH command arguments are forbidden")
+        stream = sys.stdin.buffer
+        run_id, sha, sequence, envelope = read_request(stream)
         values = decrypt_settings(run_id, sha, sequence, envelope)
-    except (OSError, DeploymentError) as error:
-        print(f"Deployment request rejected: {error}", flush=True)
-        return 1
-
-    try:
-        receipt_prefix = f"{run_id} {sha} "
-        if RECEIPT.exists() and RECEIPT.read_text().startswith(receipt_prefix):
-            return 0
-        accept_run(sequence, run_id)
-    except (OSError, DeploymentError) as error:
-        print(f"Deployment request rejected: {error}", flush=True)
-        return 1
-
-    print(f"Deploying {sha} for run {run_id}", flush=True)
-    try:
-        deploy(sha, values)
+        return deploy_request(stream, run_id, sha, sequence, values)
     except (OSError, DeploymentError, subprocess.SubprocessError) as error:
-        write_receipt(run_id, sha, "failed")
-        print(f"Deployment of {sha} failed: {error}", flush=True)
+        print(f"Deployment request rejected: {error}", flush=True)
         return 1
-
-    write_receipt(run_id, sha, "success")
-    print(f"Deployed {sha}", flush=True)
-    return 0
 
 
 if __name__ == "__main__":

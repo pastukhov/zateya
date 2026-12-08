@@ -86,10 +86,56 @@ class DeliveryTest(unittest.TestCase):
             prior = f"{RUN} {SHA} success\n"
             receipt.write_text(prior)
             with patch.dict(
-                self.deploy, RECEIPT=receipt, read_request=lambda: (RUN, SHA, SEQ, "plaintext")
+                self.deploy, RECEIPT=receipt, read_request=lambda _: (RUN, SHA, SEQ, "plaintext")
             ), patch.object(os, "open", side_effect=FileNotFoundError), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(self.deploy["main"](), 1)
             self.assertEqual(receipt.read_text(), prior)
+
+    def test_request_header_leaves_bundle_bytes_for_receiver(self):
+        bundle = b"# v2 git bundle\n\xff\x00"
+        stream = io.BytesIO(f"{RUN} {SHA} {SEQ} QUJD\n".encode() + bundle)
+        self.assertEqual(self.deploy["read_request"](stream), (RUN, SHA, SEQ, "QUJD"))
+        destination = io.BytesIO()
+        with patch.dict(self.deploy, BUNDLE_LIMIT=len(bundle)):
+            self.deploy["receive_bundle"](stream, destination)
+            self.assertEqual(destination.getvalue(), bundle)
+            with self.assertRaisesRegex(self.deploy["DeploymentError"], "size limit"):
+                self.deploy["receive_bundle"](io.BytesIO(bundle + b"!"), io.BytesIO())
+            with self.assertRaisesRegex(self.deploy["DeploymentError"], "missing"):
+                self.deploy["receive_bundle"](io.BytesIO(), io.BytesIO())
+
+    def test_verified_bundle_updates_only_to_current_main(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            upstream = directory / "upstream"
+            checkout = directory / "checkout"
+            bundle = directory / "main.bundle"
+            damaged = directory / "corrupt.bundle"
+
+            def git(repo, *args):
+                return subprocess.check_output(
+                    ["/usr/bin/git", "-C", str(repo), "-c", "user.name=Test",
+                     "-c", "user.email=test@example.com", *args],
+                    stderr=subprocess.PIPE, text=True,
+                ).strip()
+
+            git(directory, "init", "-b", "main", str(upstream))
+            git(upstream, "commit", "--allow-empty", "-m", "baseline")
+            baseline = git(upstream, "rev-parse", "HEAD")
+            git(directory, "clone", str(upstream), str(checkout))
+            git(upstream, "commit", "--allow-empty", "-m", "candidate")
+            candidate = git(upstream, "rev-parse", "HEAD")
+            git(upstream, "bundle", "create", str(bundle), "refs/heads/main")
+            damaged.write_bytes(bundle.read_bytes()[:-1])
+            update = self.deploy["update_checkout"]
+            with patch.dict(self.deploy, CHECKOUT=checkout, REMOTE=str(upstream)):
+                with self.assertRaisesRegex(self.deploy["DeploymentError"], "does not advertise"):
+                    update(baseline, str(bundle))
+                with self.assertRaises(subprocess.CalledProcessError):
+                    update(candidate, str(damaged))
+                self.assertEqual(git(checkout, "rev-parse", "HEAD"), baseline)
+                update(candidate, str(bundle))
+                self.assertEqual(git(checkout, "rev-parse", "HEAD"), candidate)
 
     def test_dotenv_presentation_and_effective_settings(self):
         original = (
@@ -138,10 +184,10 @@ class DeliveryTest(unittest.TestCase):
                     raise self.deploy["ComposeError"]("synthetic readiness failure")
 
             with patch.dict(
-                self.deploy, CHECKOUT=checkout, update_checkout=lambda _: None, config=config,
+                self.deploy, CHECKOUT=checkout, update_checkout=lambda *_: None, config=config,
                 read_private=lambda path, _: path.read_bytes(), reconcile=reconcile,
             ), self.assertRaises(self.deploy["ComposeError"]):
-                self.deploy["deploy"](SHA, SETTINGS)
+                self.deploy["deploy"](SHA, SETTINGS, "unused.bundle")
             self.assertEqual(operations[-1], (original, False, False))
             self.assertEqual(env_file.read_bytes(), original)
             self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
