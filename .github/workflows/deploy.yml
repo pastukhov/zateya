@@ -3,7 +3,6 @@ name: Deploy gateway
 on:
   push:
     branches: [main]
-  workflow_dispatch:
 
 permissions: {}
 
@@ -13,14 +12,14 @@ concurrency:
 
 jobs:
   required-ci:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
 
   seal:
     needs: required-ci
-    if: github.ref == 'refs/heads/main' && needs.required-ci.result == 'success'
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && needs.required-ci.result == 'success'
     runs-on: ubuntu-24.04
     environment: zateya-production
     timeout-minutes: 5
@@ -78,7 +77,7 @@ jobs:
           PY
 
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
     needs: seal
     runs-on: [self-hosted, linux, zateya-deploy]
     timeout-minutes: 25
@@ -93,7 +92,7 @@ jobs:
           ENVELOPE: ${{ needs.seal.outputs.envelope }}
         run: |
           if [[ "$SEALED_RUN" != "$DEPLOY_RUN" ]]; then
-            printf 'This attempt has no matching sealed settings. Re-run all jobs.\n' >&2
+            printf 'This attempt has no matching sealed settings.\n' >&2
             exit 1
           fi
           if [[ ! "$ENVELOPE" =~ ^[A-Za-z0-9+/]+=*$ ]] || ((${#ENVELOPE} > 65536)); then
