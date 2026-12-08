@@ -1,0 +1,1 @@
+zateya-runner ALL=(root) NOPASSWD: NOSETENV: /usr/local/libexec/zateya-apply ""

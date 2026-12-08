@@ -13,25 +13,10 @@ Restart=always
 RestartSec=10
 TimeoutStopSec=90
 UMask=0077
-NoNewPrivileges=yes
-CapabilityBoundingSet=
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-PrivateDevices=yes
-ProtectProc=invisible
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictNamespaces=yes
-RestrictSUIDSGID=yes
+# The root helper needs the host checkout, systemd and Docker sockets.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-InaccessiblePaths=/opt /mnt /media /srv -/firmare /boot
-TemporaryFileSystem=/run /var:ro
-BindReadOnlyPaths=/run/systemd/resolve/stub-resolv.conf
-BindPaths=/var/lib/zateya-runner
 IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
-IPAddressAllow=127.0.0.53/32 127.0.0.2/32
+IPAddressAllow=127.0.0.53/32
 
 [Install]
 WantedBy=multi-user.target

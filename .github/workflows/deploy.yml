@@ -74,7 +74,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: seal
     runs-on: [self-hosted, linux, zateya-deploy]
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       - name: Fetch and deploy the requested revision
         shell: bash
@@ -93,20 +93,5 @@ jobs:
             printf 'The sealed production settings are missing or invalid.\n' >&2
             exit 1
           fi
-          release_dir=$(mktemp -d)
-          trap 'rm -rf -- "$release_dir"' EXIT
-          git init --bare "$release_dir/repo.git"
-          git -C "$release_dir/repo.git" fetch --no-tags https://github.com/pastukhov/zateya.git \
-            refs/heads/main:refs/heads/main
-          if [[ "$(git -C "$release_dir/repo.git" rev-parse refs/heads/main)" != "$DEPLOY_SHA" ]]; then
-            printf 'The requested revision differs from GitHub main.\n' >&2
-            exit 1
-          fi
-          git -C "$release_dir/repo.git" bundle create "$release_dir/release.bundle" refs/heads/main
-
-          {
-            printf '%s %s %s %s\n' "$DEPLOY_RUN" "$DEPLOY_SHA" "$DEPLOY_SEQUENCE" "$ENVELOPE"
-            cat "$release_dir/release.bundle"
-          } | ssh -T -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/var/lib/zateya-runner/deploy-known-hosts \
-            -o ConnectTimeout=10 -i /var/lib/zateya-runner/deploy-ssh root@127.0.0.2
+          printf '%s %s %s %s\n' "$DEPLOY_RUN" "$DEPLOY_SHA" "$DEPLOY_SEQUENCE" "$ENVELOPE" |
+            sudo -n /usr/local/libexec/zateya-apply

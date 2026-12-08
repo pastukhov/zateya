@@ -1,6 +1,8 @@
 # Развёртывание gateway из GitHub Actions
 
-Push в `main` и ручной запуск workflow **Deploy gateway** из `main` загружают ветку `main` из GitHub на self-hosted runner. Runner сверяет SHA и отправляет по SSH зашифрованные настройки и Git bundle на `127.0.0.2`. Успешное завершение шага означает, что сервер сверил SHA с GitHub, обновил checkout, применил настройки и проверил готовность backend и включённого Alice proxy.
+Pull request в `main` запускает **Gateway tests** на GitHub-hosted runner. Эту проверку требует отдельное правило для `main` без исключения для владельца. Владелец включает GitHub auto-merge с методом squash на готовом PR. Когда обязательная проверка проходит, GitHub выполняет merge и запускает **Deploy gateway** по push в `main`. Ручной запуск **Deploy gateway** доступен для текущей `main`.
+
+Self-hosted runner передаёт зашифрованные настройки на stdin локальной команды `sudo -n /usr/local/libexec/zateya-apply`. Helper от имени root загружает `refs/heads/main` из `https://github.com/pastukhov/zateya.git`, сверяет SHA, обновляет checkout, собирает backend и перезапускает `zateya.service`. Успешное завершение шага подтверждает готовность backend и включённого Alice proxy.
 
 В `/opt/zateya` нужен чистый checkout на локальной ветке `main`, которую можно обновлять fast-forward до GitHub `main`. Если история текущей серверной ветки разошлась с GitHub, сохраните её под отдельным именем, затем переключитесь на ветку от GitHub `main`. Compose использует существующие проект `zateya`, `.env` и каталог `data/`. Профиль `alice` включается через `COMPOSE_PROFILES=alice` в серверном `.env`. Файл `/opt/zateya/.env` должен принадлежать root, иметь режим `0600` и быть обычным файлом.
 
@@ -20,7 +22,7 @@ GitHub-hosted job шифрует настройки AES-256-GCM с привяз�
 
 Для ротации обновите нужные secrets окружения и запустите **Deploy gateway** на актуальной `main`. При замене ключа доставки дождитесь завершения активного запуска, обновите ключ на сервере и в GitHub, затем запустите workflow. При повторе текущего запуска выбирайте **Re-run all jobs**, чтобы шифрование использовало номер новой попытки.
 
-Compose применяет изменённое окружение при пересоздании backend. Обычный `docker compose restart` сохраняет окружение существующего контейнера. Если сборка или проверка готовности завершается ошибкой после замены файла, helper атомарно восстанавливает прежний `.env` и снова запускает Compose с прежними настройками, используя имеющиеся образы. Checkout остаётся на запрошенном SHA. Журнал сообщает об ошибке восстановления Compose отдельно.
+Helper сначала проверяет конфигурацию Compose и собирает backend. После успешной сборки он атомарно заменяет `.env` и перезапускает `zateya.service`. При ошибке перезапуска или проверки готовности helper восстанавливает прежний `.env` и повторяет перезапуск с имеющимися образами. Checkout остаётся на запрошенном SHA. Журнал сообщает об ошибке восстановления сервиса отдельно.
 
 Создайте выделенную учётную запись и группу `zateya-runner`. Проверьте, что учётная запись не входит в группы `sudo` и `docker` и не имеет прав записи в checkout, системные unit-файлы и каталог доставки. Для публичного репозитория настройте требование одобрения workflow от всех внешних участников и ограничьте доступ к записи в `main`.
 
@@ -39,28 +41,25 @@ sudo install -o zateya-runner -g zateya-runner -m 0700 \
 Выполните начальную установку от администратора из проверенного checkout:
 
 ```sh
-sudo apt-get install python3-cryptography
+sudo apt-get install python3-cryptography sudo
 sudo install -d -o root -g root -m 0755 /usr/local/libexec /var/lib/zateya-delivery
 sudo install -o root -g root -m 0755 deploy/github/zateya-deploy /usr/local/libexec/zateya-apply
+sudo visudo -cf deploy/github/zateya-apply.sudoers
+sudo install -o root -g root -m 0440 deploy/github/zateya-apply.sudoers /etc/sudoers.d/zateya-apply
+sudo visudo -c
 sudo install -o root -g root -m 0644 deploy/github/zateya-runner.service /etc/systemd/system/
 sudo systemd-analyze verify /etc/systemd/system/zateya-runner.service
 ```
 
-Существующий SSH-сервер должен принимать подключения на `127.0.0.2:22`. Создайте выделенный клиентский ключ и зафиксируйте открытый ключ SSH-сервера из локального файла хоста. В примере используется настроенный на сервере ключ Ed25519.
+Проверьте, что sudo разрешает runner только каноническую команду без аргументов. Первая строка должна показать разрешение, следующие две должны завершиться ошибкой.
 
 ```sh
-sudo -u zateya-runner ssh-keygen -q -t ed25519 -N '' -f /var/lib/zateya-runner/deploy-ssh
-sudo awk '{print "127.0.0.2", $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub |
-  sudo -u zateya-runner sh -c 'umask 077; cat > /var/lib/zateya-runner/deploy-known-hosts'
+sudo -u zateya-runner sudo -n -l /usr/local/libexec/zateya-apply
+sudo -u zateya-runner sudo -n -l /usr/local/libexec/zateya-apply extra
+sudo -u zateya-runner sudo -n -l /usr/bin/id
 ```
 
-Добавьте в файл root `authorized_keys` отдельную строку с открытым клиентским ключом из `/var/lib/zateya-runner/deploy-ssh.pub`. Ограничение `from` указывает адрес источника подключения, который локальный SSH-сервер видит как `127.0.0.1`.
-
-```text
-restrict,from="127.0.0.1",command="/usr/local/libexec/zateya-apply" ssh-ed25519 <открытый ключ>
-```
-
-Запустите runner после установки ключей.
+Запустите runner после установки helper и правила sudo.
 
 ```sh
 sudo systemctl daemon-reload
@@ -68,4 +67,6 @@ sudo systemctl enable --now zateya-runner.service
 sudo systemctl restart zateya-runner.service
 ```
 
-При обновлении установите новую версию helper по тому же пути. После изменения unit-файла выполните `daemon-reload` и перезапустите runner. Журнал шага workflow показывает результат SSH-команды и проверки готовности. Если проверка готовности завершилась ошибкой после обновления checkout, ручной запуск workflow на том же актуальном SHA повторит сборку и проверку.
+При обновлении установите новую версию helper по тому же пути. После изменения unit-файла выполните `daemon-reload` и перезапустите runner. Журнал шага workflow показывает результат локального вызова и проверки готовности. Если проверка готовности завершилась ошибкой после обновления checkout, ручной запуск workflow на том же актуальном SHA повторит сборку и проверку.
+
+При переходе со старого транспорта после первого успешного развёртывания через sudo удалите строку выделенного SSH-ключа из root `authorized_keys`, а также локальные файлы `deploy-ssh`, `deploy-ssh.pub` и `deploy-known-hosts` из каталога runner.
