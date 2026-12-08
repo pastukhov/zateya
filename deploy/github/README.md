@@ -2,6 +2,8 @@
 
 Pull request в `main` запускает **Gateway tests** на GitHub-hosted runner. Эту проверку требует отдельное правило для `main` без исключения для владельца. Владелец включает GitHub auto-merge с методом squash на готовом PR. Когда обязательная проверка проходит, GitHub выполняет merge и запускает **Deploy gateway** по push в `main`. Ручной запуск **Deploy gateway** доступен для текущей `main`.
 
+При запуске по push или вручную **Deploy gateway** сначала выполняет тот же набор проверок на точном SHA запуска. Шифрование настроек в окружении `zateya-production` и передача на self-hosted runner начинаются только после успешного CI. Ошибка, отмена или пропуск CI блокируют развёртывание.
+
 Self-hosted runner передаёт зашифрованные настройки на stdin локальной команды `sudo -n /usr/local/libexec/zateya-apply`. Helper от имени root загружает `refs/heads/main` из `https://github.com/pastukhov/zateya.git`, сверяет SHA, обновляет checkout, собирает backend и перезапускает `zateya.service`. Успешное завершение шага подтверждает готовность backend и включённого Alice proxy.
 
 В `/opt/zateya` нужен чистый checkout на локальной ветке `main`, которую можно обновлять fast-forward до GitHub `main`. Если история текущей серверной ветки разошлась с GitHub, сохраните её под отдельным именем, затем переключитесь на ветку от GitHub `main`. Compose использует существующие проект `zateya`, `.env` и каталог `data/`. Профиль `alice` включается через `COMPOSE_PROFILES=alice` в серверном `.env`. Файл `/opt/zateya/.env` должен принадлежать root, иметь режим `0600` и быть обычным файлом.

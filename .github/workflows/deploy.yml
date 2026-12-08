@@ -12,8 +12,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  seal:
+  required-ci:
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  seal:
+    needs: required-ci
+    if: github.ref == 'refs/heads/main' && needs.required-ci.result == 'success'
     runs-on: ubuntu-24.04
     environment: zateya-production
     timeout-minutes: 5
