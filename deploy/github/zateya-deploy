@@ -68,7 +68,7 @@ def command(*args, capture=False, timeout=60):
 
 
 def git(*args):
-    return command(*GIT, *args, capture=True).strip().decode("ascii")
+    return os.fsdecode(command(*GIT, *args, capture=True).strip())
 
 
 def readiness(service, *args):
