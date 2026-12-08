@@ -3,6 +3,7 @@ name: Gateway CI
 on:
   pull_request:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
@@ -15,14 +16,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Install system dependencies
         run: |
-          sudo apt-get -q update
-          sudo apt-get install -y --no-install-recommends ffmpeg libopus0 python3-cryptography
+          missing=()
+          for package in ffmpeg libopus0 python3-cryptography; do
+            if [[ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null)" != installed ]]; then
+              missing+=("$package")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            sudo apt-get -q update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
           docker compose version
           sudo visudo -cf deploy/github/zateya-apply.sudoers
       - name: Install Python dependencies
