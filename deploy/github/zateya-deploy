@@ -1,0 +1,153 @@
+#!/usr/bin/python3
+import fcntl
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import tempfile
+import time
+
+DELIVERY = Path("/var/lib/zateya-delivery")
+REQUEST = DELIVERY / "request"
+RECEIPT = DELIVERY / "receipt"
+CHECKOUT = Path("/opt/zateya")
+REMOTE = "https://github.com/pastukhov/zateya.git"
+REQUEST_FORMAT = re.compile(rb"([1-9][0-9]{0,19}-[1-9][0-9]{0,9}) ([a-f0-9]{40})\n")
+TEMPLATE = Path("deploy/alice.nginx.conf.template")
+MOUNTED_TEMPLATE = "/etc/nginx/templates/default.conf.template"
+GIT = ("/usr/bin/git", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=true")
+COMPOSE = ("/usr/bin/docker", "compose", "-p", "zateya")
+
+
+class DeploymentError(Exception):
+    pass
+
+
+def read_request():
+    descriptor = os.open(REQUEST, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as request:
+        info = os.fstat(request.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+            raise DeploymentError("request must be a root-owned regular file")
+
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                fcntl.flock(request, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise DeploymentError("request lock timed out") from None
+                time.sleep(0.1)
+
+        match = REQUEST_FORMAT.fullmatch(request.read(74))
+        if not match:
+            raise DeploymentError("invalid request format")
+        return tuple(part.decode("ascii") for part in match.groups())
+
+
+def write_receipt(run_id, sha, result):
+    with tempfile.NamedTemporaryFile(dir=DELIVERY, mode="w", delete=False) as receipt:
+        path = Path(receipt.name)
+        try:
+            receipt.write(f"{run_id} {sha} {result}\n")
+            receipt.flush()
+            os.fchmod(receipt.fileno(), 0o644)
+            path.replace(RECEIPT)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def command(*args, capture=False, timeout=60):
+    return subprocess.run(
+        args, cwd=CHECKOUT, check=True, stdout=subprocess.PIPE if capture else None,
+        timeout=timeout, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    ).stdout
+
+
+def git(*args):
+    return command(*GIT, *args, capture=True).strip().decode("ascii")
+
+
+def readiness(service, *args):
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            command(*COMPOSE, "exec", "-T", service, *args, timeout=5)
+            return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if time.monotonic() >= deadline:
+                raise DeploymentError(f"{service} readiness check failed") from None
+            time.sleep(2)
+
+
+def deploy(sha):
+    if git("symbolic-ref", "--quiet", "HEAD") != "refs/heads/main":
+        raise DeploymentError("production checkout must be on main")
+    if git("status", "--porcelain", "--untracked-files=no"):
+        raise DeploymentError("production checkout has tracked changes")
+
+    git("fetch", "--no-tags", REMOTE, "refs/heads/main")
+    if git("rev-parse", "FETCH_HEAD") != sha:
+        raise DeploymentError("requested SHA differs from GitHub main")
+
+    git("merge", "--ff-only", "--no-overwrite-ignore", sha)
+    if git("rev-parse", "HEAD") != sha:
+        raise DeploymentError("production checkout does not match the requested SHA")
+
+    command(*COMPOSE, "config", "--quiet")
+    services = command(*COMPOSE, "config", "--services", capture=True).splitlines()
+    proxy_enabled = b"alice-proxy" in services
+    targets = ["backend", "alice-proxy"] if proxy_enabled else ["backend"]
+    command(*COMPOSE, "up", "-d", "--build", "--wait", "--wait-timeout", "90", *targets,
+            timeout=600)
+
+    if proxy_enabled:
+        # Git can replace the source inode while Nginx retains the original bind mount.
+        mounted_template = command(*COMPOSE, "exec", "-T", "alice-proxy", "cat",
+                                   MOUNTED_TEMPLATE, capture=True)
+        if mounted_template != (CHECKOUT / TEMPLATE).read_bytes():
+            command(*COMPOSE, "up", "-d", "--no-deps", "--force-recreate", "alice-proxy")
+
+    readiness("backend", "python", "-c",
+              "import os, urllib.request; urllib.request.urlopen("
+              "'http://127.0.0.1:%s/health/ready' % os.environ.get('VOICE_BIND_PORT', '8080'), "
+              "timeout=3)")
+    if proxy_enabled:
+        readiness("alice-proxy", "wget", "-q", "-O", "/dev/null", "-T", "3",
+                  "http://127.0.0.1:8080/health/ready")
+
+
+def interrupted(_signum, _frame):
+    raise DeploymentError("deployment interrupted")
+
+
+def main():
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        run_id, sha = read_request()
+    except (OSError, DeploymentError) as error:
+        print(f"Deployment request rejected: {error}", flush=True)
+        return 1
+
+    receipt_prefix = f"{run_id} {sha} "
+    if RECEIPT.exists() and RECEIPT.read_text().startswith(receipt_prefix):
+        return 0
+
+    print(f"Deploying {sha} for run {run_id}", flush=True)
+    try:
+        deploy(sha)
+    except (OSError, DeploymentError, subprocess.SubprocessError) as error:
+        write_receipt(run_id, sha, "failed")
+        print(f"Deployment of {sha} failed: {error}", flush=True)
+        return 1
+
+    write_receipt(run_id, sha, "success")
+    print(f"Deployed {sha}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

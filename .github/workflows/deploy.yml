@@ -1,0 +1,53 @@
+name: Deploy gateway
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: zateya-gateway-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, zateya-deploy]
+    timeout-minutes: 18
+    steps:
+      - name: Request deployment and wait for server receipt
+        shell: bash
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+          DEPLOY_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          request=/var/lib/zateya-delivery/request
+          receipt=/var/lib/zateya-delivery/receipt
+          submit() (
+            flock --exclusive --timeout 5 9
+            printf '%s %s\n' "$DEPLOY_RUN" "$DEPLOY_SHA" > "$request"
+          ) 9<>"$request"
+
+          submit
+
+          for ((attempt=0; attempt<450; attempt++)); do
+            if read -r run sha result < "$receipt" &&
+              [[ "$run" == "$DEPLOY_RUN" && "$sha" == "$DEPLOY_SHA" ]]; then
+              if [[ "$result" == success ]]; then
+                printf 'Deployed %s\n' "$sha"
+                exit 0
+              fi
+              printf 'Deployment of %s failed (%s). See the server journal.\n' "$sha" "$result" >&2
+              exit 1
+            fi
+            # Re-notify if a previous job was canceled while the host was busy.
+            if ((attempt > 0 && attempt % 15 == 0)); then
+              submit
+            fi
+            sleep 2
+          done
+
+          printf 'Timed out waiting for the server receipt for %s\n' "$DEPLOY_SHA" >&2
+          exit 1
