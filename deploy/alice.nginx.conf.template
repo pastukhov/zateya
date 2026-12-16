@@ -28,6 +28,8 @@ server {
     limit_conn_status 429;
     location = /_device_auth {
         internal;
+        # The subrequest inherits the upload's Content-Length but sends no body.
+        client_max_body_size 0;
         set $auth_backend backend:${VOICE_BIND_PORT};
         proxy_pass http://$auth_backend/api/voice/auth;
         proxy_method GET;
