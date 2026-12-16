@@ -2,8 +2,13 @@
 #include "screen_brightness.h"
 #include "voice_turn_client.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+
+static atomic_bool runtime_wake_enabled = true;
+
+bool voice_settings_wake_enabled(void) { return atomic_load(&runtime_wake_enabled); }
 
 #ifdef ESP_PLATFORM
 #include "nvs.h"
@@ -139,6 +144,7 @@ esp_err_t voice_settings_load(voice_settings_t *s) {
   uint8_t wake_enabled = 1;
   (void)nvs_get_u8(h, "wake_enabled", &wake_enabled);
   s->wake_enabled = wake_enabled != 0;
+  atomic_store(&runtime_wake_enabled, s->wake_enabled);
   uint32_t pause;
   if(nvs_get_u32(h,"wake_pause_ms",&pause)==ESP_OK && pause>=1000 && pause<=10000)
     s->wake_pause_ms=pause;
@@ -150,7 +156,7 @@ esp_err_t voice_settings_load(voice_settings_t *s) {
   return ESP_OK;
 }
 
-static esp_err_t save_unlocked(const voice_settings_t *s) {
+static esp_err_t save_unlocked(const voice_settings_t *s, bool update_wake) {
   if (!s) return ESP_ERR_INVALID_ARG;
   nvs_handle_t h;
   esp_err_t err = nvs_open("hermes", NVS_READWRITE, &h);
@@ -166,26 +172,46 @@ static esp_err_t save_unlocked(const voice_settings_t *s) {
     {"wifi4_ssid", s->wifi[4].ssid},
     {"wifi4_password", s->wifi[4].password},
     {"gateway_url", s->gateway_url}, {"device_id", s->device_id},
-    {"device_token", s->device_token}, {"request_id", s->request_id},
-    {"turn_id", s->turn_id},
+    {"device_token", s->device_token},
   };
   for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
     err = nvs_set_str(h, fields[i].key, fields[i].value);
     if (err != ESP_OK) break;
   }
   if (err == ESP_OK) err = nvs_set_u32(h, "sleep_seconds", s->sleep_timeout_seconds);
-  if (err == ESP_OK) err = nvs_set_u8(h,"wake_enabled",s->wake_enabled);
   if (err == ESP_OK) err = nvs_set_u32(h,"wake_pause_ms",s->wake_pause_ms);
   if (err == ESP_OK) err = nvs_set_u8(h,"button_mode",voice_settings_button_mode_from_stored((uint8_t)s->button_mode));
+  if (err == ESP_OK && update_wake) err = nvs_set_u8(h, "wake_enabled", s->wake_enabled);
   if (err == ESP_OK) err = nvs_commit(h);
   nvs_close(h);
   return err;
 }
-esp_err_t voice_settings_save(const voice_settings_t *s) {
+esp_err_t voice_settings_save(const voice_settings_t *s, bool update_wake) {
   if (!s) return ESP_ERR_INVALID_ARG;
   if (!settings_mutex) return ESP_ERR_INVALID_STATE;
   xSemaphoreTake(settings_mutex, portMAX_DELAY);
-  esp_err_t err = reset_pending ? ESP_ERR_INVALID_STATE : save_unlocked(s);
+  esp_err_t err = reset_pending ? ESP_ERR_INVALID_STATE : save_unlocked(s, update_wake);
+  if (err == ESP_OK && update_wake) atomic_store(&runtime_wake_enabled, s->wake_enabled);
+  xSemaphoreGive(settings_mutex);
+  return err;
+}
+
+static esp_err_t save_turn_ids_unlocked(const char *request_id, const char *turn_id) {
+  nvs_handle_t h;
+  esp_err_t err = nvs_open("hermes", NVS_READWRITE, &h);
+  if (err != ESP_OK) return err;
+  err = nvs_set_str(h, "request_id", request_id);
+  if (err == ESP_OK) err = nvs_set_str(h, "turn_id", turn_id);
+  if (err == ESP_OK) err = nvs_commit(h);
+  nvs_close(h);
+  return err;
+}
+
+esp_err_t voice_settings_save_turn_ids(const char *request_id, const char *turn_id) {
+  if (!request_id || !turn_id) return ESP_ERR_INVALID_ARG;
+  if (!settings_mutex) return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(settings_mutex, portMAX_DELAY);
+  esp_err_t err = reset_pending ? ESP_ERR_INVALID_STATE : save_turn_ids_unlocked(request_id, turn_id);
   xSemaphoreGive(settings_mutex);
   return err;
 }
@@ -201,11 +227,11 @@ uint8_t voice_settings_load_brightness(void) {
   return level < SCREEN_BRIGHTNESS_LEVEL_COUNT ? level : 0;
 }
 
-static esp_err_t save_brightness_unlocked(uint8_t level) {
+static esp_err_t save_byte_unlocked(const char *key, uint8_t value) {
   nvs_handle_t h;
   esp_err_t err = nvs_open("hermes", NVS_READWRITE, &h);
   if (err != ESP_OK) return err;
-  err = nvs_set_u8(h, "lcd_brightness", level);
+  err = nvs_set_u8(h, key, value);
   if (err == ESP_OK) err = nvs_commit(h);
   nvs_close(h);
   return err;
@@ -215,7 +241,17 @@ esp_err_t voice_settings_save_brightness(uint8_t level) {
   if (level >= SCREEN_BRIGHTNESS_LEVEL_COUNT) return ESP_ERR_INVALID_ARG;
   if (!settings_mutex) return ESP_ERR_INVALID_STATE;
   xSemaphoreTake(settings_mutex, portMAX_DELAY);
-  esp_err_t err = reset_pending ? ESP_ERR_INVALID_STATE : save_brightness_unlocked(level);
+  esp_err_t err = reset_pending ? ESP_ERR_INVALID_STATE : save_byte_unlocked("lcd_brightness", level);
+  xSemaphoreGive(settings_mutex);
+  return err;
+}
+
+esp_err_t voice_settings_toggle_wake(void) {
+  if (!settings_mutex) return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(settings_mutex, portMAX_DELAY);
+  bool enabled = !voice_settings_wake_enabled();
+  esp_err_t err = reset_pending ? ESP_ERR_INVALID_STATE : save_byte_unlocked("wake_enabled", enabled);
+  if (err == ESP_OK) atomic_store(&runtime_wake_enabled, enabled);
   xSemaphoreGive(settings_mutex);
   return err;
 }
@@ -225,8 +261,12 @@ esp_err_t voice_settings_reset(void) {
   voice_settings_t clean;
   voice_settings_factory_defaults(&clean);
   xSemaphoreTake(settings_mutex, portMAX_DELAY);
-  esp_err_t err = save_unlocked(&clean);
-  if (err == ESP_OK) err = save_brightness_unlocked(0);
+  esp_err_t err = save_unlocked(&clean, true);
+  if (err == ESP_OK) {
+    atomic_store(&runtime_wake_enabled, clean.wake_enabled);
+    err = save_turn_ids_unlocked("", "");
+  }
+  if (err == ESP_OK) err = save_byte_unlocked("lcd_brightness", 0);
   // Block stale worker snapshots from restoring credentials before reboot.
   if (err == ESP_OK) reset_pending = true;
   xSemaphoreGive(settings_mutex);
@@ -241,7 +281,16 @@ esp_err_t voice_settings_load(voice_settings_t *s) {
   defaults(s);
   return ESP_OK;
 }
-esp_err_t voice_settings_save(const voice_settings_t *s) {
-  return s ? ESP_OK : ESP_ERR_INVALID_ARG;
+esp_err_t voice_settings_save(const voice_settings_t *s, bool update_wake) {
+  if (!s) return ESP_ERR_INVALID_ARG;
+  if (update_wake) atomic_store(&runtime_wake_enabled, s->wake_enabled);
+  return ESP_OK;
+}
+esp_err_t voice_settings_save_turn_ids(const char *request_id, const char *turn_id) {
+  return request_id && turn_id ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+esp_err_t voice_settings_toggle_wake(void) {
+  atomic_store(&runtime_wake_enabled, !voice_settings_wake_enabled());
+  return ESP_OK;
 }
 #endif

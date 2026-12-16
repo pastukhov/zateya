@@ -3,6 +3,7 @@
 
 #include "state_machine.h"
 #include "voice_offline.h"
+#include "voice_offline_io.h"
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -41,10 +42,24 @@ static void test_offline_finish_returns_directly_to_idle(void) {
   TEST_ASSERT_TRUE(state_machine_step(&state, STATE_IDLE));
 }
 
+static void test_sleep_pause_requires_idle_queue_io(void) {
+  atomic_bool paused = false;
+  TEST_ASSERT_FALSE(voice_offline_io_pause(&paused, true, 0, false));
+  TEST_ASSERT_FALSE(voice_offline_io_pause(&paused, false, 1, false));
+  TEST_ASSERT_FALSE(voice_offline_io_pause(&paused, false, 0, true));
+  TEST_ASSERT_FALSE(atomic_load(&paused));
+  TEST_ASSERT_TRUE(voice_offline_io_pause(&paused, false, 0, false));
+  TEST_ASSERT_TRUE(atomic_load(&paused));
+  TEST_ASSERT_FALSE(voice_offline_io_pause(&paused, false, 0, false));
+  atomic_store(&paused, false);
+  TEST_ASSERT_TRUE(voice_offline_io_pause(&paused, false, 0, false));
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_only_saved_ready_status_can_unlink);
   RUN_TEST(test_retry_only_absent_or_unaccepted_upload);
   RUN_TEST(test_offline_finish_returns_directly_to_idle);
+  RUN_TEST(test_sleep_pause_requires_idle_queue_io);
   return UNITY_END();
 }

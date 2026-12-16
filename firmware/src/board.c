@@ -6,6 +6,8 @@
 #include "audio_playback.h"
 #include "screen_ui.h"
 #include "screen_renderer.h"
+#include "recorder_lvgl.h"
+#include "screen_brightness.h"
 #include "screen_font.h"
 #include "voice_config_httpd.h"
 #include "voice_wifi_setup.h"
@@ -17,6 +19,7 @@
 #include "voice_ota.h"
 
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,9 +33,17 @@
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 
 static const char *TAG = BOARD_NAME;
 static bool s_audio_ready;
+#if BOARD_TOUCH_INPUT
+#include "board_cores3_lite.h"
+static bool s_core_sleep_busy = true;
+static StaticSemaphore_t s_wifi_manager_lock_storage;
+static SemaphoreHandle_t s_wifi_manager_lock;
+static bool s_wifi_stopping;
+#endif
 static bool s_wifi_initialized;
 static bool s_wifi_handlers_registered;
 static _Atomic bool s_wifi_connected;
@@ -45,21 +56,20 @@ static char s_setup_ssid[33];
 static TaskHandle_t s_wifi_manager_task;
 static esp_netif_t *s_wifi_sta_netif;
 static esp_netif_t *s_wifi_ap_netif;
-static uint16_t *s_screen;
-static state_t s_screen_state = (state_t)-1;
-#ifndef VOICE_BOARD_CORES3_LITE
-static int s_screen_phase = -1;
-#endif
-static screen_processing_phase_t s_screen_processing_phase = SCREEN_PROCESSING_THINKING;
-static bool s_screen_wifi;
-static bool s_screen_setup;
-static bool s_screen_diag_busy;
-static bool s_screen_ota_busy;
-static bool s_screen_ota_pending;
-static unsigned s_screen_ota_percent;
-static int s_screen_backend = -1;
-static bool s_screen_timing_reported;
+static bool s_frame_valid;
 static char s_screen_device_id[16];
+static recorder_ui_t s_recorder_ui;
+static bool s_user_active;
+static bool s_voice_visible;
+static bool s_setup_visible;
+static bool s_shade_actions_allowed;
+static bool s_voice_tap;
+static bool s_brightness_save_failed;
+static bool s_wake_save_failed;
+static voice_wifi_portal_t s_portal;
+static _Atomic unsigned s_saved_brightness = SCREEN_BRIGHTNESS_LEVEL_COUNT;
+static StaticSemaphore_t s_settings_lock_storage;
+static SemaphoreHandle_t s_settings_lock;
 static bool wifi_init_once(bool need_sta, bool need_ap);
 
 static void wifi_event_handler(void *arg, esp_event_base_t base,
@@ -84,6 +94,14 @@ static void wifi_manager(void *arg) {
   (void)arg;
 
   for (;;) {
+#if BOARD_TOUCH_INPUT
+    xSemaphoreTake(s_wifi_manager_lock, portMAX_DELAY);
+    if (s_wifi_stopping) {
+      xSemaphoreGive(s_wifi_manager_lock);
+      vTaskDelete(NULL);
+      return;
+    }
+#endif
     uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
     voice_wifi_setup_set_connected(&s_wifi_setup, s_wifi_connected, now_ms);
     if (!s_manual_setup && voice_wifi_setup_should_stop_ap(&s_wifi_setup)) {
@@ -122,6 +140,9 @@ static void wifi_manager(void *arg) {
     } else {
       s_wifi_selector.started_ms = now_ms;
     }
+#if BOARD_TOUCH_INPUT
+    xSemaphoreGive(s_wifi_manager_lock);
+#endif
     vTaskDelay(pdMS_TO_TICKS(500));
   }
 }
@@ -154,6 +175,11 @@ static bool wifi_start_with_setup(const voice_wifi_profile_t *profiles) {
   s_wifi_connected = false;
   esp_err_t err = esp_wifi_start();
   if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return false;
+#if BOARD_TOUCH_INPUT
+  if (!s_wifi_manager_lock)
+    s_wifi_manager_lock = xSemaphoreCreateMutexStatic(&s_wifi_manager_lock_storage);
+  if (!s_wifi_manager_lock) return false;
+#endif
   if (!s_wifi_manager_task &&
         xTaskCreate(wifi_manager, "wifi_manager", 4096, NULL, 4,
                     &s_wifi_manager_task) != pdPASS) return false;
@@ -204,27 +230,111 @@ static bool wifi_init_once(bool need_sta, bool need_ap) {
   return true;
 }
 
+void board_ui_init(void) {
+  recorder_ui_init(&s_recorder_ui);
+  s_settings_lock = xSemaphoreCreateMutexStatic(&s_settings_lock_storage);
+}
+
+uint8_t board_brightness_saved(void) {
+  if (s_saved_brightness == SCREEN_BRIGHTNESS_LEVEL_COUNT) {
+    unsigned expected = SCREEN_BRIGHTNESS_LEVEL_COUNT;
+    unsigned level = voice_settings_load_brightness();
+    (void)atomic_compare_exchange_strong(&s_saved_brightness, &expected, level);
+  }
+  return (uint8_t)s_saved_brightness;
+}
+
+esp_err_t board_brightness_save(uint8_t level) {
+  if (!s_settings_lock) return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(s_settings_lock, portMAX_DELAY);
+  esp_err_t result = voice_settings_save_brightness(level);
+  if (result == ESP_OK) {
+    s_saved_brightness = level;
+    board_panel_request_brightness(level);
+  }
+  xSemaphoreGive(s_settings_lock);
+  return result;
+}
+
+bool board_ui_menu_open(void) { return s_recorder_ui.settings; }
+bool board_ui_voice_key_allowed(void) { return recorder_ui_voice_key_allowed(&s_recorder_ui); }
+bool board_ui_voice_touch_down(void) { return s_voice_tap; }
+
+void board_ui_tick(bool can_open_settings, uint32_t now_ms) {
+  recorder_ui_command_t command;
+#ifdef VOICE_BOARD_CORES3_LITE
+  s_voice_tap = false;
+  s_shade_actions_allowed = can_open_settings;
+  unsigned points;
+  int x, y;
+  if (!board_touch_read(&points, &x, &y)) return;
+  s_user_active = points != 0;
+  if (board_core_consume_wake_touch(points)) return;
+  const recorder_touch_context_t context = {
+    .interactive = board_panel_is_lit(),
+    .voice_visible = s_voice_visible,
+    .setup = s_setup_visible,
+    .settings_allowed = s_shade_actions_allowed,
+  };
+  command = recorder_ui_touch(&s_recorder_ui, points, x, y, now_ms, context);
+  /* The zero-debounce Core button driver sees one press edge for a completed
+   * tap and a release on the next loop. Toggle dictation consumes the edges. */
+  s_voice_tap = command.kind == RECORDER_UI_VOICE_TAP;
+#else
+  bool key1 = hw_button_raw();
+  bool key2 = board_setup_pressed();
+  s_user_active = key1 || key2;
+  command = recorder_ui_keys(&s_recorder_ui, key1, key2, now_ms, can_open_settings,
+                             board_brightness_saved());
+#endif
+  if (command.kind == RECORDER_UI_WIFI_SETUP) {
+    s_portal.active = true;
+    s_portal.opened_ms = now_ms;
+    s_manual_setup = true;
+  } else if (command.kind == RECORDER_UI_WAKE_TOGGLE) {
+    const esp_err_t result = voice_settings_toggle_wake();
+    s_wake_save_failed = result != ESP_OK;
+    if (s_wake_save_failed) ESP_LOGW(TAG, "Cannot save voice activation: %s", esp_err_to_name(result));
+  } else if (command.kind == RECORDER_UI_BRIGHTNESS_REVERT) {
+    board_panel_request_brightness(board_brightness_saved());
+  } else if (command.kind == RECORDER_UI_BRIGHTNESS_PREVIEW) {
+    s_brightness_save_failed = false;
+    board_panel_request_brightness(command.level);
+  } else if (command.kind == RECORDER_UI_BRIGHTNESS_SAVE) {
+    const uint8_t saved_level = board_brightness_saved();
+    esp_err_t result = command.level == saved_level ? ESP_OK : board_brightness_save(command.level);
+    s_brightness_save_failed = result != ESP_OK;
+    if (s_brightness_save_failed || command.level == saved_level)
+      board_panel_request_brightness(board_brightness_saved());
+    if (s_brightness_save_failed) ESP_LOGW(TAG, "Cannot save brightness: %s", esp_err_to_name(result));
+  }
+}
+
 void board_power_tick(bool busy, bool foreground_active, uint32_t now_ms, uint32_t timeout_ms) {
-  static voice_wifi_portal_t portal;
-  bool setup_pressed = board_setup_pressed();
-  if (BOARD_TOUCH_INPUT) {
-    static bool setup_contact_blocked;
-    setup_contact_blocked = setup_pressed && (busy || setup_contact_blocked);
-    setup_pressed &= !setup_contact_blocked;
-  }
-  s_manual_setup = voice_wifi_portal_tick(&portal, setup_pressed, busy, now_ms);
-  if (BOARD_TOUCH_INPUT) {
-    board_power_idle_tick(foreground_active || s_manual_setup || voice_ota_busy(),
-                          setup_pressed, now_ms, timeout_ms);
-    return;
-  }
+  s_manual_setup = voice_wifi_portal_tick(&s_portal, false, busy, now_ms);
+#if BOARD_TOUCH_INPUT
+  s_core_sleep_busy = busy;
+  board_power_idle_tick(foreground_active || s_manual_setup || s_recorder_ui.settings || voice_ota_busy(),
+                        s_user_active, now_ms, timeout_ms);
+  return;
+#else
+  (void)foreground_active;
   busy |= s_manual_setup || voice_wifi_search_grace(s_wifi_connected, s_wifi_started_ms, now_ms);
   busy |= connectivity_sleep_hold(s_wifi_started_ms, now_ms, s_wifi_setup.configured,
       s_wifi_connected && voice_tls_ready() && voice_gateway_health_status() == 200,
       s_wifi_setup.ap_active);
   busy |= voice_diag_delivery_busy() || voice_ota_busy();
-  board_power_idle_tick(busy, setup_pressed, now_ms, timeout_ms);
+  board_power_idle_tick(busy, s_user_active, now_ms, timeout_ms);
+#endif
 }
+
+#if BOARD_TOUCH_INPUT
+bool board_core_sleep_allowed(void) {
+  return !s_core_sleep_busy && !s_manual_setup &&
+      !voice_config_httpd_wifi_scanning() && !voice_diag_delivery_busy() &&
+      !voice_ota_busy() && !voice_ota_boot_pending();
+}
+#endif
 
 void board_prepare_deep_sleep(void) {
   if (s_audio_ready) {
@@ -234,14 +344,24 @@ void board_prepare_deep_sleep(void) {
 }
 
 void board_stop_wifi_for_sleep(void) {
+#if BOARD_TOUCH_INPUT
+  /* Stop at an iteration boundary so the manager can't be suspended while
+   * holding a Wi-Fi driver lock needed by esp_wifi_stop(). */
+  if (s_wifi_manager_task) {
+    xSemaphoreTake(s_wifi_manager_lock, portMAX_DELAY);
+    s_wifi_stopping = true;
+    xSemaphoreGive(s_wifi_manager_lock);
+  }
+#else
   if (s_wifi_manager_task) vTaskSuspend(s_wifi_manager_task);
+#endif
   if (s_wifi_initialized) (void)esp_wifi_stop();
 }
 
 void board_display_set_device_id(const char *device_id) {
   snprintf(s_screen_device_id, sizeof(s_screen_device_id), "ID %s",
            device_id ? device_id : "");
-  s_screen_state = (state_t)-1;
+  s_frame_valid = false;
 }
 
 void board_display_update(state_t state, uint32_t now_ms,
@@ -249,33 +369,16 @@ void board_display_update(state_t state, uint32_t now_ms,
                                  screen_recording_timer_t recording_timer) {
   if (!board_panel_init()) return;
   screen_rotation_t rotation = board_panel_rotation();
-  static screen_rotation_t previous_rotation;
-  int phase = (int)(now_ms / 180U);
   int backend_status = voice_gateway_health_status();
   bool diag_busy = voice_diag_delivery_busy();
   bool ota_busy = voice_ota_busy();
   bool ota_pending = voice_ota_boot_pending();
-  unsigned wake_status=app_wake_status();
-  static unsigned previous_wake_status;
-  static voice_diag_code_t previous_error;
-  voice_diag_code_t error = state == STATE_ERROR ? voice_diag_last_error() : 0;
+  unsigned wake_status = app_wake_status();
   unsigned ota_percent = voice_ota_percent();
+  voice_diag_code_t error = state == STATE_ERROR ? voice_diag_last_error() : 0;
   wifi_mode_t mode = WIFI_MODE_NULL;
   bool setup = esp_wifi_get_mode(&mode) == ESP_OK &&
                (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA);
-  bool unchanged = rotation == previous_rotation && state == s_screen_state &&
-      processing_phase == s_screen_processing_phase &&
-      s_wifi_connected == s_screen_wifi &&
-      backend_status == s_screen_backend &&
-      diag_busy == s_screen_diag_busy &&
-      ota_busy == s_screen_ota_busy &&
-      ota_pending == s_screen_ota_pending &&
-      ota_percent == s_screen_ota_percent &&
-      setup == s_screen_setup && wake_status == previous_wake_status &&
-      error == previous_error;
-#ifndef VOICE_BOARD_CORES3_LITE
-  if (unchanged && phase == s_screen_phase) return;
-#endif
   screen_ui_view_t view = screen_ui_view_with_network(state, processing_phase,
       s_wifi_connected, backend_status);
   if(state==STATE_IDLE && wake_status==1)
@@ -301,7 +404,7 @@ void board_display_update(state_t state, uint32_t now_ms,
     view = (screen_ui_view_t){"ОШИБКА SD", "ЗАМЕТКА НЕ СОХРАНЕНА", 0xF50A, SCREEN_ICON_ERROR};
   }
   extern bool app_button_hold_mode(void);
-  screen_render_model_t model={.view=view,.state=state,.phase=phase,
+  screen_render_model_t model={.view=view,.state=state,
     .backend_status=backend_status,.battery_percent=board_battery_percent(),
     .wifi=s_wifi_connected,.usb=board_usb_powered(),.charging=board_battery_charging(),
     .setup=setup && (state==STATE_IDLE || state==STATE_BOOT) && wake_status < 2,
@@ -311,55 +414,42 @@ void board_display_update(state_t state, uint32_t now_ms,
   model.offline = offline;
   model.touch_ready = (offline.card_ready || (backend_status != 0 && s_wifi_connected)) &&
       !diag_busy && !ota_busy && !ota_pending;
-#ifdef VOICE_BOARD_CORES3_LITE
-  static screen_render_model_t previous_model;
-  if (unchanged && !screen_core_live_content_changed(&previous_model, &model)) return;
-#endif
-  if (!s_screen) s_screen = heap_caps_malloc(SCREEN_W * SCREEN_H * sizeof(*s_screen), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!s_screen) s_screen = heap_caps_malloc(SCREEN_W * SCREEN_H * sizeof(*s_screen), MALLOC_CAP_8BIT);
-  if (!s_screen) return;
-  int width = BOARD_TOUCH_INPUT ? SCREEN_W : screen_orientation_width(rotation);
-  int height = BOARD_TOUCH_INPUT ? SCREEN_H : screen_orientation_height(rotation);
-  bool rendered = screen_render(s_screen, width, height, &model);
-  int64_t render_start_us = esp_timer_get_time();
-  if (!board_panel_draw(s_screen, rotation)) {
-    s_screen_state = (state_t)-1;
+  model.settings_menu = s_recorder_ui.settings;
+  model.shade = s_recorder_ui.shade;
+  model.shade_actions_allowed = s_shade_actions_allowed;
+  model.wake_enabled = BOARD_TOUCH_INPUT && voice_settings_wake_enabled();
+  model.wake_save_failed = s_wake_save_failed;
+  model.focus = s_recorder_ui.focus;
+  model.brightness_level = s_recorder_ui.touch == RECORDER_TOUCH_SLIDER ?
+                           s_recorder_ui.slider_level : board_brightness_saved();
+  model.brightness_save_failed = s_brightness_save_failed;
+  s_voice_visible = BOARD_TOUCH_INPUT && screen_ui_core_action(&model);
+  s_setup_visible = model.setup;
+
+  if (!board_panel_is_lit()) {
+    s_frame_valid = false;
     return;
   }
-#ifdef VOICE_BOARD_CORES3_LITE
-  board_panel_controls(rendered && screen_ui_core_action(&model),
-                       rendered && screen_ui_core_settings(&model));
-  if (!rendered) ESP_LOGW(TAG, "CoreS3 Lite screen text did not fit");
-#else
-  (void)rendered;
-#endif
-  previous_rotation = rotation;
-  if (!s_screen_timing_reported) {
-    ESP_LOGI(TAG, "status screen full-frame time: %lld ms",
-             (long long)((esp_timer_get_time() - render_start_us) / 1000));
-    s_screen_timing_reported = true;
+  const int width = BOARD_TOUCH_INPUT ? SCREEN_W : screen_orientation_width(rotation);
+  const int height = BOARD_TOUCH_INPUT ? SCREEN_H : screen_orientation_height(rotation);
+  const int32_t key[] = {
+    rotation, state, processing_phase, error, model.wifi, model.backend_status,
+    model.battery_percent, model.usb, model.charging, model.setup, model.hold_mode,
+    diag_busy, ota_busy, ota_pending, ota_percent, wake_status, model.touch_ready,
+    model.settings_menu, model.shade, model.shade_actions_allowed, model.focus, model.brightness_level, model.brightness_save_failed,
+    model.wake_enabled, model.wake_save_failed,
+    offline.card_ready, offline.just_saved, offline.storage_error, offline.delivery_blocked,
+    offline.pending, recording_timer.warning,
+  };
+  static int32_t last_key[sizeof(key) / sizeof(*key)];
+  static char last_timer[sizeof(recording_timer.text)];
+  if (s_frame_valid && memcmp(key, last_key, sizeof(key)) == 0 &&
+      memcmp(recording_timer.text, last_timer, sizeof(last_timer)) == 0) return;
+  if (recorder_lvgl_render(&model, width, height)) {
+    memcpy(last_key, key, sizeof(key));
+    memcpy(last_timer, recording_timer.text, sizeof(last_timer));
+    s_frame_valid = true;
   }
-  s_screen_state = state;
-  previous_wake_status = wake_status;
-  previous_error = error;
-#ifdef VOICE_BOARD_CORES3_LITE
-  /* The cached live fields own no text. In particular ota_hint is local. */
-  model.view.title = NULL;
-  model.view.hint = NULL;
-  model.ssid = NULL;
-  model.device_id = NULL;
-  previous_model = model;
-#else
-  s_screen_phase = phase;
-#endif
-  s_screen_processing_phase = processing_phase;
-  s_screen_wifi = s_wifi_connected;
-  s_screen_diag_busy = diag_busy;
-  s_screen_ota_busy = ota_busy;
-  s_screen_ota_pending = ota_pending;
-  s_screen_ota_percent = ota_percent;
-  s_screen_backend = backend_status;
-  s_screen_setup = setup;
 }
 
 void board_log_memory(void) {

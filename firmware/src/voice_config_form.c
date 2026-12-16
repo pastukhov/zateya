@@ -30,10 +30,11 @@ static bool update_form_field(char *dst, size_t cap, const char *value) {
   return true;
 }
 
-bool voice_config_parse_form(char *body, voice_settings_t *next) {
+bool voice_config_parse_form(char *body, voice_settings_t *next, bool *wake_given) {
   if (!body || !next) return false;
   bool token_given = false;
   bool button_mode_given = false;
+  bool wake_seen = false;
   voice_button_mode_t button_mode = next->button_mode;
   char old_gateway[sizeof(next->gateway_url)];
   memcpy(old_gateway, next->gateway_url, sizeof(old_gateway));
@@ -64,6 +65,7 @@ bool voice_config_parse_form(char *body, voice_settings_t *next) {
       else if (strcmp(key,"wake_enabled")==0) {
         if(strcmp(value,"0") && strcmp(value,"1"))return false;
         next->wake_enabled=value[0]=='1';
+        wake_seen = true;
       }
       else if(strcmp(key,"wake_pause_seconds")==0) {
         if(!value[0] || strlen(value)>2)return false;
@@ -114,5 +116,6 @@ bool voice_config_parse_form(char *body, voice_settings_t *next) {
   if (strcmp(old_gateway, next->gateway_url) != 0 && !token_given) return false;
   if(!voice_settings_valid(next))return false;
   next->button_mode=button_mode;
+  if (wake_given) *wake_given = wake_seen;
   return true;
 }
