@@ -25,6 +25,25 @@
 #include "voice_wifi_setup.h"
 #include "fakes/hw_fakes.h"
 
+static void test_screen_battery_standby_policy(void) {
+  screen_power_policy_t policy = {0};
+  TEST_ASSERT_FALSE(screen_power_should_standby(&policy, 0, SCREEN_POWER_UNKNOWN, false, 30000));
+  TEST_ASSERT_FALSE(screen_power_should_standby(&policy, 30000, SCREEN_POWER_UNKNOWN, false, 30000));
+  TEST_ASSERT_FALSE(screen_power_should_standby(&policy, 31000, SCREEN_POWER_BATTERY, false, 30000));
+  TEST_ASSERT_FALSE(screen_power_should_standby(&policy, 60000, SCREEN_POWER_UNKNOWN, false, 30000));
+  TEST_ASSERT_FALSE(screen_power_should_standby(&policy, 60999, SCREEN_POWER_BATTERY, false, 30000));
+  TEST_ASSERT_TRUE(screen_power_should_standby(&policy, 61000, SCREEN_POWER_BATTERY, false, 30000));
+  TEST_ASSERT_TRUE(screen_power_should_standby(&policy, 62000, SCREEN_POWER_UNKNOWN, false, 30000));
+  TEST_ASSERT_TRUE(screen_power_should_standby(&policy, 63000, SCREEN_POWER_BATTERY, false, 30000));
+  TEST_ASSERT_FALSE(screen_power_should_standby(&policy, 64000, SCREEN_POWER_USB, false, 30000));
+  TEST_ASSERT_FALSE(screen_power_should_standby(&policy, 65000, SCREEN_POWER_BATTERY, false, 30000));
+  TEST_ASSERT_TRUE(screen_power_should_standby(&policy, 95000, SCREEN_POWER_BATTERY, false, 30000));
+  TEST_ASSERT_FALSE(screen_power_should_standby(&policy, 96000, SCREEN_POWER_UNKNOWN, true, 30000));
+  TEST_ASSERT_FALSE(screen_power_should_standby(&policy, 97000, SCREEN_POWER_BATTERY, false, 30000));
+  TEST_ASSERT_TRUE(screen_power_should_standby(&policy, 127000, SCREEN_POWER_BATTERY, false, 30000));
+  TEST_ASSERT_FALSE(screen_power_should_standby(&policy, 128000, SCREEN_POWER_BATTERY, true, 30000));
+}
+
 static void test_battery_sleep_policy(void) {
   /* Actual USB reading is 5: VIN and VBAT are both present. */
   for (uint8_t source = 0; source < 8; ++source)
@@ -320,6 +339,7 @@ static void test_full_state_machine_scenario(void) {
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_battery_sleep_policy);
+  RUN_TEST(test_screen_battery_standby_policy);
   RUN_TEST(test_full_state_machine_scenario);
   RUN_TEST(test_ring_buffer_overflow_recovery);
   RUN_TEST(test_max_record_seconds_auto_finish);

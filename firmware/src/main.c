@@ -1512,8 +1512,11 @@ static void voice_main_loop(void) {
         (!voice_settings.wake_enabled || voice_wake_detector_ready()));
     voice_ota_confirm_boot();
 #endif
+    bool foreground_active = app_state() == STATE_RECORDING || app_state() == STATE_PROCESSING ||
+                             app_state() == STATE_PLAYING;
     board_power_tick(
       (app_state() != STATE_IDLE && app_state() != STATE_ERROR) || app.turn_task_active || wake_active || feedback_active || voice_feedback_pending(&feedback) || voice_ota_storage_busy(),
+      foreground_active,
       hw_clock_ms(), voice_settings.sleep_timeout_seconds * 1000U);
     /* Keep the USB/Wi-Fi/I2S system tasks and watchdog serviced. */
     vTaskDelay(pdMS_TO_TICKS(10));

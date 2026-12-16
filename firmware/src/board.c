@@ -204,7 +204,7 @@ static bool wifi_init_once(bool need_sta, bool need_ap) {
   return true;
 }
 
-void board_power_tick(bool busy, uint32_t now_ms, uint32_t timeout_ms) {
+void board_power_tick(bool busy, bool foreground_active, uint32_t now_ms, uint32_t timeout_ms) {
   static voice_wifi_portal_t portal;
   bool setup_pressed = board_setup_pressed();
   if (BOARD_TOUCH_INPUT) {
@@ -213,6 +213,11 @@ void board_power_tick(bool busy, uint32_t now_ms, uint32_t timeout_ms) {
     setup_pressed &= !setup_contact_blocked;
   }
   s_manual_setup = voice_wifi_portal_tick(&portal, setup_pressed, busy, now_ms);
+  if (BOARD_TOUCH_INPUT) {
+    board_power_idle_tick(foreground_active || s_manual_setup || voice_ota_busy(),
+                          setup_pressed, now_ms, timeout_ms);
+    return;
+  }
   busy |= s_manual_setup || voice_wifi_search_grace(s_wifi_connected, s_wifi_started_ms, now_ms);
   busy |= connectivity_sleep_hold(s_wifi_started_ms, now_ms, s_wifi_setup.configured,
       s_wifi_connected && voice_tls_ready() && voice_gateway_health_status() == 200,
