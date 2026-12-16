@@ -12,6 +12,19 @@ def docker(*args):
     return subprocess.check_output(['docker', *args], text=True).strip()
 
 
+def ensure_image(image):
+    local = subprocess.run(['docker', 'image', 'inspect', image], capture_output=True)
+    if local.returncode == 0:
+        return image
+    try:
+        docker('pull', image)
+    except subprocess.CalledProcessError:
+        mirror = f'mirror.gcr.io/library/{image}'
+        docker('pull', mirror)
+        return mirror
+    return image
+
+
 def test_proxy_boundary(tmp_path):
     root = Path(__file__).resolve().parents[1]
     template = root / 'deploy/alice.nginx.conf.template'
@@ -35,15 +48,17 @@ class Handler(BaseHTTPRequestHandler):
  def log_message(self, *args): pass
 ThreadingHTTPServer(('0.0.0.0', 8080), Handler).serve_forever()
 ''')
+    backend_image = ensure_image('python:3.12-slim')
+    proxy_image = ensure_image('nginx:stable-alpine')
     docker('network', 'create', name)
     try:
         docker('run', '-d', '--name', name+'-backend', '--network', name,
                '--network-alias', 'backend', '-v', f'{mock}:/mock.py:ro',
-               'python:3.12-slim', 'python', '/mock.py')
+               backend_image, 'python', '/mock.py')
         docker('run', '-d', '--name', name+'-proxy', '--network', name,
                '-p', '127.0.0.1::8080', '-e', 'VOICE_BIND_PORT=8080',
                '-v', f'{template}:/etc/nginx/templates/default.conf.template:ro',
-               'nginx:stable-alpine')
+               proxy_image)
         port = docker('port', name+'-proxy', '8080/tcp').rsplit(':', 1)[1]
         base = f'http://127.0.0.1:{port}'
         def request(path, method='GET', body=None, token='test-marker', device='test'):

@@ -23,7 +23,8 @@ typedef struct {
 
 /* A receipt is trusted only on a complete, authenticated status GET. */
 voice_offline_action_t voice_offline_status_action(int http_status, bool complete,
-                                                  const char *status, bool note_saved);
+                                                  const char *status, bool processed,
+                                                  bool note_saved);
 
 #ifdef ESP_PLATFORM
 #include "voice_settings.h"

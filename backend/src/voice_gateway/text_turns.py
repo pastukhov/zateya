@@ -314,13 +314,14 @@ class TextTurnProcessor:
         answer=validate_answer(response,context)
 
         if self.knowledge is not None and receipt is None:
-            atomic_write_json(archive_dir / "knowledge-proposal.json", response.model_dump())
+            atomic_write_json(archive_dir / "knowledge-proposal.json", response.model_dump(exclude_unset=True))
             try:
                 publish_started = time.monotonic()
                 logger.info("publishing Obsidian update for text turn %s", request.turn_id)
                 receipt = await asyncio.to_thread(
                     self.knowledge.publish, source_id, request.context_id,
                     response.note, context, response.reply,
+                    awaiting_clarification=response.clarification is not None,
                 )
                 logger.info(
                     "published Obsidian update for text turn %s in %.2fs",

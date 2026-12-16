@@ -114,10 +114,16 @@ def install_voice_job_routes(
             payload = {"turn_id": job["turn_id"], "status": job["status"]}
         else:
             payload = status_payload(job)
-        if knowledge is not None and job["status"] == "ready" and await asyncio.to_thread(
-            knowledge.note_saved, job["device_id"], job["request_id"]
+        if knowledge is not None and job["status"] == "ready" and not (
+            job.get("error_code") or job.get("follow_up")
         ):
-            payload["note_saved"] = True
+            operation = await asyncio.to_thread(
+                knowledge.completed_operation, job["device_id"], job["request_id"]
+            )
+            if operation in {"capture", "amend", "query", "plan", "build", "organize", "none"}:
+                payload["processed"] = True
+            if operation in {"capture", "amend"}:
+                payload["note_saved"] = True
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
 
     @app.get("/api/voice/history")

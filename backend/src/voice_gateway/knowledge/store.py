@@ -229,7 +229,7 @@ class KnowledgeStore:
                 raise KnowledgeConflict("unresolved journal conflict")
         return None
 
-    def note_saved(self, device_id: str, request_id: str) -> bool:
+    def completed_operation(self, device_id: str, request_id: str) -> str | None:
         source_id = self._source_id(device_id, request_id)
         # Polling only observes completed journal entries. It never waits on the
         # vault/Git writer lock or replays an unfinished publication.
@@ -238,7 +238,13 @@ class KnowledgeStore:
                 "SELECT receipt FROM commits WHERE id=? AND device=? AND status='done'",
                 (source_id, device_id),
             ).fetchone()
-        return row is not None and json.loads(row[0]).get("operation") in {"capture", "amend"}
+        if row is None:
+            return None
+        receipt = json.loads(row[0])
+        return None if receipt.get("awaiting_clarification") else receipt.get("operation")
+
+    def note_saved(self, device_id: str, request_id: str) -> bool:
+        return self.completed_operation(device_id, request_id) in {"capture", "amend"}
 
     def context(self, device: str, source_id: str, transcript: str) -> dict:
         with self._locked() as db:
@@ -360,7 +366,10 @@ class KnowledgeStore:
                     "recent_sources_truncated": truncated,
                     "schema": (self._read("schema.md") or SCHEMA.encode()).decode()[:6000], "pages": pages}
 
-    def publish(self, source_id: str, device: str, note, context: dict, reply: str) -> dict:
+    def publish(
+        self, source_id: str, device: str, note, context: dict, reply: str,
+        *, awaiting_clarification: bool = False,
+    ) -> dict:
         proposal = note.knowledge
         if proposal is None:
             raise KnowledgeConflict("agent omitted knowledge proposal")
@@ -384,7 +393,21 @@ class KnowledgeStore:
             if operation == "query":
                 if note.create or proposal.pages:
                     raise KnowledgeConflict("query must not mutate pages")
-                receipt = {"reply": reply, "source_id": source_id,"operation": "query", "pages": []}
+            no_note = (
+                operation == "capture"
+                and note.create is False and "create" in note.model_fields_set
+                and not note.title.strip() and not note.content.strip()
+                and not proposal.pages and not proposal.evidence_sources
+                and proposal.target_id is None and organization is None
+                and not awaiting_clarification and not context.get("pending_clarification")
+            )
+            if operation == "query" or no_note:
+                receipt = {
+                    "reply": reply, "source_id": source_id,
+                    "operation": "none" if no_note else "query", "pages": [],
+                }
+                if awaiting_clarification:
+                    receipt["awaiting_clarification"] = True
                 db.execute("INSERT INTO commits VALUES (?, ?, NULL, 'done', '[]', ?)",
                            (source_id,device,json.dumps(receipt,ensure_ascii=False)))
                 return receipt

@@ -15,6 +15,8 @@
 #ifdef VOICE_BOARD_CORES3_LITE
 #include "board_cores3_lite.h"
 #include "esp_sleep.h"
+#include "esp_timer.h"
+#include "voice_offline.h"
 #endif
 #include "esp_http_server.h"
 #include "esp_event.h"
@@ -445,6 +447,12 @@ static esp_err_t h_diagnostics_get(httpd_req_t *req) {
            (unsigned)display.backlight_on, (unsigned)display.usb_powered,
            display.sleeps, display.wakes, (unsigned)touch_wake);
   httpd_resp_set_hdr(req, "X-Zateya-Display", status);
+  char queue[16];
+  voice_offline_view_t offline = voice_offline_view((uint32_t)(esp_timer_get_time() / 1000ULL));
+  if (offline.card_ready) {
+    snprintf(queue, sizeof(queue), "%u", offline.pending);
+    httpd_resp_set_hdr(req, "X-Zateya-Queue", queue);
+  }
 #endif
   esp_err_t err = voice_diag_report_json(body, 4608) ? send_json(req, body) : ESP_FAIL;
   free(body);

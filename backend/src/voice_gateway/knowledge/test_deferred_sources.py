@@ -40,3 +40,56 @@ def test_later_note_materializes_original_clarification_evidence_atomically(tmp_
     assert b'2026-11-04' in original
     assert 'Неясная мысль' in original.decode()
     assert first in (store.root/'ideas/Отпуск.md').read_text()
+
+
+def test_explicit_capture_without_note_is_durable_without_publishing(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    state = tmp_path / "state"
+    store = KnowledgeStore(vault, state)
+    job = dict(device_id="mic", request_id="request", turn_id="turn",
+               created_at="2026-12-16T10:00:00+00:00")
+    source = store.capture(job, "Проверка", defer=True)
+    context = store.context("mic", source, "Проверка")
+    proposal = HermesNote(create=False, knowledge={"operation": "capture"})
+    receipt = store.publish(source, "mic", proposal, context, "Слышу")
+    assert receipt == {"reply": "Слышу", "source_id": source, "operation": "none", "pages": []}
+    restarted = KnowledgeStore(vault, state)
+    assert restarted.publish(source, "mic", proposal, context, "Другой ответ") == receipt
+    assert restarted.completed_operation("mic", "request") == "none"
+    assert restarted.completed_operation("other", "request") is None
+    assert not restarted.note_saved("mic", "request")
+    assert not list(vault.rglob("*.md"))
+    assert not list(vault.rglob("*.json"))
+
+
+@pytest.mark.parametrize(
+    ("fields", "proposal_fields", "context", "awaiting_clarification"),
+    [
+        ({}, {}, {}, False),
+        ({"create": True}, {}, {}, False),
+        ({"create": False, "title": "Идея"}, {}, {}, False),
+        ({"create": False, "content": "Идея"}, {}, {}, False),
+        ({"create": False}, {"target_id": "0" * 32}, {}, False),
+        ({"create": False}, {"organization": {}}, {}, False),
+        ({"create": False}, {"evidence_sources": ["source"]}, {}, False),
+        ({"create": False}, {"pages": [
+            {"path": "wiki/concepts/test.md", "title": "Тема", "content": "Тема",
+             "sources": ["source"]},
+        ]}, {}, False),
+        ({"create": False}, {}, {"pending_clarification": {"sources": []}}, False),
+        ({"create": False}, {}, {}, True),
+    ],
+)
+def test_incomplete_capture_does_not_get_a_receipt(
+    tmp_path, fields, proposal_fields, context, awaiting_clarification,
+):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    store = KnowledgeStore(vault, tmp_path / "state")
+    source = store.capture(job(), "Проверка", defer=True)
+    note = HermesNote(**fields, knowledge={"operation": "capture", **proposal_fields})
+    with pytest.raises(KnowledgeConflict, match="empty idea"):
+        store.publish(source, "mic", note, context, "Слышу",
+                      awaiting_clarification=awaiting_clarification)
+    assert store.receipt(source) is None
