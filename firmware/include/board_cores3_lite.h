@@ -15,6 +15,15 @@
 i2c_master_bus_handle_t board_cores3_lite_audio_bus(void);
 
 
+typedef struct {
+  bool backlight_on;
+  bool usb_powered;
+  unsigned sleeps;
+  unsigned wakes;
+} core_display_status_t;
+
+core_display_status_t board_core_display_status(void);
+
 bool board_cores3_lite_sd_mount(const char *mount_path);
 bool board_cores3_lite_sd_present(void);
 bool board_cores3_lite_sd_unmount(const char *mount_path);

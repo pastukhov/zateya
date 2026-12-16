@@ -11,6 +11,9 @@
 #include <string.h>
 #include <lwip/sockets.h>
 
+#ifdef VOICE_BOARD_CORES3_LITE
+#include "board_cores3_lite.h"
+#endif
 #include "esp_http_server.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -426,6 +429,15 @@ static esp_err_t h_diagnostics_get(httpd_req_t *req) {
   if (!allow_setup_client(req)) return ESP_OK;
   char *body = malloc(4608);
   if (!body) return ESP_ERR_NO_MEM;
+#ifdef VOICE_BOARD_CORES3_LITE
+  /* Local only. The gateway validates a strict diagnostics JSON schema. */
+  core_display_status_t display = board_core_display_status();
+  char status[96];
+  snprintf(status, sizeof(status), "backlight=%u, usb=%u, sleeps=%u, wakes=%u",
+           (unsigned)display.backlight_on, (unsigned)display.usb_powered,
+           display.sleeps, display.wakes);
+  httpd_resp_set_hdr(req, "X-Zateya-Display", status);
+#endif
   esp_err_t err = voice_diag_report_json(body, 4608) ? send_json(req, body) : ESP_FAIL;
   free(body);
   return err;
