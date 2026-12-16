@@ -51,7 +51,17 @@ static sdmmc_card_t *s_sd;
 static _Atomic bool s_usb_powered;
 static int s_battery_percent = -1;
 static bool s_battery_charging;
-static bool s_backlight_on;
+static _Atomic bool s_backlight_on;
+static _Atomic unsigned s_sleeps;
+static _Atomic unsigned s_wakes;
+
+core_display_status_t board_core_display_status(void) {
+  return (core_display_status_t){
+    .backlight_on = s_backlight_on, .usb_powered = s_usb_powered,
+    .sleeps = s_sleeps, .wakes = s_wakes,
+  };
+}
+
 static _Atomic unsigned s_requested_brightness = SCREEN_BRIGHTNESS_LEVEL_COUNT;
 static unsigned s_applied_brightness;
 static esp_err_t read_reg(i2c_master_dev_handle_t dev, uint8_t reg,
@@ -190,6 +200,10 @@ static esp_err_t set_backlight(bool on, unsigned level) {
   xSemaphoreGive(s_axp_lock);
 
   if (err == ESP_OK) {
+    if (s_panel_ready && on != s_backlight_on) {
+      if (on) ++s_wakes;
+      else ++s_sleeps;
+    }
     s_backlight_on = on;
     if (on) {
       s_applied_brightness = level;
@@ -368,9 +382,9 @@ bool board_battery_charging(void) { return s_battery_charging; }
 screen_rotation_t board_panel_rotation(void) { return SCREEN_ROTATION_0; }
 
 void board_power_idle_tick(bool busy, bool user_active, uint32_t now_ms, uint32_t timeout_ms) {
-  static power_policy_t policy;
+  static screen_power_policy_t policy;
   static uint32_t last_poll;
-  static bool battery_only;
+  static screen_power_source_t source;
   if (!s_panel_ready) return;
   if (now_ms - last_poll >= 1000) {
     last_poll = now_ms;
@@ -378,15 +392,16 @@ void board_power_idle_tick(bool busy, bool user_active, uint32_t now_ms, uint32_
     bool valid = read_reg(s_axp, 0x00, &status, 1) == ESP_OK;
     s_usb_powered = valid && (status & AXP_VBUS_GOOD);
     bool battery_present = valid && (status & AXP_BATTERY_PRESENT);
-    battery_only = battery_present && !s_usb_powered;
+    source = s_usb_powered ? SCREEN_POWER_USB :
+        battery_present ? SCREEN_POWER_BATTERY : SCREEN_POWER_UNKNOWN;
     uint8_t level, charge;
     s_battery_percent = battery_present && read_reg(s_axp, 0xa4, &level, 1) == ESP_OK &&
                         level <= 100 ? level : -1;
     s_battery_charging = s_usb_powered && battery_present &&
         read_reg(s_axp, 0x01, &charge, 1) == ESP_OK && (charge & 0x60) == 0x20;
   }
-  bool standby = power_policy_should_sleep(&policy, now_ms, battery_only,
-                                           busy || user_active, timeout_ms);
+  bool standby = screen_power_should_standby(&policy, now_ms, source,
+      busy || user_active, timeout_ms);
   unsigned requested = s_requested_brightness;
   static uint32_t retry_at;
   if ((!retry_at || (int32_t)(now_ms - retry_at) >= 0) &&

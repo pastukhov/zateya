@@ -17,7 +17,7 @@ esp_err_t board_brightness_save(uint8_t level);
 #endif
 uint8_t board_brightness_saved(void);
 
-void board_power_tick(bool busy, uint32_t now_ms, uint32_t timeout_ms);
+void board_power_tick(bool busy, bool foreground_active, uint32_t now_ms, uint32_t timeout_ms);
 
 bool board_wifi_start(const voice_wifi_profile_t profiles[VOICE_WIFI_PROFILE_COUNT]);
 bool board_wifi_start_ap(void);

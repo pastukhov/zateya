@@ -286,8 +286,13 @@ void board_ui_tick(bool can_open_settings, uint32_t now_ms) {
   }
 }
 
-void board_power_tick(bool busy, uint32_t now_ms, uint32_t timeout_ms) {
+void board_power_tick(bool busy, bool foreground_active, uint32_t now_ms, uint32_t timeout_ms) {
   s_manual_setup = voice_wifi_portal_tick(&s_portal, false, busy, now_ms);
+  if (BOARD_TOUCH_INPUT) {
+    board_power_idle_tick(foreground_active || s_manual_setup || s_recorder_ui.settings || voice_ota_busy(),
+                          s_user_active, now_ms, timeout_ms);
+    return;
+  }
   busy |= s_manual_setup || voice_wifi_search_grace(s_wifi_connected, s_wifi_started_ms, now_ms);
   busy |= connectivity_sleep_hold(s_wifi_started_ms, now_ms, s_wifi_setup.configured,
       s_wifi_connected && voice_tls_ready() && voice_gateway_health_status() == 200,

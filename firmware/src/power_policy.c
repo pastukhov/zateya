@@ -18,3 +18,17 @@ bool power_policy_should_sleep(power_policy_t *policy, uint32_t now_ms,
   }
   return (uint32_t)(now_ms - policy->idle_since_ms) >= timeout_ms;
 }
+
+bool screen_power_should_standby(screen_power_policy_t *policy, uint32_t now_ms,
+                                 screen_power_source_t source, bool foreground_active,
+                                 uint32_t timeout_ms) {
+  /* Do not start or expire the timer without a reading. Keep prior idle time. */
+  if (!foreground_active && source == SCREEN_POWER_UNKNOWN) return policy->standby;
+  if (foreground_active || source == SCREEN_POWER_USB)
+    policy->standby = false;
+  if (!policy->standby) {
+    policy->standby = power_policy_should_sleep(&policy->timer, now_ms,
+        source == SCREEN_POWER_BATTERY, foreground_active, timeout_ms);
+  }
+  return policy->standby;
+}
