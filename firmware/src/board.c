@@ -47,7 +47,9 @@ static esp_netif_t *s_wifi_sta_netif;
 static esp_netif_t *s_wifi_ap_netif;
 static uint16_t *s_screen;
 static state_t s_screen_state = (state_t)-1;
+#ifndef VOICE_BOARD_CORES3_LITE
 static int s_screen_phase = -1;
+#endif
 static screen_processing_phase_t s_screen_processing_phase = SCREEN_PROCESSING_THINKING;
 static bool s_screen_wifi;
 static bool s_screen_setup;
@@ -250,11 +252,13 @@ void board_display_update(state_t state, uint32_t now_ms,
   bool ota_pending = voice_ota_boot_pending();
   unsigned wake_status=app_wake_status();
   static unsigned previous_wake_status;
+  static voice_diag_code_t previous_error;
+  voice_diag_code_t error = state == STATE_ERROR ? voice_diag_last_error() : 0;
   unsigned ota_percent = voice_ota_percent();
   wifi_mode_t mode = WIFI_MODE_NULL;
   bool setup = esp_wifi_get_mode(&mode) == ESP_OK &&
                (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA);
-  if (rotation==previous_rotation && state == s_screen_state && phase == s_screen_phase &&
+  bool unchanged = rotation == previous_rotation && state == s_screen_state &&
       processing_phase == s_screen_processing_phase &&
       s_wifi_connected == s_screen_wifi &&
       backend_status == s_screen_backend &&
@@ -262,11 +266,11 @@ void board_display_update(state_t state, uint32_t now_ms,
       ota_busy == s_screen_ota_busy &&
       ota_pending == s_screen_ota_pending &&
       ota_percent == s_screen_ota_percent &&
-      setup == s_screen_setup && wake_status==previous_wake_status) return;
-  previous_wake_status=wake_status;
-  if (!s_screen) s_screen = heap_caps_malloc(SCREEN_W * SCREEN_H * sizeof(*s_screen), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!s_screen) s_screen = heap_caps_malloc(SCREEN_W * SCREEN_H * sizeof(*s_screen), MALLOC_CAP_8BIT);
-  if (!s_screen) return;
+      setup == s_screen_setup && wake_status == previous_wake_status &&
+      error == previous_error;
+#ifndef VOICE_BOARD_CORES3_LITE
+  if (unchanged && phase == s_screen_phase) return;
+#endif
   screen_ui_view_t view = screen_ui_view_with_network(state, processing_phase,
       s_wifi_connected, backend_status);
   if(state==STATE_IDLE && wake_status==1)
@@ -286,7 +290,7 @@ void board_display_update(state_t state, uint32_t now_ms,
     view = (screen_ui_view_t){"ПРОВЕРЯЮ", "ПОСЛЕ ОБНОВЛЕНИЯ", 0xF5A8,
                               SCREEN_ICON_THINKING};
   if (state == STATE_ERROR)
-    view.hint = voice_diag_error_hint(voice_diag_last_error());
+    view.hint = voice_diag_error_hint(error);
   voice_offline_view_t offline = voice_offline_view(now_ms);
   if (offline.storage_error && state == STATE_ERROR) {
     view = (screen_ui_view_t){"ОШИБКА SD", "ЗАМЕТКА НЕ СОХРАНЕНА", 0xF50A, SCREEN_ICON_ERROR};
@@ -302,9 +306,21 @@ void board_display_update(state_t state, uint32_t now_ms,
   model.offline = offline;
   model.touch_ready = (offline.card_ready || (backend_status != 0 && s_wifi_connected)) &&
       !diag_busy && !ota_busy && !ota_pending;
+#ifdef VOICE_BOARD_CORES3_LITE
+  static screen_render_model_t previous_model;
+  if (unchanged && !screen_core_live_content_changed(&previous_model, &model)) return;
+#endif
+  if (!s_screen) s_screen = heap_caps_malloc(SCREEN_W * SCREEN_H * sizeof(*s_screen), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!s_screen) s_screen = heap_caps_malloc(SCREEN_W * SCREEN_H * sizeof(*s_screen), MALLOC_CAP_8BIT);
+  if (!s_screen) return;
   int width = BOARD_TOUCH_INPUT ? SCREEN_W : screen_orientation_width(rotation);
   int height = BOARD_TOUCH_INPUT ? SCREEN_H : screen_orientation_height(rotation);
   bool rendered = screen_render(s_screen, width, height, &model);
+  int64_t render_start_us = esp_timer_get_time();
+  if (!board_panel_draw(s_screen, rotation)) {
+    s_screen_state = (state_t)-1;
+    return;
+  }
 #ifdef VOICE_BOARD_CORES3_LITE
   board_panel_controls(rendered && screen_ui_core_action(&model),
                        rendered && screen_ui_core_settings(&model));
@@ -312,16 +328,25 @@ void board_display_update(state_t state, uint32_t now_ms,
 #else
   (void)rendered;
 #endif
-  previous_rotation=rotation;
-  int64_t render_start_us = esp_timer_get_time();
-  board_panel_draw(s_screen, rotation);
+  previous_rotation = rotation;
   if (!s_screen_timing_reported) {
     ESP_LOGI(TAG, "status screen full-frame time: %lld ms",
              (long long)((esp_timer_get_time() - render_start_us) / 1000));
     s_screen_timing_reported = true;
   }
   s_screen_state = state;
+  previous_wake_status = wake_status;
+  previous_error = error;
+#ifdef VOICE_BOARD_CORES3_LITE
+  /* The cached live fields own no text. In particular ota_hint is local. */
+  model.view.title = NULL;
+  model.view.hint = NULL;
+  model.ssid = NULL;
+  model.device_id = NULL;
+  previous_model = model;
+#else
   s_screen_phase = phase;
+#endif
   s_screen_processing_phase = processing_phase;
   s_screen_wifi = s_wifi_connected;
   s_screen_diag_busy = diag_busy;
