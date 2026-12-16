@@ -130,7 +130,7 @@ class OpenAICompatibleAgentClient:
                             note=dict(create=False,knowledge=dict(operation="query",pages=[]))))
                 result = AgentReply(
                     reply=parsed.reply.strip(),
-                    note=parsed.note.model_dump(mode="json"),
+                    note=parsed.note.model_dump(mode="json", exclude_unset=True),
                     thread_id=f"device:{request.device_id}",
                     model=model or self.config.model,
                     provider="openai_compatible",

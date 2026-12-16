@@ -159,7 +159,7 @@ static voice_offline_action_t lookup(const char *id) {
   if (esp_http_client_open(client, 0) == ESP_OK && esp_http_client_fetch_headers(client) >= 0) {
     int status_code = esp_http_client_get_status_code(client);
     if (status_code != 200) {
-      result = voice_offline_status_action(status_code, true, NULL, false);
+      result = voice_offline_status_action(status_code, true, NULL, false, false);
     } else {
       char buffer[384];
       int got = esp_http_client_read_response(client, buffer, sizeof(buffer) - 1);
@@ -167,9 +167,11 @@ static voice_offline_action_t lookup(const char *id) {
         buffer[got] = '\0';
         cJSON *body = cJSON_ParseWithOpts(buffer, NULL, true);
         const cJSON *status = cJSON_GetObjectItemCaseSensitive(body, "status");
+        const cJSON *processed = cJSON_GetObjectItemCaseSensitive(body, "processed");
         const cJSON *saved = cJSON_GetObjectItemCaseSensitive(body, "note_saved");
         if (cJSON_IsString(status))
-          result = voice_offline_status_action(status_code, true, status->valuestring, cJSON_IsTrue(saved));
+          result = voice_offline_status_action(status_code, true, status->valuestring,
+                                               cJSON_IsTrue(processed), cJSON_IsTrue(saved));
         cJSON_Delete(body);
       }
     }
@@ -293,7 +295,7 @@ static uint32_t deliver(const char *id) {
     if (voice_offline_queue_remove(&s_queue, id)) {
       set_delivery_blocked(id, false);
       refresh_count();
-      ESP_LOGI(TAG, "server confirmed note, %u queued", (unsigned)s_pending);
+      ESP_LOGI(TAG, "server confirmed processing, %u queued", (unsigned)s_pending);
     } else {
       s_storage_error = true;
     }

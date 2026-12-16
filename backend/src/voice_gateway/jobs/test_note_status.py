@@ -15,18 +15,22 @@ from .worker import VoiceJobWorker
 
 
 @pytest.mark.parametrize(
-    ("status", "operation", "confirmed"),
+    ("status", "operation", "follow_up", "clarification", "processed", "saved"),
     [
-        ("ready", "capture", True),
-        ("ready", "query", False),
-        ("ready", None, False),
-        ("failed", "capture", False),
-        ("interrupted", "capture", False),
-        ("running", "capture", False),
+        ("ready", "capture", None, False, True, True),
+        ("ready", "query", None, False, True, False),
+        ("ready", "none", None, False, True, False),
+        ("ready", "plan", None, False, True, False),
+        ("ready", "query", {"listen": True}, False, False, False),
+        ("ready", "query", None, True, False, False),
+        ("ready", None, None, False, False, False),
+        ("failed", "capture", None, False, False, False),
+        ("interrupted", "capture", None, False, False, False),
+        ("running", "capture", None, False, False, False),
     ],
 )
 def test_note_status_uses_committed_receipt_and_durable_request_identity(
-    tmp_path, status, operation, confirmed
+    tmp_path, status, operation, follow_up, clarification, processed, saved
 ):
     async def scenario():
         vault = tmp_path / "vault"
@@ -68,17 +72,20 @@ def test_note_status_uses_committed_receipt_and_durable_request_identity(
         if operation:
             transcript = "Хочу вести идеи"
             source = knowledge.capture(jobs.get(turn_id), transcript, defer=True)
+            create = operation in {"capture", "plan"}
             note = HermesNote(
-                create=operation == "capture", title="Идеи", content="Вести идеи.",
-                knowledge={"operation": operation},
+                create=create, title="Идеи" if create else "",
+                content="Вести идеи." if create else "",
+                knowledge={"operation": "capture" if operation == "none" else operation},
             )
             receipt = knowledge.publish(
-                source, "mic", note, knowledge.context("mic", source, transcript), "Готово"
+                source, "mic", note, knowledge.context("mic", source, transcript), "Готово",
+                awaiting_clarification=clarification,
             )
             assert receipt["operation"] == operation
         if status != "running":
             jobs.finish(
-                turn_id, status, follow_up={"listen": True}, answer={"text": "Готово"},
+                turn_id, status, follow_up=follow_up, answer={"text": "Готово"},
             )
         restarted = VoiceJobStore(db, archive)
         restarted.initialize()
@@ -97,7 +104,9 @@ def test_note_status_uses_committed_receipt_and_durable_request_identity(
             assert missing.json() == {"detail": {"error": "not_found"}}
             compact = await client.get(compact_url, headers=headers)
             expected = {"turn_id": turn_id, "status": status}
-            if confirmed:
+            if processed:
+                expected["processed"] = True
+            if saved:
                 expected["note_saved"] = True
             assert compact.status_code == 200
             assert compact.json() == expected
@@ -109,9 +118,13 @@ def test_note_status_uses_committed_receipt_and_durable_request_identity(
                 assert payload["request_id"] == request_id
                 assert payload["status"] == status
                 if status == "ready":
-                    assert payload["follow_up"] == {"listen": True}
+                    assert payload.get("follow_up") == follow_up
                     assert payload["answer_url"] == f"/api/voice/turns/{turn_id}/answer"
-                if confirmed:
+                if processed:
+                    assert payload["processed"] is True
+                else:
+                    assert "processed" not in payload
+                if saved:
                     assert payload["note_saved"] is True
                 else:
                     assert "note_saved" not in payload
@@ -120,6 +133,7 @@ def test_note_status_uses_committed_receipt_and_durable_request_identity(
             assert duplicate.json()["turn_id"] == turn_id
             assert duplicate.json()["status"] == status
             assert "note_saved" not in duplicate.json()
+            assert "processed" not in duplicate.json()
             conflict = await client.post("/api/voice/turns", headers=headers, content=b"\x01\x00")
             assert conflict.status_code == 409
         assert not restarted.queued()
