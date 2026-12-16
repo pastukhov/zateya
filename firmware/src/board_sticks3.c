@@ -273,7 +273,7 @@ void board_power_idle_tick(bool busy, bool key2, uint32_t now_ms, uint32_t timeo
   esp_deep_sleep_start();
 }
 
-void board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation) {
+bool board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation) {
   uint8_t row[SCREEN_W * 2];
   uint8_t area[4] = {0, 52, 0, 186};
   lcd_cmd(0x2A); lcd_data(area, sizeof(area));
@@ -286,6 +286,7 @@ void board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation) {
     }
     lcd_data(row, sizeof(row));
   }
+  return true;
 }
 
 bool hw_button_raw(void) {

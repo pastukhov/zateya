@@ -23,7 +23,7 @@ void board_panel_request_brightness(uint8_t level);
 bool board_panel_init(void);
 bool board_panel_is_ready(void);
 screen_rotation_t board_panel_rotation(void);
-void board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation);
+bool board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation);
 bool board_setup_pressed(void);
 int board_battery_percent(void);
 bool board_battery_charging(void);

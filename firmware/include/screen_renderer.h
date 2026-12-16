@@ -21,5 +21,7 @@ screen_touch_area_t screen_ui_touch_area(screen_touch_area_t previous, bool down
                                          unsigned x, unsigned y);
 const char *screen_ui_core_action(const screen_render_model_t *model);
 bool screen_ui_core_settings(const screen_render_model_t *model);
+bool screen_core_live_content_changed(const screen_render_model_t *previous,
+                                      const screen_render_model_t *current);
 bool screen_render(uint16_t *pixels, int width, int height, const screen_render_model_t *model);
 #endif

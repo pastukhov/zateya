@@ -207,6 +207,28 @@ static bool core_footer(canvas_t *c, const screen_render_model_t *m) {
   return ok;
 }
 
+bool screen_core_live_content_changed(const screen_render_model_t *previous,
+                                      const screen_render_model_t *current) {
+  const voice_offline_view_t *old_queue = &previous->offline;
+  const voice_offline_view_t *queue = &current->offline;
+  bool animated = current->view.icon == SCREEN_ICON_THINKING ||
+                  current->view.icon == SCREEN_ICON_SPEAKING;
+  return (animated && previous->phase != current->phase) ||
+      previous->battery_percent != current->battery_percent ||
+      previous->usb != current->usb ||
+      previous->charging != current->charging ||
+      previous->hold_mode != current->hold_mode ||
+      previous->touch_ready != current->touch_ready ||
+      old_queue->card_ready != queue->card_ready ||
+      old_queue->just_saved != queue->just_saved ||
+      old_queue->storage_error != queue->storage_error ||
+      old_queue->delivery_blocked != queue->delivery_blocked ||
+      old_queue->pending != queue->pending ||
+      (current->state == STATE_RECORDING &&
+       (previous->timer.warning != current->timer.warning ||
+        strcmp(previous->timer.text, current->timer.text) != 0));
+}
+
 static bool render_core(canvas_t *c, const screen_render_model_t *m) {
   bool ok = text(c, "ЗАТЕЯ", 49, 12, 88, SCREEN_FONT_HINT, C_WHITE);
   uint16_t status[135 * 28] = {0};

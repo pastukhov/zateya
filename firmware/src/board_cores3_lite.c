@@ -148,14 +148,19 @@ static void lcd_select(bool selected) {
   }
 }
 
+static esp_err_t lcd_write_selected(uint8_t op, const uint8_t *args, size_t size) {
+  esp_err_t err = lcd_transfer(false, &op, 1);
+  if (err == ESP_OK && size) err = lcd_transfer(true, args, size);
+  return err;
+}
+
 static esp_err_t lcd_command(uint8_t op, const uint8_t *args, size_t size) {
   /* CS is driven manually because the LCD D/C pin is also the card's MISO.
    * Keep SD transactions outside the entire D/C output interval. */
   esp_err_t acquired = spi_device_acquire_bus(s_lcd, portMAX_DELAY);
   if (acquired != ESP_OK) return acquired;
   lcd_select(true);
-  esp_err_t err = lcd_transfer(false, &op, 1);
-  if (err == ESP_OK && size) err = lcd_transfer(true, args, size);
+  esp_err_t err = lcd_write_selected(op, args, size);
   lcd_select(false);
   spi_device_release_bus(s_lcd);
   return err;
@@ -285,18 +290,16 @@ bool board_panel_init(void) {
   return true;
 }
 
-void board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation) {
+bool board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation) {
   (void)rotation;
 
   const uint8_t cols[] = {0, 0, (SCREEN_W - 1) >> 8, (SCREEN_W - 1) & 0xff};
   const uint8_t rows[] = {0, 0, 0, SCREEN_H - 1};
-  if (lcd_command(0x2a, cols, sizeof(cols)) != ESP_OK ||
-      lcd_command(0x2b, rows, sizeof(rows)) != ESP_OK) return;
-
-  if (spi_device_acquire_bus(s_lcd, portMAX_DELAY) != ESP_OK) return;
+  if (spi_device_acquire_bus(s_lcd, portMAX_DELAY) != ESP_OK) return false;
   lcd_select(true);
-  uint8_t write = 0x2c;
-  esp_err_t err = lcd_transfer(false, &write, 1);
+  esp_err_t err = lcd_write_selected(0x2a, cols, sizeof(cols));
+  if (err == ESP_OK) err = lcd_write_selected(0x2b, rows, sizeof(rows));
+  if (err == ESP_OK) err = lcd_write_selected(0x2c, NULL, 0);
   uint8_t row[SCREEN_W * 2] __attribute__((aligned(4)));
   for (int y = 0; y < SCREEN_H && err == ESP_OK; ++y) {
     for (int x = 0; x < SCREEN_W; ++x) {
@@ -308,6 +311,7 @@ void board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation) {
   }
   lcd_select(false);
   spi_device_release_bus(s_lcd);
+  return err == ESP_OK;
 }
 
 bool hw_button_raw(void) {
