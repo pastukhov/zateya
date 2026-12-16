@@ -24,6 +24,10 @@ typedef struct {
 
 core_display_status_t board_core_display_status(void);
 
+bool board_core_sleep_allowed(void);
+/* Call only for a valid touch sample before processing gestures. */
+bool board_core_consume_wake_touch(unsigned points);
+
 bool board_cores3_lite_sd_mount(const char *mount_path);
 bool board_cores3_lite_sd_present(void);
 bool board_cores3_lite_sd_unmount(const char *mount_path);

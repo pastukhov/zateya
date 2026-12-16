@@ -120,6 +120,13 @@
 #include "voice_capture_storage.h"
 #include "state_machine.h"
 
+static bool app_button_raw(void) {
+#ifdef ESP_PLATFORM
+  if (!board_ui_voice_key_allowed()) return false;
+#endif
+  return hw_button_raw();
+}
+
 /* Ticks the app waits in BOOT before entering IDLE. */
 #define APP_BOOT_TICKS 5u
 
@@ -319,7 +326,7 @@ static bool turn_save_id(void *ctx, const char *turn_id) {
   if (strlcpy(voice_settings.turn_id, turn_id,
               sizeof(voice_settings.turn_id)) >= sizeof(voice_settings.turn_id))
     return false;
-  if (voice_settings_save(&voice_settings) != ESP_OK) {
+  if (voice_settings_save_turn_ids(voice_settings.request_id, voice_settings.turn_id) != ESP_OK) {
     a->turn_storage_failed = true;
     return false;
   }
@@ -330,7 +337,7 @@ static void turn_clear_ids(void *ctx) {
   if (a->turn_note_request[0]) return;
   voice_settings.request_id[0] = '\0';
   voice_settings.turn_id[0] = '\0';
-  if (voice_settings_save(&voice_settings) != ESP_OK) a->turn_storage_failed = true;
+  if (voice_settings_save_turn_ids(voice_settings.request_id, voice_settings.turn_id) != ESP_OK) a->turn_storage_failed = true;
 }
 static const voice_turn_ops_t TURN_OPS = {
   .lookup_request = turn_lookup,
@@ -470,7 +477,7 @@ static bool begin_turn_request(void) {
   if (!voice_turn_format_uuid(random_bytes, request_id, sizeof(request_id))) return false;
   strlcpy(voice_settings.request_id, request_id, sizeof(voice_settings.request_id));
   voice_settings.turn_id[0] = '\0';
-  return voice_settings_save(&voice_settings) == ESP_OK;
+  return voice_settings_save_turn_ids(voice_settings.request_id, voice_settings.turn_id) == ESP_OK;
 }
 #endif
 
@@ -566,7 +573,7 @@ static bool recording_start(void) {
 /* Manual, wake and question answers share capture ownership/lifecycle.
  * Wake monitoring alone additionally requires USB power and a loaded detector. */
 static bool capture_eligible(bool local) {
-  if (!wake_preroll || voice_ota_busy() || voice_ota_boot_pending() ||
+  if (board_ui_menu_open() || !wake_preroll || voice_ota_busy() || voice_ota_boot_pending() ||
       app.turn_task_active || voice_diag_delivery_busy() || voice_config_httpd_wifi_scanning() ||
       feedback_active || voice_feedback_error_pending(&feedback)) return false;
   if (local) return voice_offline_available();
@@ -575,7 +582,7 @@ static bool capture_eligible(bool local) {
       board_network_ready() && app.turn_http_ready;
 }
 static bool wake_eligible(void) {
-  return voice_settings.wake_enabled && board_usb_powered() &&
+  return voice_settings_wake_enabled() && board_usb_powered() &&
     voice_gateway_health_status()==200 && voice_wake_detector_ready() && capture_eligible(false);
 }
 static void wake_pre_append(const uint8_t *pcm,size_t bytes) {
@@ -631,7 +638,7 @@ static void wake_idle_tick(uint32_t now, button_event_t button) {
   }
   if(voice_wake_button_finish(&wake,pressed,released) || !capture_eligible(app.capture_to_sd)) {
     wake_stop();feedback_request(FEEDBACK_CANCELLED,VOICE_TURN_ERROR_NONE,false);
-    app.ignore_button_until_release=hw_button_raw();return;
+    app.ignore_button_until_release=app_button_raw();return;
   }
   if(wake.state==WAKE_CUE) {
     voice_cue_status_t status=voice_listening_cue_tick(&wake_cue,now);
@@ -651,7 +658,7 @@ static void wake_idle_tick(uint32_t now, button_event_t button) {
   if(!voice_vad_ready()){wake_stop();enter_state(STATE_ERROR,"voice activity detection failed");return;}
   voice_wake_event_t event=voice_wake_tick(&wake,true,now,speech,false);
   if(event==WAKE_CANCEL){wake_stop();feedback_request(FEEDBACK_CANCELLED,VOICE_TURN_ERROR_NONE,false);
-    app.ignore_button_until_release=hw_button_raw();return;}
+    app.ignore_button_until_release=app_button_raw();return;}
   if(event==WAKE_START_RECORD) {
     bool local = app.capture_to_sd;
     bool started = local ? voice_offline_begin() : recording_start();
@@ -1160,8 +1167,15 @@ void app_tick(void) {
       break;
 
     case STATE_IDLE: {
+#ifdef ESP_PLATFORM
+      if (board_ui_menu_open()) {
+        if (wake_listening) wake_stop();
+        (void)voice_feedback_take_press(&feedback);
+        break;
+      }
+#endif
       if (app.ignore_button_until_release) {
-        if (!hw_button_raw()) {
+        if (!app_button_raw()) {
 #ifdef ESP_PLATFORM
           voice_feedback_release_button(&feedback);
 #endif
@@ -1170,7 +1184,7 @@ void app_tick(void) {
         }
         break;
       }
-      button_event_t ev = button_poll(&app.btn, hw_button_raw(), now);
+      button_event_t ev = button_poll(&app.btn, app_button_raw(), now);
 #ifdef ESP_PLATFORM
       if(ev==BUTTON_EVENT_RELEASED)voice_feedback_release_button(&feedback);
       bool terminal=voice_feedback_error_pending(&feedback) ||
@@ -1237,14 +1251,14 @@ void app_tick(void) {
       if (!app.capture_to_sd)
 #endif
         recording_drain();
-      button_event_t ev = button_poll(&app.btn, hw_button_raw(), now);
+      button_event_t ev = button_poll(&app.btn, app_button_raw(), now);
       bool finished = ev == BUTTON_EVENT_RELEASED || ev == BUTTON_EVENT_MAX_RECORD_TIMEOUT;
 #ifdef ESP_PLATFORM
       if(wake_recording) {
         if(!voice_vad_ready()){hw_audio_capture_stop();enter_state(STATE_ERROR,"voice activity detection failed");break;}
         finished=voice_wake_tick(&wake,true,now,wake_speech,
           voice_wake_button_finish(&wake,ev==BUTTON_EVENT_PRESSED,ev==BUTTON_EVENT_RELEASED))==WAKE_FINISH;
-        if(finished){wake_recording=false;app.ignore_button_until_release=hw_button_raw();}
+        if(finished){wake_recording=false;app.ignore_button_until_release=app_button_raw();}
       }
 #endif
       if (finished) {
@@ -1305,7 +1319,7 @@ void app_tick(void) {
           recording_drain();
           if (ring_buffer_empty(&app.rb)) app.turn_upload_finished = true;
         }
-        button_event_t event = button_poll(&app.btn, hw_button_raw(), now);
+        button_event_t event = button_poll(&app.btn, app_button_raw(), now);
         if (event == BUTTON_EVENT_PRESSED) {
           app.turn_cancel_requested = true;
           feedback_cancel_routine();
@@ -1367,7 +1381,7 @@ void app_tick(void) {
       }
 #ifdef ESP_PLATFORM
       {
-        if(button_poll(&app.btn,hw_button_raw(),now)==BUTTON_EVENT_PRESSED) {
+        if(button_poll(&app.btn,app_button_raw(),now)==BUTTON_EVENT_PRESSED) {
           app.turn_cancel_requested=true;
           app.turn_client.follow_up_listen=false;
           app.ignore_button_until_release=true;
@@ -1444,7 +1458,7 @@ void app_tick(void) {
 #endif
 
     case STATE_ERROR: {
-      bool raw_pressed = hw_button_raw();
+      bool raw_pressed = app_button_raw();
       button_event_t ev = button_poll(&app.btn, raw_pressed, now);
       if (!app.error_ack_ready) {
         if (!raw_pressed && !button_is_pressed(&app.btn))
@@ -1470,9 +1484,16 @@ void app_tick(void) {
 #ifdef VOICE_WITH_MAIN
 static void voice_main_loop(void) {
   board_log_memory();
+  board_ui_init();
   app_init();
   bool error_reported = false;
   for (;;) {
+#ifdef ESP_PLATFORM
+    state_t state = app_state();
+    board_ui_tick((state == STATE_IDLE || state == STATE_ERROR) &&
+                  !wake_active && !app.turn_task_active && !voice_ota_busy(), hw_clock_ms());
+    if (!voice_settings_wake_enabled() && wake_listening) wake_stop();
+#endif
     app_tick();
 #ifdef ESP_PLATFORM
     if (app_state() == STATE_ERROR && !error_reported) {
@@ -1504,12 +1525,12 @@ static void voice_main_loop(void) {
 #ifdef ESP_PLATFORM
     if(!wake_start_attempted && !voice_ota_busy() &&
        app_state()==STATE_IDLE && !app.turn_task_active &&
-       voice_settings.wake_enabled && board_local_self_test()) {
+       voice_settings_wake_enabled() && board_local_self_test()) {
       wake_start_attempted=true;
       if(wake_preroll)(void)voice_wake_detector_start();
     }
     voice_ota_set_application_ready(capture_storage_ready &&
-        (!voice_settings.wake_enabled || voice_wake_detector_ready()));
+        (!voice_settings_wake_enabled() || voice_wake_detector_ready()));
     voice_ota_confirm_boot();
 #endif
     bool foreground_active = app_state() == STATE_RECORDING || app_state() == STATE_PROCESSING ||

@@ -1,5 +1,6 @@
 #include "voice_config_httpd.h"
 #include "board_profile.h"
+#include "board.h"
 #include "screen_brightness.h"
 #include "voice_mdns.h"
 #include "voice_diagnostics.h"
@@ -13,6 +14,7 @@
 
 #ifdef VOICE_BOARD_CORES3_LITE
 #include "board_cores3_lite.h"
+#include "esp_sleep.h"
 #endif
 #include "esp_http_server.h"
 #include "esp_event.h"
@@ -28,7 +30,7 @@
 
 static const char *TAG = "voice_httpd";
 static httpd_handle_t s_server;
-static voice_settings_t *s_settings;
+static const voice_settings_t *s_settings;
 static char s_scan_json[2048] = "{\"ok\":false,\"scanning\":true,\"networks\":[]}";
 static bool s_scan_ready;
 static _Atomic bool s_scan_running;
@@ -149,7 +151,7 @@ static const char k_html[] =
   "<b>Экран</b>\n"
   "<label for='brightness-level'>Яркость подсветки</label>\n"
   "<div class='row'>\n"
-  "<select id='brightness-level' aria-describedby='brightness-status'>\n"
+  "<select id='brightness-level' aria-describedby='brightness-status' onchange='brightnessEdited=true'>\n"
   "<option value='0'>100%</option><option value='1'>60%</option>\n"
   "<option value='2'>30%</option><option value='3'>10%</option>\n"
   "<option value='4'>5%</option><option value='5'>2%</option>\n"
@@ -292,7 +294,7 @@ static const char k_html[] =
   "      $('brightness-level').value=String(j.brightness_level);brightness.hidden=false;\n"
   "    }\n"
   "    $('sleep-seconds').value=String(j.sleep_timeout_seconds??30);\n"
-  "    $('wake-enabled').checked=j.wake_enabled??true;\n"
+  "    $('wake-enabled').checked=savedWake=j.wake_enabled??true;\n"
   "    $('wake-pause').value=String(j.wake_pause_seconds??3);\n"
   "    $('button-mode').value=j.button_mode==='hold'?'hold':'toggle';\n"
   "    buttonModeHint();\n"
@@ -301,6 +303,8 @@ static const char k_html[] =
   "    $('status').textContent=j.wifi_connected?'Wi-Fi подключён · '+(j.active_ssid||'')+' · '+j.ip:'Точка доступа для настройки · '+j.ap_ip;\n"
   "  }catch(e){$('status').textContent='Не удалось получить состояние';}\n"
   "}\n"
+  "let savedWake=true;\n"
+  "let brightnessEdited=false;\n"
   "async function saveBrightness(){\n"
   "  const control=$('brightness-control'),button=$('brightness-save');\n"
   "  if(!control||control.hidden||button.disabled)return;\n"
@@ -310,7 +314,7 @@ static const char k_html[] =
   "  try{\n"
   "    const response=await fetch('/config/brightness',{method:'POST',headers:{'X-Zateya-Setup':'1'},body:level});\n"
   "    if(!response.ok)throw new Error('brightness save failed');\n"
-  "    status.textContent='Яркость сохранена.';\n"
+  "    brightnessEdited=false;status.textContent='Яркость сохранена.';\n"
   "  }catch(e){status.textContent='Не удалось сохранить яркость. Повторите попытку.';}\n"
   "  finally{button.disabled=false;}\n"
   "}\n"
@@ -346,7 +350,8 @@ static const char k_html[] =
   "  if(!/^[0-9]+$/.test(pause)||Number(pause)<1||Number(pause)>10)return fail('Пауза: от 1 до 10 секунд','server');\n"
   "  const buttonMode=$('button-mode').value;\n"
   "  if(!['toggle','hold'].includes(buttonMode))return fail('Выберите режим кнопки','server');\n"
-  "  const body=new URLSearchParams({sleep_timeout_seconds:sleep,wake_enabled:$('wake-enabled').checked?'1':'0',wake_pause_seconds:pause,button_mode:buttonMode});\n"
+  "  const body=new URLSearchParams({sleep_timeout_seconds:sleep,wake_pause_seconds:pause,button_mode:buttonMode});\n"
+  "  if($('wake-enabled').checked!==savedWake)body.set('wake_enabled',$('wake-enabled').checked?'1':'0');\n"
   "  if(url)body.set('gateway_url',url);\n"
   "  if(token)body.set('device_token',token);\n"
   "  for(let i=0;i<5;i++){\n"
@@ -365,7 +370,8 @@ static const char k_html[] =
   "}\n"
   "async function loadDiag(){try{const r=await fetch('/api/diagnostics',{cache:'no-store'});if(!r.ok)throw Error();const j=await r.json();$('diagnostics').textContent=JSON.stringify(j,null,2);return j;}catch(e){$('diagnostics').textContent='Не удалось получить отчёт';return null;}}\n"
   "async function downloadDiag(){const j=await loadDiag();if(!j)return;const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(j,null,2)],{type:'application/json'}));a.download='zateya-diagnostics.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}\n"
-  "async function refreshStatus(){try{const j=await(await fetch('/config')).json();$('status').textContent=j.wifi_connected?'Wi‑Fi подключён · '+(j.active_ssid||'')+' · '+j.ip:'Точка доступа для настройки · '+j.ap_ip;}catch(e){}}load();scanWifi();setInterval(refreshStatus,3000);</script>\n"
+  "function refreshBrightness(j){const control=$('brightness-control'),level=$('brightness-level');if(control&&!control.hidden&&!$('brightness-save').disabled&&!brightnessEdited&&Number.isInteger(j.brightness_level)&&/^[0-5]$/.test(String(j.brightness_level)))level.value=String(j.brightness_level); }\n"
+  "async function refreshStatus(){try{const j=await(await fetch('/config',{cache:'no-store'})).json();refreshBrightness(j);if(!saving&&$('wake-enabled').checked===savedWake&&typeof j.wake_enabled==='boolean')$('wake-enabled').checked=savedWake=j.wake_enabled;$('status').textContent=j.wifi_connected?'Wi‑Fi подключён · '+(j.active_ssid||'')+' · '+j.ip:'Точка доступа для настройки · '+j.ap_ip;}catch(e){}}load();scanWifi();setInterval(refreshStatus,3000);</script>\n"
   "</body>\n"
   "</html>\n";
 
@@ -432,10 +438,12 @@ static esp_err_t h_diagnostics_get(httpd_req_t *req) {
 #ifdef VOICE_BOARD_CORES3_LITE
   /* Local only. The gateway validates a strict diagnostics JSON schema. */
   core_display_status_t display = board_core_display_status();
-  char status[96];
-  snprintf(status, sizeof(status), "backlight=%u, usb=%u, sleeps=%u, wakes=%u",
+  const bool touch_wake = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1 &&
+      (esp_sleep_get_ext1_wakeup_status() & (1ULL << 21));
+  char status[112];
+  snprintf(status, sizeof(status), "backlight=%u, usb=%u, sleeps=%u, wakes=%u, touch_wake=%u",
            (unsigned)display.backlight_on, (unsigned)display.usb_powered,
-           display.sleeps, display.wakes);
+           display.sleeps, display.wakes, (unsigned)touch_wake);
   httpd_resp_set_hdr(req, "X-Zateya-Display", status);
 #endif
   esp_err_t err = voice_diag_report_json(body, 4608) ? send_json(req, body) : ESP_FAIL;
@@ -454,11 +462,11 @@ static esp_err_t h_config_get(httpd_req_t *req) {
   if (sta_ip.ip.addr) snprintf(ip, sizeof(ip), "%u.%u.%u.%u", IP2STR(&sta_ip.ip));
   if (ap_ip.ip.addr) snprintf(ap_addr, sizeof(ap_addr), "%u.%u.%u.%u", IP2STR(&ap_ip.ip));
   char body[4096];
-  if (!voice_config_public_status(s_settings, body, sizeof(body))) return ESP_FAIL;
+  if (!voice_config_public_status(s_settings, voice_settings_wake_enabled(), body, sizeof(body))) return ESP_FAIL;
   size_t used = strlen(body) - 1; // Extend the allowlisted metadata object.
 #ifdef VOICE_BOARD_CORES3_LITE
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"brightness_level\":%u",
-                          (unsigned)voice_settings_load_brightness());
+                          (unsigned)board_brightness_saved());
 #endif
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"wifi_networks\":[");
   for (int i = 0; i < VOICE_WIFI_PROFILE_COUNT; ++i) {
@@ -491,6 +499,16 @@ static bool allow_setup_write(httpd_req_t *req) {
 }
 
 #ifdef VOICE_BOARD_CORES3_LITE
+static atomic_flag s_settings_gate = ATOMIC_FLAG_INIT;
+
+bool voice_config_httpd_sleep_lock(void) {
+  return !atomic_flag_test_and_set(&s_settings_gate);
+}
+
+void voice_config_httpd_sleep_unlock(void) {
+  atomic_flag_clear(&s_settings_gate);
+}
+
 static esp_err_t h_brightness_post(httpd_req_t *req) {
   if (!allow_setup_write(req)) return ESP_OK;
   char raw;
@@ -500,11 +518,10 @@ static esp_err_t h_brightness_post(httpd_req_t *req) {
     httpd_resp_set_status(req, "400 Bad Request");
     return send_json(req, "{\"ok\":false,\"error\":\"invalid brightness level\"}");
   }
-  if (voice_settings_save_brightness(level) != ESP_OK) {
+  if (board_brightness_save(level) != ESP_OK) {
     httpd_resp_set_status(req, "500 Internal Server Error");
     return send_json(req, "{\"ok\":false,\"error\":\"brightness save failed\"}");
   }
-  board_panel_request_brightness(level);
   return send_json(req, "{\"ok\":true}");
 }
 #endif
@@ -515,16 +532,18 @@ static esp_err_t h_config_post(httpd_req_t *req) {
   char body[4096]; int got = 0;
   while (got < req->content_len) { int n = httpd_req_recv(req, body + got, req->content_len - got); if (n <= 0) return ESP_FAIL; got += n; }
   body[got] = 0;
-  voice_settings_t next = *s_settings;
-  if (!voice_config_parse_form(body, &next)) {
+  // Turn IDs can change in the worker while the portal saves configuration.
+  voice_settings_t next = {0};
+  memcpy(&next, s_settings, offsetof(voice_settings_t, request_id));
+  bool wake_given;
+  if (!voice_config_parse_form(body, &next, &wake_given)) {
     httpd_resp_set_status(req, "400 Bad Request");
     return send_json(req, "{\"ok\":false,\"error\":\"invalid settings\"}");
   }
-  if (voice_settings_save(&next) != ESP_OK) {
+  if (voice_settings_save(&next, wake_given) != ESP_OK) {
     httpd_resp_set_status(req, "500 Internal Server Error");
     return send_json(req, "{\"ok\":false,\"error\":\"save failed\"}");
   }
-  *s_settings = next;
   httpd_resp_set_status(req, "202 Accepted");
   send_json(req, "{\"ok\":true,\"restarting\":true}");
   vTaskDelay(pdMS_TO_TICKS(250));
@@ -552,6 +571,25 @@ static esp_err_t h_config_reset(httpd_req_t *req) {
   esp_restart();
   return ESP_OK;
 }
+
+#ifdef VOICE_BOARD_CORES3_LITE
+static esp_err_t settings_write(httpd_req_t *req, esp_err_t (*handler)(httpd_req_t *)) {
+  if (!voice_config_httpd_sleep_lock()) {
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    return send_json(req, "{\"ok\":false,\"error\":\"sleep pending\"}");
+  }
+  esp_err_t result = handler(req);
+  voice_config_httpd_sleep_unlock();
+  return result;
+}
+
+static esp_err_t write_brightness(httpd_req_t *req) { return settings_write(req, h_brightness_post); }
+static esp_err_t write_config(httpd_req_t *req) { return settings_write(req, h_config_post); }
+static esp_err_t reset_config(httpd_req_t *req) { return settings_write(req, h_config_reset); }
+#else
+#define write_config h_config_post
+#define reset_config h_config_reset
+#endif
 
 static esp_err_t h_wifi_scan(httpd_req_t *req) {
   if (!allow_setup_client(req)) return ESP_OK;
@@ -651,7 +689,7 @@ void voice_config_httpd_setup_ap_started(void) {
   }
 }
 
-void voice_config_httpd_start(voice_settings_t *settings) {
+void voice_config_httpd_start(const voice_settings_t *settings) {
   if (s_server || !settings) return;
   s_scan_mutex = xSemaphoreCreateMutex();
   if (!s_scan_mutex) return;
@@ -662,13 +700,13 @@ void voice_config_httpd_start(voice_settings_t *settings) {
   if (httpd_start(&s_server, &cfg) != ESP_OK) { ESP_LOGE(TAG, "HTTP server start failed"); return; }
   static const httpd_uri_t root = {.uri = "/", .method = HTTP_GET, .handler = h_root};
   static const httpd_uri_t get_cfg = {.uri = "/config", .method = HTTP_GET, .handler = h_config_get};
-  static const httpd_uri_t post_cfg = {.uri = "/config", .method = HTTP_POST, .handler = h_config_post};
+  static const httpd_uri_t post_cfg = {.uri = "/config", .method = HTTP_POST, .handler = write_config};
   static const httpd_uri_t scan = {.uri = "/wifi_scan", .method = HTTP_GET, .handler = h_wifi_scan};
-  static const httpd_uri_t reset_cfg = {.uri = "/config/reset", .method = HTTP_POST, .handler = h_config_reset};
+  static const httpd_uri_t reset_cfg = {.uri = "/config/reset", .method = HTTP_POST, .handler = reset_config};
   static const httpd_uri_t diagnostics = {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = h_diagnostics_get};
 #ifdef VOICE_BOARD_CORES3_LITE
   static const httpd_uri_t brightness = {
-    .uri = "/config/brightness", .method = HTTP_POST, .handler = h_brightness_post,
+    .uri = "/config/brightness", .method = HTTP_POST, .handler = write_brightness,
   };
   httpd_register_uri_handler(s_server, &brightness);
 #endif
@@ -684,7 +722,7 @@ void voice_config_httpd_start(voice_settings_t *settings) {
   ESP_LOGI(TAG, "settings UI started on port 80");
 }
 #else
-void voice_config_httpd_start(voice_settings_t *settings) { (void)settings; }
+void voice_config_httpd_start(const voice_settings_t *settings) { (void)settings; }
 void voice_config_httpd_setup_ap_started(void) {}
 bool voice_config_httpd_wifi_scanning(void) { return false; }
 #endif

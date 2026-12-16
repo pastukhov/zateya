@@ -106,13 +106,13 @@ static bool text(canvas_t *c,const char *s,int cx,int y,int max_width,screen_fon
 enum {
   CORE_WIDTH = 320,
   CORE_HEIGHT = 240,
-  CORE_ACTION_X = 16,
-  CORE_ACTION_Y = 174,
-  CORE_ACTION_W = 175,
-  CORE_ACTION_H = 44,
-  CORE_SETUP_X = 200,
+  CORE_ACTION_X = RECORDER_CORE_ACTION_X,
+  CORE_ACTION_Y = RECORDER_CORE_ACTION_Y,
+  CORE_ACTION_W = RECORDER_CORE_ACTION_W,
+  CORE_ACTION_H = RECORDER_CORE_ACTION_H,
+  CORE_SETUP_X = RECORDER_CORE_SETTINGS_X,
   CORE_SETUP_Y = 174,
-  CORE_SETUP_W = 104,
+  CORE_SETUP_W = RECORDER_CORE_SETTINGS_W,
   CORE_SETUP_H = 44,
 };
 
@@ -170,7 +170,7 @@ const char *screen_ui_core_action(const screen_render_model_t *m) {
 }
 
 bool screen_ui_core_settings(const screen_render_model_t *m) {
-  return !m->setup && (m->state == STATE_ERROR || (m->state == STATE_IDLE && m->wake_status < 2));
+  return m->state == STATE_ERROR || (m->state == STATE_IDLE && m->wake_status < 2);
 }
 
 static bool core_action_button(canvas_t *c, const screen_render_model_t *m) {
@@ -205,28 +205,6 @@ static bool core_footer(canvas_t *c, const screen_render_model_t *m) {
     ok &= text(c, pending, 248, 224, 120, SCREEN_FONT_SMALL, C_WHITE);
   }
   return ok;
-}
-
-bool screen_core_live_content_changed(const screen_render_model_t *previous,
-                                      const screen_render_model_t *current) {
-  const voice_offline_view_t *old_queue = &previous->offline;
-  const voice_offline_view_t *queue = &current->offline;
-  bool animated = current->view.icon == SCREEN_ICON_THINKING ||
-                  current->view.icon == SCREEN_ICON_SPEAKING;
-  return (animated && previous->phase != current->phase) ||
-      previous->battery_percent != current->battery_percent ||
-      previous->usb != current->usb ||
-      previous->charging != current->charging ||
-      previous->hold_mode != current->hold_mode ||
-      previous->touch_ready != current->touch_ready ||
-      old_queue->card_ready != queue->card_ready ||
-      old_queue->just_saved != queue->just_saved ||
-      old_queue->storage_error != queue->storage_error ||
-      old_queue->delivery_blocked != queue->delivery_blocked ||
-      old_queue->pending != queue->pending ||
-      (current->state == STATE_RECORDING &&
-       (previous->timer.warning != current->timer.warning ||
-        strcmp(previous->timer.text, current->timer.text) != 0));
 }
 
 static bool render_core(canvas_t *c, const screen_render_model_t *m) {

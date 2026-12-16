@@ -32,7 +32,10 @@ typedef struct {
 } voice_settings_t;
 
 esp_err_t voice_settings_load(voice_settings_t *settings);
-esp_err_t voice_settings_save(const voice_settings_t *settings);
+esp_err_t voice_settings_save(const voice_settings_t *settings, bool update_wake);
+esp_err_t voice_settings_save_turn_ids(const char *request_id, const char *turn_id);
+bool voice_settings_wake_enabled(void);
+esp_err_t voice_settings_toggle_wake(void);
 void voice_settings_factory_defaults(voice_settings_t *settings);
 esp_err_t voice_settings_reset(void);
 uint8_t voice_settings_load_brightness(void);

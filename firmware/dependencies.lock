@@ -77,6 +77,13 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.23.1
+  lvgl/lvgl:
+    component_hash: b702d642e03e95928046d5c6726558e6444e112420c77efa5fdb6650b0a13c5d
+    dependencies: []
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 9.3.0
 direct_dependencies:
 - esphome/esp-micro-speech-features
 - espressif/esp-nn
@@ -85,6 +92,7 @@ direct_dependencies:
 - espressif/esp_codec_dev
 - espressif/mdns
 - joltwallet/littlefs
-manifest_hash: 93bdc86c5c10c0893d424b2a911ae6ab3227fcce4c10652faa90740206cb8da1
+- lvgl/lvgl
+manifest_hash: 6073c9985a12fa07e955d67d113cb82e4dcb4dfd2c3c0f5763cc564219745671
 target: esp32s3
 version: 2.0.0

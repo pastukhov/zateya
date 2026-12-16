@@ -22,7 +22,7 @@ void setUp(void) {
 void tearDown(void) {}
 static bool form(const char *input) {
   char body[2048]; strcpy(body, input);
-  return voice_config_parse_form(body, &settings);
+  return voice_config_parse_form(body, &settings, NULL);
 }
 static int tick(bool connected, uint32_t ms) {
   return voice_wifi_selector_tick(&selector, settings.wifi, connected, ms);

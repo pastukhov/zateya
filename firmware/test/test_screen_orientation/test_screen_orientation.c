@@ -1,6 +1,7 @@
 #include <unity.h>
 #include "../test_main/fakes/hw_fakes.c"
 #include "screen_orientation.h"
+#include "screen_partial_rotation.h"
 #include <limits.h>
 void setUp(void) {}
 void tearDown(void) {}
@@ -70,4 +71,37 @@ static void native_button_edge_becomes_landscape_side(void) {
   TEST_ASSERT_EQUAL(0,screen_orientation_index(SCREEN_ROTATION_270,x,239)%240);
  }
 }
-int main(void) { UNITY_BEGIN();RUN_TEST(settle);RUN_TEST(rejected);RUN_TEST(wrap);RUN_TEST(geometry);RUN_TEST(mounting);RUN_TEST(native_button_edge_becomes_landscape_side);return UNITY_END(); }
+static void partial_rows_match_panel_orientation(void) {
+  const screen_partial_rect_t logical = {14, 23, 18, 25};
+  const int width = 5, height = 3;
+  for (int r = SCREEN_ROTATION_0; r <= SCREEN_ROTATION_270; ++r) {
+    const int screen_width = screen_orientation_width(r);
+    uint16_t pixels[15];
+    for (int y = 0; y < height; ++y)
+      for (int x = 0; x < width; ++x)
+        pixels[y * width + x] = (logical.y1 + y) * screen_width + logical.x1 + x;
+    const screen_partial_rect_t panel = screen_partial_panel_rect(logical, r);
+    for (int y = panel.y1; y <= panel.y2; ++y) {
+      uint8_t bytes[10];
+      screen_partial_panel_row(bytes, pixels, width, height, y - panel.y1, r);
+      for (int x = panel.x1; x <= panel.x2; ++x) {
+        const int offset = 2 * (x - panel.x1);
+        const uint16_t expected = screen_orientation_index(r, x, y);
+        TEST_ASSERT_EQUAL_HEX8(expected >> 8, bytes[offset]);
+        TEST_ASSERT_EQUAL_HEX8(expected & 0xFF, bytes[offset + 1]);
+      }
+    }
+  }
+}
+
+int main(void) {
+  UNITY_BEGIN();
+  RUN_TEST(settle);
+  RUN_TEST(rejected);
+  RUN_TEST(wrap);
+  RUN_TEST(geometry);
+  RUN_TEST(mounting);
+  RUN_TEST(native_button_edge_becomes_landscape_side);
+  RUN_TEST(partial_rows_match_panel_orientation);
+  return UNITY_END();
+}

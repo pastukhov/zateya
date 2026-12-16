@@ -6,6 +6,7 @@
 #include "board.h"
 #include "board_cores3_lite.h"
 #include "voice_gateway_health.h"
+#include "voice_offline_io.h"
 #include "voice_offline_queue.h"
 #include "voice_tls.h"
 
@@ -35,6 +36,7 @@ static SemaphoreHandle_t s_lock;
 static voice_offline_queue_t s_queue;
 static bool s_mounted;
 static bool s_writing;
+static atomic_bool s_sleep_locked;
 static unsigned s_readers;
 static char s_recording_id[VOICE_OFFLINE_QUEUE_ID_SIZE];
 static char s_foreground_id[VOICE_OFFLINE_QUEUE_ID_SIZE];
@@ -58,7 +60,25 @@ static uint32_t clock_ms(void) {
 }
 
 static bool wait_lock(TickType_t timeout) {
-  return s_lock && xSemaphoreTake(s_lock, timeout) == pdTRUE;
+  if (s_sleep_locked || !s_lock || xSemaphoreTake(s_lock, timeout) != pdTRUE)
+    return false;
+  if (!s_sleep_locked) return true;
+  xSemaphoreGive(s_lock);
+  return false;
+}
+
+bool voice_offline_sleep_lock(void) {
+  if (!wait_lock(0)) return false;
+  bool locked = voice_offline_io_pause(&s_sleep_locked, s_writing, s_readers,
+                                       s_foreground_id[0] != '\0');
+  /* Leave the mutex available. Workers must reject new operations without
+   * blocking while Wi-Fi and the remaining peripherals shut down. */
+  xSemaphoreGive(s_lock);
+  return locked;
+}
+
+void voice_offline_sleep_unlock(void) {
+  s_sleep_locked = false;
 }
 
 static void refresh_count(void) {
@@ -165,7 +185,8 @@ typedef struct {
 
 static bool upload_cancelled(void *context) {
   const upload_control_t *control = context;
-  return control->foreground ? control->cancel && *control->cancel : s_foreground_busy;
+  return s_sleep_locked ||
+      (control->foreground ? control->cancel && *control->cancel : s_foreground_busy);
 }
 
 static FILE *open_payload(const char *id, size_t *size, upload_control_t *control) {
@@ -297,7 +318,7 @@ static void delivery_worker(void *arg) {
       (void)refresh_mount();
       next_mount = clock_ms() + CARD_RETRY_MS;
     }
-    if (!s_foreground_busy) {
+    if (!s_foreground_busy && !s_sleep_locked) {
       voice_offline_queue_entry_t entry;
       if ((int32_t)(now - next_delivery) >= 0 && s_pending && delivery_available() &&
           take_candidate(cursor, &entry)) {
@@ -405,6 +426,8 @@ void voice_offline_release_foreground(void) {
   xSemaphoreGive(s_lock);
 }
 #else
+bool voice_offline_sleep_lock(void) { return true; }
+void voice_offline_sleep_unlock(void) {}
 void voice_offline_start(const voice_settings_t *settings) { (void)settings; }
 bool voice_offline_available(void) { return false; }
 voice_offline_view_t voice_offline_view(uint32_t now_ms) { (void)now_ms; return (voice_offline_view_t){0}; }

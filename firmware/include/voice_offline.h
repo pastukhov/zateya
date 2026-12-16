@@ -28,6 +28,9 @@ voice_offline_action_t voice_offline_status_action(int http_status, bool complet
 #ifdef ESP_PLATFORM
 #include "voice_settings.h"
 
+/* Nonblocking. A successful lock excludes queue I/O until unlock or sleep. */
+bool voice_offline_sleep_lock(void);
+void voice_offline_sleep_unlock(void);
 void voice_offline_start(const voice_settings_t *settings);
 bool voice_offline_available(void);
 voice_offline_view_t voice_offline_view(uint32_t now_ms);

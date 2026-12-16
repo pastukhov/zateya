@@ -1,4 +1,6 @@
 #include "board_cores3_lite.h"
+#include "board_core_wake_filter.h"
+#include "board.h"
 #include "board_profile.h"
 #include "hardware.h"
 #include "power_policy.h"
@@ -6,13 +8,18 @@
 #include "screen_renderer.h"
 #include <stdatomic.h>
 #include "voice_settings.h"
+#include "voice_config_httpd.h"
+#include "voice_offline.h"
+#include "voice_ota.h"
 
 #include "driver/gpio.h"
+#include "driver/rtc_io.h"
 #include "driver/spi_master.h"
 #include "driver/sdspi_host.h"
 #include "esp_vfs_fat.h"
 #include "sdmmc_cmd.h"
 #include "esp_check.h"
+#include "esp_sleep.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -22,16 +29,26 @@
 #define LCD_SCLK GPIO_NUM_36
 #define LCD_MOSI GPIO_NUM_37
 #define SD_CS GPIO_NUM_4
+#define TOUCH_WAKE_GPIO GPIO_NUM_21
+#define TOUCH_WAKE_MASK (1ULL << TOUCH_WAKE_GPIO)
 #define SD_ENABLE (1u << 4) /* AW9523 P0.4 */
 #define AXP_SD_LDO (1u << 3) /* ALDO4 */
 #define LCD_RESET (1u << 1)  /* AW9523 P1.1 */
 #define TOUCH_RESET (1u << 0) /* AW9523 P0.0 */
 #define AMP_RESET (1u << 2)   /* AW9523 P0.2 */
+#define TOUCH_INT (1u << 2)   /* AW9523 P1.2 */
+#define IO_INPUT1 0x01
 #define IO_P0 0x02
 #define IO_P1 0x03
 #define IO_CFG0 0x04
 #define IO_CFG1 0x05
+#define IO_INT0 0x06
+#define IO_INT1 0x07
+#define TOUCH_STATUS 0x02
+#define TOUCH_INT_MODE 0xa4
+#define TOUCH_INT_TRIGGER 0x01
 #define AXP_LDO_ENABLE 0x90
+#define AXP_AUDIO_LDOS 0x03 /* ALDO1 (AW88298) and ALDO2 (ES7210) */
 #define AXP_BACKLIGHT (1u << 7)
 #define AXP_VBUS_GOOD (1u << 5)
 #define AXP_BATTERY_PRESENT (1u << 3)
@@ -63,13 +80,10 @@ core_display_status_t board_core_display_status(void) {
 
 static _Atomic unsigned s_requested_brightness = SCREEN_BRIGHTNESS_LEVEL_COUNT;
 static unsigned s_applied_brightness;
-static screen_touch_area_t s_contact;
-static bool s_action_enabled;
-static bool s_setup_enabled;
+static board_core_wake_filter_t s_wake_touch;
 
-void board_panel_controls(bool action, bool setup) {
-  s_action_enabled = action;
-  s_setup_enabled = setup;
+bool board_core_consume_wake_touch(unsigned points) {
+  return board_core_wake_filter_consume(&s_wake_touch, points, hw_clock_ms());
 }
 
 static esp_err_t read_reg(i2c_master_dev_handle_t dev, uint8_t reg,
@@ -113,13 +127,22 @@ static esp_err_t core_init(void) {
   if (!s_axp_lock) s_axp_lock = xSemaphoreCreateMutexStatic(&s_axp_lock_storage);
   ESP_RETURN_ON_ERROR(add_device(0x58, 400000, &s_expander), TAG, "AW9523");
   ESP_RETURN_ON_ERROR(add_device(0x38, 100000, &s_touch), TAG, "FT6336");
+  s_wake_touch.suppress = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1 &&
+      (esp_sleep_get_ext1_wakeup_status() & TOUCH_WAKE_MASK) != 0;
+  if (s_wake_touch.suppress)
+    ESP_RETURN_ON_ERROR(rtc_gpio_deinit(TOUCH_WAKE_GPIO), TAG, "release touch wake GPIO");
+  ESP_RETURN_ON_ERROR(write_reg(s_expander, IO_INT0, 0xff), TAG, "mask AW9523 P0 interrupts");
+  ESP_RETURN_ON_ERROR(write_reg(s_expander, IO_INT1, 0xff), TAG, "mask AW9523 P1 interrupts");
 
   /* Keep the same charger voltage and TS-pin mode as the CoreS3 vendor BSP.
    * TS reads VBUS on this board rather than a cell thermistor. */
   ESP_RETURN_ON_ERROR(write_reg(s_axp, 0x64, 3), TAG, "4.2 V charger target");
   ESP_RETURN_ON_ERROR(update_reg(s_axp, 0x50, 0x10, 0x10), TAG, "charger TS input");
   ESP_RETURN_ON_ERROR(update_reg(s_expander, 0x11, 0x10, 0x10), TAG, "expander push-pull");
-  ESP_RETURN_ON_ERROR(update_reg(s_expander, IO_P0, TOUCH_RESET | AMP_RESET, 0),
+  /* The touch controller stays powered in deep sleep. Preserve the contact it
+   * used to wake us if its reset pin is still high. */
+  uint8_t reset_mask = s_wake_touch.suppress ? AMP_RESET : TOUCH_RESET | AMP_RESET;
+  ESP_RETURN_ON_ERROR(update_reg(s_expander, IO_P0, reset_mask, 0),
                       TAG, "assert touch/amp reset");
   ESP_RETURN_ON_ERROR(update_reg(s_expander, IO_P1, LCD_RESET, 0), TAG, "assert LCD reset");
   ESP_RETURN_ON_ERROR(update_reg(s_expander, IO_CFG0, TOUCH_RESET | AMP_RESET, 0),
@@ -127,7 +150,8 @@ static esp_err_t core_init(void) {
   ESP_RETURN_ON_ERROR(update_reg(s_expander, IO_CFG1, LCD_RESET, 0), TAG, "LCD reset output");
   ESP_RETURN_ON_ERROR(write_reg(s_axp, 0x92, 13), TAG, "AW88298 1.8 V");
   ESP_RETURN_ON_ERROR(write_reg(s_axp, 0x93, 28), TAG, "ES7210 3.3 V");
-  ESP_RETURN_ON_ERROR(update_reg(s_axp, AXP_LDO_ENABLE, 0x03, 0x03), TAG, "enable codec rails");
+  ESP_RETURN_ON_ERROR(update_reg(s_axp, AXP_LDO_ENABLE, AXP_AUDIO_LDOS, AXP_AUDIO_LDOS),
+                      TAG, "enable codec rails");
   vTaskDelay(pdMS_TO_TICKS(20));
   ESP_RETURN_ON_ERROR(update_reg(s_expander, IO_P0, TOUCH_RESET | AMP_RESET,
                                   TOUCH_RESET | AMP_RESET), TAG, "release touch/amp reset");
@@ -158,19 +182,14 @@ static void lcd_select(bool selected) {
   }
 }
 
-static esp_err_t lcd_write_selected(uint8_t op, const uint8_t *args, size_t size) {
-  esp_err_t err = lcd_transfer(false, &op, 1);
-  if (err == ESP_OK && size) err = lcd_transfer(true, args, size);
-  return err;
-}
-
 static esp_err_t lcd_command(uint8_t op, const uint8_t *args, size_t size) {
   /* CS is driven manually because the LCD D/C pin is also the card's MISO.
    * Keep SD transactions outside the entire D/C output interval. */
   esp_err_t acquired = spi_device_acquire_bus(s_lcd, portMAX_DELAY);
   if (acquired != ESP_OK) return acquired;
   lcd_select(true);
-  esp_err_t err = lcd_write_selected(op, args, size);
+  esp_err_t err = lcd_transfer(false, &op, 1);
+  if (err == ESP_OK && size) err = lcd_transfer(true, args, size);
   lcd_select(false);
   spi_device_release_bus(s_lcd);
   return err;
@@ -282,7 +301,7 @@ static esp_err_t panel_init(void) {
   ESP_RETURN_ON_ERROR(lcd_command(0x29, NULL, 0), TAG, "LCD on");
   if (s_requested_brightness == SCREEN_BRIGHTNESS_LEVEL_COUNT) {
     unsigned expected = SCREEN_BRIGHTNESS_LEVEL_COUNT;
-    unsigned saved = voice_settings_load_brightness();
+    unsigned saved = board_brightness_saved();
     (void)atomic_compare_exchange_strong(&s_requested_brightness, &expected, saved);
   }
   ESP_LOGI(TAG, "LCD ILI9342%c, touch firmware 0x%02x", panel_e ? 'E' : 'C', touch_firmware);
@@ -304,51 +323,42 @@ bool board_panel_init(void) {
   return true;
 }
 
-bool board_panel_draw(const uint16_t *pixels, screen_rotation_t rotation) {
+void board_panel_flush(screen_partial_rect_t area, uint16_t *pixels, screen_rotation_t rotation) {
   (void)rotation;
+  const uint8_t columns[] = {area.x1 >> 8, area.x1, area.x2 >> 8, area.x2};
+  const uint8_t rows[] = {area.y1 >> 8, area.y1, area.y2 >> 8, area.y2};
+  const uint8_t set_columns = 0x2a, set_rows = 0x2b, write = 0x2c;
+  size_t pixel_count = (area.x2 - area.x1 + 1) * (area.y2 - area.y1 + 1);
+  for (size_t i = 0; i < pixel_count; ++i)
+    pixels[i] = __builtin_bswap16(pixels[i]);
 
-  const uint8_t cols[] = {0, 0, (SCREEN_W - 1) >> 8, (SCREEN_W - 1) & 0xff};
-  const uint8_t rows[] = {0, 0, 0, SCREEN_H - 1};
-  if (spi_device_acquire_bus(s_lcd, portMAX_DELAY) != ESP_OK) return false;
+  /* Hold the shared SPI bus for the entire D/C output interval. SD can run
+   * between LVGL rectangles with GPIO35 restored to MISO input. */
+  if (spi_device_acquire_bus(s_lcd, portMAX_DELAY) != ESP_OK) return;
   lcd_select(true);
-  esp_err_t err = lcd_write_selected(0x2a, cols, sizeof(cols));
-  if (err == ESP_OK) err = lcd_write_selected(0x2b, rows, sizeof(rows));
-  if (err == ESP_OK) err = lcd_write_selected(0x2c, NULL, 0);
-  uint8_t row[SCREEN_W * 2] __attribute__((aligned(4)));
-  for (int y = 0; y < SCREEN_H && err == ESP_OK; ++y) {
-    for (int x = 0; x < SCREEN_W; ++x) {
-      uint16_t pixel = *pixels++;
-      row[x * 2] = pixel >> 8;
-      row[x * 2 + 1] = pixel;
-    }
-    err = lcd_transfer(true, row, sizeof(row));
-  }
+  esp_err_t err = lcd_transfer(false, &set_columns, 1);
+  if (err == ESP_OK) err = lcd_transfer(true, columns, sizeof(columns));
+  if (err == ESP_OK) err = lcd_transfer(false, &set_rows, 1);
+  if (err == ESP_OK) err = lcd_transfer(true, rows, sizeof(rows));
+  if (err == ESP_OK) err = lcd_transfer(false, &write, 1);
+  if (err == ESP_OK) err = lcd_transfer(true, pixels, pixel_count * sizeof(*pixels));
   lcd_select(false);
   spi_device_release_bus(s_lcd);
-  return err == ESP_OK;
+  if (err != ESP_OK) ESP_LOGW(TAG, "LCD partial transfer: %s", esp_err_to_name(err));
 }
 
-bool hw_button_raw(void) {
+bool board_touch_read(unsigned *points, int *x, int *y) {
   if (!s_board_ready) return false;
   uint8_t sample[5];
-  if (read_reg(s_touch, 0x02, sample, sizeof(sample)) == ESP_OK) {
-    unsigned num_points = sample[0] & 0x0f;
-    unsigned x = ((sample[1] & 0x0f) << 8) | sample[2];
-    unsigned y = ((sample[3] & 0x0f) << 8) | sample[4];
-    /* Multi-touch counts as contact but cannot start an action. A failed
-     * I2C read keeps the last contact, avoiding a fabricated release. */
-    screen_touch_area_t next = screen_ui_touch_area(s_contact, num_points != 0,
-                                                    num_points == 1 ? x : SCREEN_W, y);
-    if (s_contact == SCREEN_TOUCH_NONE &&
-        ((next == SCREEN_TOUCH_ACTION && !s_action_enabled) ||
-         (next == SCREEN_TOUCH_SETUP && !s_setup_enabled)))
-      next = SCREEN_TOUCH_OTHER;
-    s_contact = next;
-  }
-  return s_contact == SCREEN_TOUCH_ACTION;
+  if (read_reg(s_touch, 0x02, sample, sizeof(sample)) != ESP_OK) return false;
+  *points = sample[0] & 0x0f;
+  *x = ((sample[1] & 0x0f) << 8) | sample[2];
+  *y = ((sample[3] & 0x0f) << 8) | sample[4];
+  return true;
 }
 
-/* SD is accessed only by the queue service once the display owns SPI3. */
+bool hw_button_raw(void) { return board_ui_voice_touch_down(); }
+
 static void sd_release_cs(void) {
   gpio_set_level(SD_CS, 1);
   gpio_set_direction(SD_CS, GPIO_MODE_OUTPUT);
@@ -397,17 +407,104 @@ bool board_cores3_lite_sd_unmount(const char *mount_path) {
 }
 
 bool board_panel_is_ready(void) { return s_panel_ready; }
+bool board_panel_is_lit(void) { return s_backlight_on; }
 bool board_usb_powered(void) { return s_usb_powered; }
 int board_battery_percent(void) { return s_battery_percent; }
 bool board_battery_charging(void) { return s_battery_charging; }
 screen_rotation_t board_panel_rotation(void) { return SCREEN_ROTATION_0; }
 
-bool board_setup_pressed(void) {
-  return s_contact == SCREEN_TOUCH_SETUP;
+static esp_err_t arm_touch_wakeup(void) {
+  const gpio_config_t wake_pin = {
+    .pin_bit_mask = TOUCH_WAKE_MASK,
+    .mode = GPIO_MODE_INPUT,
+    .pull_up_en = GPIO_PULLUP_ENABLE,
+  };
+  uint8_t input;
+  ESP_RETURN_ON_ERROR(gpio_config(&wake_pin), TAG, "touch wake GPIO");
+  ESP_RETURN_ON_ERROR(rtc_gpio_pullup_en(TOUCH_WAKE_GPIO), TAG, "touch wake pull-up");
+  ESP_RETURN_ON_ERROR(rtc_gpio_pulldown_dis(TOUCH_WAKE_GPIO), TAG, "touch wake pull-down");
+  ESP_RETURN_ON_ERROR(update_reg(s_expander, IO_CFG1, TOUCH_INT, TOUCH_INT),
+                      TAG, "touch interrupt input");
+  ESP_RETURN_ON_ERROR(write_reg(s_touch, TOUCH_INT_MODE, TOUCH_INT_TRIGGER),
+                      TAG, "FT6336 trigger mode");
+  ESP_RETURN_ON_ERROR(write_reg(s_expander, IO_INT1, (uint8_t)~TOUCH_INT),
+                      TAG, "unmask only touch interrupt");
+  /* The input read acknowledges any stale AW9523 interrupt. A subsequent
+   * edge remains latched for the RTC wake detector. */
+  ESP_RETURN_ON_ERROR(read_reg(s_expander, IO_INPUT1, &input, 1),
+                      TAG, "clear stale AW9523 interrupt");
+  if (!(input & TOUCH_INT) || !gpio_get_level(TOUCH_WAKE_GPIO))
+    return ESP_ERR_INVALID_STATE;
+  return esp_sleep_enable_ext1_wakeup(TOUCH_WAKE_MASK, ESP_EXT1_WAKEUP_ANY_LOW);
 }
 
-void board_power_idle_tick(bool busy, bool setup_pressed, uint32_t now_ms, uint32_t timeout_ms) {
-  (void)setup_pressed;
+static bool core_sleep_inputs_idle(void) {
+  uint8_t power, points;
+  return read_reg(s_axp, 0x00, &power, 1) == ESP_OK &&
+      (power & (AXP_VBUS_GOOD | AXP_BATTERY_PRESENT)) == AXP_BATTERY_PRESENT &&
+      read_reg(s_touch, TOUCH_STATUS, &points, 1) == ESP_OK &&
+      !(points & 0x0f) && gpio_get_level(TOUCH_WAKE_GPIO);
+}
+
+static esp_err_t set_codec_rails(bool on) {
+  xSemaphoreTake(s_axp_lock, portMAX_DELAY);
+  esp_err_t err = update_reg(s_axp, AXP_LDO_ENABLE, AXP_AUDIO_LDOS,
+                             on ? AXP_AUDIO_LDOS : 0);
+  xSemaphoreGive(s_axp_lock);
+  return err;
+}
+
+static void core_try_deep_sleep(void) {
+  if (s_wake_touch.suppress || !board_core_sleep_allowed() || !voice_ota_storage_begin()) return;
+  if (!voice_offline_sleep_lock()) {
+    voice_ota_storage_end();
+    return;
+  }
+  if (!voice_config_httpd_sleep_lock()) {
+    voice_offline_sleep_unlock();
+    voice_ota_storage_end();
+    return;
+  }
+
+  bool lcd_asleep = false;
+  esp_err_t err = arm_touch_wakeup();
+  if (err == ESP_OK && core_sleep_inputs_idle()) {
+    err = set_backlight(false, s_requested_brightness);
+    if (err == ESP_OK) {
+      /* SLPIN cuts panel scanning while leaving touch and the expander live. */
+      err = lcd_command(0x10, NULL, 0);
+      lcd_asleep = true;
+      vTaskDelay(pdMS_TO_TICKS(5) + 1);
+    }
+    if (err == ESP_OK && board_core_sleep_allowed() && core_sleep_inputs_idle()) {
+      board_prepare_deep_sleep();
+      err = set_codec_rails(false);
+      if (err == ESP_OK && core_sleep_inputs_idle()) {
+        board_stop_wifi_for_sleep();
+        esp_deep_sleep_start();
+      }
+      if (set_codec_rails(true) != ESP_OK)
+        ESP_LOGE(TAG, "Cannot restore codec rails after canceled sleep");
+    }
+  }
+
+  if (lcd_asleep) {
+    if (lcd_command(0x11, NULL, 0) == ESP_OK) {
+      vTaskDelay(pdMS_TO_TICKS(120));
+    } else {
+      s_panel_ready = false;
+    }
+  }
+  (void)esp_sleep_disable_ext1_wakeup_io(TOUCH_WAKE_MASK);
+  (void)write_reg(s_expander, IO_INT1, 0xff);
+  (void)write_reg(s_touch, TOUCH_INT_MODE, 0);
+  voice_config_httpd_sleep_unlock();
+  voice_offline_sleep_unlock();
+  voice_ota_storage_end();
+}
+
+void board_power_idle_tick(bool busy, bool user_active, uint32_t now_ms, uint32_t timeout_ms) {
+  static uint32_t last_sleep_attempt;
   static screen_power_policy_t policy;
   static uint32_t last_poll;
   static screen_power_source_t source;
@@ -427,7 +524,11 @@ void board_power_idle_tick(bool busy, bool setup_pressed, uint32_t now_ms, uint3
         read_reg(s_axp, 0x01, &charge, 1) == ESP_OK && (charge & 0x60) == 0x20;
   }
   bool standby = screen_power_should_standby(&policy, now_ms, source,
-      busy || s_contact != SCREEN_TOUCH_NONE, timeout_ms);
+      busy || user_active, timeout_ms);
+  if (standby && !user_active && now_ms - last_sleep_attempt >= 1000) {
+    last_sleep_attempt = now_ms;
+    core_try_deep_sleep();
+  }
   unsigned requested = s_requested_brightness;
   static uint32_t retry_at;
   if ((!retry_at || (int32_t)(now_ms - retry_at) >= 0) &&

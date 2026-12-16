@@ -182,7 +182,7 @@ static void test_core_layout_pairs_visible_actions_and_touch_areas(void) {
   TEST_ASSERT_NULL(screen_ui_core_action(&m));
   m.setup = true;
   TEST_ASSERT_TRUE(screen_render(screen, 320, 240, &m));
-  TEST_ASSERT_FALSE(screen_ui_core_settings(&m));
+  TEST_ASSERT_TRUE(screen_ui_core_settings(&m));
   TEST_ASSERT_EQUAL_HEX16(0xffff, screen[58 * 320 + 16]);
 
   screen_touch_area_t area = screen_ui_touch_area(SCREEN_TOUCH_NONE, true, 15, 174);
@@ -215,37 +215,4 @@ static void test_core_setup_keeps_offline_recording_accessible(void) {
   TEST_ASSERT_NOT_EQUAL(m.view.accent, screen[174 * 320 + 16]);
 }
 
-static void test_core_skips_static_phases_and_preserves_live_updates(void) {
-  screen_render_model_t previous = {
-    .view = screen_ui_view(STATE_IDLE), .state = STATE_IDLE, .phase = 1,
-    .touch_input = true, .battery_percent = 80, .usb = true,
-  };
-  screen_render_model_t current = previous;
-  current.phase++;
-  TEST_ASSERT_FALSE(screen_core_live_content_changed(&previous, &current));
-
-  current.offline.pending++;
-  TEST_ASSERT_TRUE(screen_core_live_content_changed(&previous, &current));
-
-  current = previous;
-  current.usb = false;
-  TEST_ASSERT_TRUE(screen_core_live_content_changed(&previous, &current));
-
-  current = previous;
-  current.touch_ready = true;
-  TEST_ASSERT_TRUE(screen_core_live_content_changed(&previous, &current));
-
-  previous.view.icon = SCREEN_ICON_THINKING;
-  current = previous;
-  current.phase++;
-  TEST_ASSERT_TRUE(screen_core_live_content_changed(&previous, &current));
-
-  previous.state = STATE_RECORDING;
-  previous.view = screen_ui_view(STATE_RECORDING);
-  previous.timer = screen_ui_recording_timer(0, 0, 120);
-  current = previous;
-  current.timer = screen_ui_recording_timer(0, 1000, 120);
-  TEST_ASSERT_TRUE(screen_core_live_content_changed(&previous, &current));
-}
-
-int main(void) {UNITY_BEGIN();RUN_TEST(test_core_skips_static_phases_and_preserves_live_updates);RUN_TEST(test_core_setup_keeps_offline_recording_accessible);RUN_TEST(test_core_layout_pairs_visible_actions_and_touch_areas);RUN_TEST(button_left_guidance_is_readable);RUN_TEST(landscape_columns_move_without_reflection);RUN_TEST(rotation_preserves_portrait_and_setup);RUN_TEST(ready_toggle_has_icon_and_explicit_action);RUN_TEST(ready_hold_has_icon_and_explicit_action);RUN_TEST(ready_wake_has_icon_and_invocation);RUN_TEST(selected_idle_overrides_are_preserved);RUN_TEST(bounds_and_layouts);RUN_TEST(long_message_and_setup);RUN_TEST(all_copy);return UNITY_END();}
+int main(void) {UNITY_BEGIN();RUN_TEST(test_core_setup_keeps_offline_recording_accessible);RUN_TEST(test_core_layout_pairs_visible_actions_and_touch_areas);RUN_TEST(button_left_guidance_is_readable);RUN_TEST(landscape_columns_move_without_reflection);RUN_TEST(rotation_preserves_portrait_and_setup);RUN_TEST(ready_toggle_has_icon_and_explicit_action);RUN_TEST(ready_hold_has_icon_and_explicit_action);RUN_TEST(ready_wake_has_icon_and_invocation);RUN_TEST(selected_idle_overrides_are_preserved);RUN_TEST(bounds_and_layouts);RUN_TEST(long_message_and_setup);RUN_TEST(all_copy);return UNITY_END();}
