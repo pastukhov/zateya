@@ -23,6 +23,8 @@ import json
 class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   if self.path == '/api/voice/auth':
+   if self.headers.get('Content-Length') is not None:
+    self.send_response(400); self.end_headers(); return
    valid = self.headers.get('Authorization') == 'Bearer test-marker' and self.headers.get('X-Device-Id') == 'test'
    self.send_response(204 if valid else 401); self.end_headers(); return
   self.send_response(200); self.end_headers(); self.wfile.write(b'ok')
@@ -55,11 +57,13 @@ ThreadingHTTPServer(('0.0.0.0', 8080), Handler).serve_forever()
                 return error.code, error.read()
         for _ in range(50):
             try:
-                if request('/')[0] == 404:
+                if request('/health/ready')[0] == 200:
                     break
             except OSError:
                 pass
             time.sleep(.1)
+        else:
+            raise AssertionError('Proxy and mock backend did not become ready')
         for path in ['/', '/docs', '/metrics', '/health/live', '/data/foo',
                      '/api/voice/auth', '/_device_auth', '/api/alice/webhook/extra']:
             assert request(path)[0] == 404, path
@@ -71,7 +75,6 @@ ThreadingHTTPServer(('0.0.0.0', 8080), Handler).serve_forever()
                                         auth='Bearer test-marker', body=payload.decode())
         assert request('/api/alice/webhook', 'POST', b'x'*65537)[0] == 413
         assert request('/api/voice/turns')[0] == 405
-        assert request('/health/ready')[0] == 200
         for path in ['/api/device/cues/generation', '/api/device/cues/mp3/'+'a'*64+'/listening.mp3', '/api/voice/history', '/api/voice/turns/'+str(uuid.uuid4())+'/answer', '/api/firmware/manifest', '/api/voice/turns/'+str(uuid.uuid4()),
                      '/api/device/cues/listening?codec=opus-v1', '/api/device/cues/audio/'+'a'*64+'.vop', '/api/device/cues/listening', '/api/device/cues/processing', '/api/device/cues/offline',
                      '/api/device/cues/ready', '/api/device/cues/done', '/api/device/cues/cancelled',
@@ -83,9 +86,17 @@ ThreadingHTTPServer(('0.0.0.0', 8080), Handler).serve_forever()
             assert request(path, device='other')[0] == 401, path
             time.sleep(.31)
         assert request('/api/voice/turns', 'POST', b'pcm', token='wrong')[0] == 401
-        for _ in range(8):
-            assert request('/api/voice/turns', 'POST', b'', token='attacker')[0] in (401, 429)
+        attacker_statuses = [request('/api/voice/turns', 'POST', b'', token='attacker')[0]
+                             for _ in range(8)]
+        assert set(attacker_statuses) == {401, 429}
         assert request('/api/voice/turns', 'POST', b'pcm')[0] == 200
+        pcm = b'\x00\x01' * 32769
+        status, body = request('/api/voice/turns', 'POST', pcm)
+        assert status == 200, body
+        assert json.loads(body) == dict(path='/api/voice/turns',
+                                        auth='Bearer test-marker', body=pcm.decode())
+        assert request('/api/voice/turns', 'POST', pcm, token='wrong')[0] == 401
+        assert request('/api/voice/turns', 'POST', b'\x00' * 19200001)[0] == 413
         assert request('/api/devices/diagnostics', 'POST', b'x'*16385)[0] == 413
         logs = docker('logs', name+'-proxy')
         assert 'test-marker' not in logs
