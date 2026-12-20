@@ -228,3 +228,31 @@ def test_yaml_surrogate_escapes_do_not_break_cli(tmp_path, capsys):
     assert pairs(report) == {frozenset(('scope/a.md', 'scope/b.md'))}
     page = next(page for page in report['candidates'][0] if page['path'] == 'scope/a.md')
     assert page['title'] == 'a'
+
+
+def test_hardlinked_sources_are_excluded_from_scan(tmp_path):
+    outside = write(tmp_path, 'outside/secret.md', 'Общая тема secret-marker')
+    first = write(tmp_path, 'scope/a.md', 'Общая тема')
+    write(tmp_path, 'scope/b.md', 'Общая тема')
+    write(tmp_path, 'scope/c.md', 'Общая тема')
+    os.link(outside, tmp_path / 'scope/leak.md')
+    os.link(first, tmp_path / 'scope/duplicate.md')
+
+    report = audit(tmp_path, 'scope')
+
+    assert pairs(report) == {frozenset(('scope/b.md', 'scope/c.md'))}
+    assert report['coverage']['read_files'] == 2
+    assert report['coverage']['skip_reasons'] == {'hardlink': 3}
+    assert report['coverage']['truncated']
+    assert 'secret-marker' not in json.dumps(report)
+
+
+def test_hardlinked_source_fails_hash_revalidation(tmp_path):
+    first = write(tmp_path, 'scope/a.md', 'Общая тема')
+    write(tmp_path, 'scope/b.md', 'Общая тема')
+    pair = audit(tmp_path, 'scope')['candidates'][0]
+    assert verify_pair_hashes(tmp_path, 'scope', pair)
+
+    os.link(first, tmp_path / 'outside.md')
+
+    assert not verify_pair_hashes(tmp_path, 'scope', pair)

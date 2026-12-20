@@ -63,7 +63,10 @@ def _directory(vault, parts):
 
 
 def _identity(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return (
+        info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+        info.st_nlink,
+    )
 
 
 class _ReadError(Exception):
@@ -77,6 +80,8 @@ def _read_markdown(descriptor, name, cap):
     before = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
     if not stat.S_ISREG(before.st_mode):
         raise _ReadError('special_file')
+    if before.st_nlink != 1:
+        raise _ReadError('hardlink')
     if before.st_size > cap:
         raise _ReadError('byte_limit')
     fd = os.open(name, _FILE_FLAGS, dir_fd=descriptor)
