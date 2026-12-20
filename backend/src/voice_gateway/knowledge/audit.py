@@ -424,14 +424,41 @@ def verify_pair_hashes(vault, scope, pair, *, max_file_bytes=131072):
     return True
 
 
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+class _StoreOnce(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f'{option_string} can only be supplied once')
+        setattr(namespace, self.dest, True if self.nargs == 0 else values)
+
+
+def main(argv=None, *, transport=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('vault')
-    parser.add_argument('--scope', required=True)
-    parser.add_argument('--max-pairs', type=int, default=20)
+    parser.add_argument('--scope', required=True, action=_StoreOnce)
+    parser.add_argument('--max-pairs', type=int, action=_StoreOnce)
+    parser.add_argument('--openai', action=_StoreOnce, nargs=0)
+    parser.add_argument('--model', action=_StoreOnce)
+    parser.add_argument('--input-usd-per-million', action=_StoreOnce)
+    parser.add_argument('--output-usd-per-million', action=_StoreOnce)
+    parser.add_argument('--budget-usd', action=_StoreOnce)
+    parser.add_argument('--expires-at', action=_StoreOnce)
+    parser.add_argument('--budget-db', action=_StoreOnce)
     try:
         args = parser.parse_args(argv)
-        report = audit(args.vault, args.scope, max_pairs=args.max_pairs)
+        paid_options = (args.model, args.input_usd_per_million, args.output_usd_per_million,
+                        args.budget_usd, args.expires_at, args.budget_db)
+        if args.openai:
+            if not all(paid_options):
+                raise ValueError('All OpenAI budget and model options are required')
+            from .audit_openai import OpenAIConfig, compare_candidates
+            config = OpenAIConfig.from_args(args, os.environ.get('ZATEYA_AUDIT_OPENAI_KEY'))
+            config.validate()
+        elif any(value is not None for value in paid_options):
+            raise ValueError('OpenAI options require --openai')
+        max_pairs = 20 if args.max_pairs is None else args.max_pairs
+        report = audit(args.vault, args.scope, max_pairs=max_pairs)
+        if args.openai:
+            report = compare_candidates(args.vault, args.scope, report, config, transport=transport)
     except SystemExit as exc:
         return exc.code
     except ValueError as exc:
