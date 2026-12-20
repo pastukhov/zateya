@@ -5,6 +5,7 @@ from decimal import Decimal
 from fractions import Fraction
 import math
 import os
+import re
 from pathlib import Path
 import sqlite3
 import stat
@@ -18,6 +19,8 @@ _APPLICATION_ID = 0x5A415544  # ZAUD
 def positive_decimal(value):
     """Reject ambiguous, nonfinite or impractically large monetary values."""
     try:
+        if isinstance(value, str) and not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?', value):
+            raise ValueError
         number = Decimal(value)
         if (
             not number.is_finite() or number <= 0 or number > MAX_MICRO_USD

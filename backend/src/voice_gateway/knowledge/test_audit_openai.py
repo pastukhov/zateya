@@ -181,6 +181,11 @@ def test_expired_insufficient_and_invalid_configuration(scenario, capsys, monkey
         set_arg(args, '--budget-db', vault / 'state.sqlite3'),
         set_arg(args, '--budget-db', vault.parent / 'missing' / 'state.sqlite3'),
         set_arg(args, '--input-usd-per-million', 'NaN'),
+        set_arg(args, '--input-usd-per-million', '1__000'),
+        set_arg(args, '--input-usd-per-million', '1e__3'),
+        set_arg(args, '--input-usd-per-million', ' 1'),
+        set_arg(args, '--output-usd-per-million', '1 '),
+        set_arg(args, '--budget-usd', '０.００１'),
         set_arg(args, '--output-usd-per-million', '0'),
         set_arg(args, '--budget-usd', '-1'),
         set_arg(args, '--expires-at', '2050-01-01'),
@@ -260,3 +265,37 @@ def test_two_processes_cannot_reserve_the_same_budget(scenario):
     name, result = result_queue.get(timeout=5)
     assert name == 'first'
     assert result['requests'] == 1
+
+
+@pytest.mark.parametrize('open_end,meta_end,close_end', [
+    ('\r', '\r', '\r'),
+    ('\r\n', '\r', '\n'),
+    ('\n', '\r', '\r\n'),
+])
+def test_mixed_frontmatter_line_breaks_do_not_leak(scenario, capsys, open_end, meta_end, close_end):
+    vault, args = scenario
+    excerpt = 'Project Astra has budget 8 rubles.\rExtra line\r'
+    (vault / 'ideas/a.md').write_bytes(
+        ('---' + open_end + 'private: secret-marker' + meta_end + '---' + close_end + excerpt).encode()
+    )
+
+    def handler(request):
+        body = json.loads(request.content)
+        assert 'secret-marker' not in request.content.decode()
+        assert json.loads(body['input'])['A'] == excerpt
+        return httpx.Response(200, json=reply())
+
+    report = run(args, capsys, handler)
+    assert report['requests'] == 1
+    assert len(report['conflicts']) == 1
+
+
+@pytest.mark.parametrize('option,value', [
+    ('--input-usd-per-million', '1e0'),
+    ('--output-usd-per-million', '1.0'),
+    ('--budget-usd', '2E-2'),
+])
+def test_supported_ascii_decimal_notation(scenario, capsys, option, value):
+    _, args = scenario
+    report = run(set_arg(args, option, value), capsys, lambda _: httpx.Response(200, json=reply()))
+    assert report['estimated_micro_usd'] == 300

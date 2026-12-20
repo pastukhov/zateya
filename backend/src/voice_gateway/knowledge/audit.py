@@ -113,9 +113,11 @@ def _metadata(path, raw_text):
     title = Path(path).stem
     aliases = []
     content = raw_text
-    opening = re.match(r'\ufeff?---[ \t]*(?:\r?\n|$)', raw_text)
+    opening = re.match(r'\ufeff?---[ \t]*(?:\r\n|\r|\n|$)', raw_text)
     if opening:
-        closing = re.compile(r'(?m)^---[ \t]*\r?(?:\n|$)').search(raw_text, opening.end())
+        closing = re.compile(r'(?:(?<=\r)|(?<=\n))---[ \t]*(?:\r\n|\r|\n|$)').search(
+            raw_text, opening.end()
+        )
         if closing is None:
             raise _ReadError('unclosed_frontmatter')
         if closing.start() - opening.end() <= 8192:
