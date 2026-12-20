@@ -206,3 +206,25 @@ def test_frontmatter_is_scoring_metadata_and_never_excerpt_content(tmp_path):
         assert page['content'].strip()
         assert page['sha256'] == hashlib.sha256((tmp_path / page['path']).read_bytes()).hexdigest()
     assert report['coverage']['skipped_files'] == 2
+
+
+def test_small_excerpt_is_nonempty_when_only_titles_match(tmp_path):
+    for name in ('a.md', 'b.md'):
+        write(tmp_path, f'scope/{name}', '---\ntitle: тема\n---\n' + ' ' * 133 + 'x' + ' ' * 133)
+    report = audit(tmp_path, 'scope', max_excerpt_chars=1)
+    assert len(report['candidates']) == 1
+    assert all(page['content'] == 'x' for page in report['candidates'][0])
+
+
+def test_yaml_surrogate_escapes_do_not_break_cli(tmp_path, capsys):
+    write(tmp_path, 'scope/a.md', '---\ntitle: "\\uD800"\n---\nОбщая тема.')
+    aliased = write(tmp_path, 'scope/b.md', '---\naliases: ["\\uD800", "Общая тема"]\n---\nОбщая тема.')
+    _, aliases, _ = audit_module._metadata('scope/b.md', aliased.read_text(encoding='utf-8'))
+    assert aliases == ['Общая тема']
+    assert main([str(tmp_path), '--scope', 'scope']) == 0
+    report_text = capsys.readouterr().out
+    report_text.encode('utf-8')
+    report = json.loads(report_text)
+    assert pairs(report) == {frozenset(('scope/a.md', 'scope/b.md'))}
+    page = next(page for page in report['candidates'][0] if page['path'] == 'scope/a.md')
+    assert page['title'] == 'a'

@@ -80,7 +80,7 @@ def _read_markdown(descriptor, name, cap):
     if before.st_size > cap:
         raise _ReadError('byte_limit')
     fd = os.open(name, _FILE_FLAGS, dir_fd=descriptor)
-    with os.fdopen(fd, 'rb') as stream:
+    with os.fdopen(fd, 'rb', buffering=0) as stream:
         opened = os.fstat(stream.fileno())
         if _identity(opened) != _identity(before) or not stat.S_ISREG(opened.st_mode):
             raise _ReadError('changed_source')
@@ -142,7 +142,13 @@ def _metadata(path, raw_text):
 
 
 def _string_node(value):
-    return isinstance(value, yaml.ScalarNode) and value.tag == 'tag:yaml.org,2002:str'
+    if not isinstance(value, yaml.ScalarNode) or value.tag != 'tag:yaml.org,2002:str':
+        return False
+    try:
+        value.value.encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _topic_words(content):
@@ -225,6 +231,12 @@ class _Scan:
             is_markdown = name.lower().endswith('.md') and not stat.S_ISDIR(info.st_mode)
             if _excluded(name):
                 self._skip('excluded', file=is_markdown)
+                continue
+            try:
+                _relative_parts(name)
+                name.encode('utf-8')
+            except (ValueError, UnicodeEncodeError):
+                self._skip('invalid_path', file=is_markdown)
                 continue
             relative = (*parts, name)
             if stat.S_ISDIR(info.st_mode):
@@ -326,10 +338,13 @@ def _page(vault, document, other, cap):
         wanted = document.body & (other.body | other.headline)
         starts = range(0, len(content), max(128, cap // 2))
         tail = max(0, len(content) - cap)
-        start = min(
-            (*starts, tail),
-            key=lambda offset: (-len(wanted & _topic_words(content[offset:offset+cap])), offset),
-        )
+        first_text = re.search(r'\S', content).start()
+
+        def window_rank(offset):
+            window = content[offset:offset+cap]
+            return -bool(window.strip()), -len(wanted & _topic_words(window)), offset
+
+        start = min((*starts, tail, first_text), key=window_rank)
         content = content[start:start+cap]
     return dict(
         path=document.path, title=document.title, sha256=document.sha256,
@@ -417,6 +432,8 @@ def main(argv=None) -> int:
     try:
         args = parser.parse_args(argv)
         report = audit(args.vault, args.scope, max_pairs=args.max_pairs)
+    except SystemExit as exc:
+        return exc.code
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
