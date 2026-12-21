@@ -1,4 +1,4 @@
-"""Verify the one explicitly published OTA release before serving any bytes."""
+"""Verify each board's explicitly published OTA release before serving bytes."""
 
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 
 SLOT_BYTES = 0x300000
+BOARD_NAMES = ("sticks3", "cores3-lite", "capsule")
+LAYOUT = "ota-v1"
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -34,16 +36,22 @@ def _read_limited(path: Path, limit: int) -> bytes:
     return data
 
 
-def verified_stable(root: Path) -> StableRelease | None:
+def verified_stable(root: Path, board: str = "sticks3",
+                    expected_digest: str | None = None) -> StableRelease | None:
+    if board not in BOARD_NAMES:
+        return None
+    board_root = root if board == "sticks3" else root / "boards" / board
     try:
-        pointer = json.loads(_read_limited(root / "stable.json", 1024))
+        pointer = json.loads(_read_limited(board_root / "stable.json", 1024))
         if (not isinstance(pointer, dict) or set(pointer) != {"release_seq", "sha256"}
-                or type(pointer["release_seq"]) is not int or pointer["release_seq"] <= 0
+                or type(pointer["release_seq"]) is not int or not 0 < pointer["release_seq"] <= 0xFFFFFFFF
                 or not isinstance(pointer["sha256"], str)
                 or not SHA256_RE.fullmatch(pointer["sha256"])):
             return None
         sequence, digest = pointer["release_seq"], pointer["sha256"]
-        candidate = root / "releases" / str(sequence)
+        if expected_digest is not None and digest != expected_digest:
+            return None
+        candidate = board_root / "releases" / str(sequence)
         image = candidate / "image.bin"
         size = image.stat().st_size
         if size <= 0 or size > SLOT_BYTES:
@@ -73,13 +81,15 @@ def verified_stable(root: Path) -> StableRelease | None:
         )
         manifest = json.loads(manifest_bytes)
         expected = {
-            "schema": 1, "board": "sticks3", "layout": "ota-v1",
+            "schema": 1, "board": board, "layout": LAYOUT,
             "release_seq": sequence, "git_revision": manifest.get("git_revision"),
             "size": size, "sha256": digest,
             "image_path": f"/api/firmware/images/{digest}.bin",
             "key_id": hashlib.sha256(public_der).hexdigest()[:16],
         }
-        if (manifest != expected or not isinstance(manifest["git_revision"], str)
+        if (manifest != expected or any(type(manifest[field]) is not int
+                                        for field in ("schema", "release_seq", "size"))
+                or not isinstance(manifest["git_revision"], str)
                 or not re.fullmatch(r"[0-9a-f]{40}", manifest["git_revision"])):
             return None
         return StableRelease(sequence, digest, image, size, envelope)

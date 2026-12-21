@@ -126,3 +126,68 @@ def test_builder_rejects_mismatched_key_pair_before_compiling(tmp_path):
         release.build_candidate(tmp_path / "unbuilt-firmware", tmp_path / "releases",
                                 signing, 1, "a" * 40)
     assert not (tmp_path / "releases").exists()
+
+
+def test_three_board_builds_and_publish_are_isolated(tmp_path, monkeypatch):
+    key = signing_key()
+    public = key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    signing = tmp_path / "signing"
+    signing.mkdir()
+    (signing / "ota-p256.pem").write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+    ))
+    (signing / "ota-p256-public.pem").write_bytes(public)
+    firmware = tmp_path / "firmware"
+    (firmware / "include").mkdir(parents=True)
+    (firmware / "partitions.ota.csv").write_text("ota table")
+    (firmware / "partitions.csv").write_text("factory table")
+    root = tmp_path / "releases"
+
+    def fake_build(args, *, cwd, check):
+        assert cwd == firmware and check
+        assert args[:3] == ["pio", "run", "-e"]
+        board = args[3]
+        defaults_name = "sdkconfig.defaults" if board == "sticks3" else f"sdkconfig.defaults.{board}"
+        assert "CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y" in (firmware / defaults_name).read_text()
+        assert not (firmware / f"sdkconfig.{board}").exists()
+        partition_name = "partitions.ota.csv" if board == "cores3-lite" else "partitions.csv"
+        assert (firmware / partition_name).read_text() == "ota table"
+        (firmware / f"sdkconfig.{board}").write_text(
+            f'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="{partition_name}"\n'
+            'CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y\n'
+        )
+        output = firmware / ".pio" / "build" / board
+        output.mkdir(parents=True)
+        for name in ("firmware.bin", "bootloader.bin", "partitions.bin", "ota_data_initial.bin"):
+            (output / name).write_bytes((board + name).encode())
+
+    monkeypatch.setattr(release.subprocess, "run", fake_build)
+    for board in release.BOARDS:
+        defaults_name = "sdkconfig.defaults" if board == "sticks3" else f"sdkconfig.defaults.{board}"
+        (firmware / defaults_name).write_text("# defaults\n")
+        (firmware / f"sdkconfig.{board}").write_text("stale config")
+        candidate = release.build_candidate(firmware, root, signing, 7, "a" * 40, board)
+        board_dir = root if board == "sticks3" else root / "boards" / board
+        assert candidate == board_dir / "releases" / "7"
+        assert not (board_dir / "stable.json").exists()
+        envelope = json.loads((candidate / "envelope.json").read_text())
+        image = (candidate / "image.bin").read_bytes()
+        manifest = release.verify_envelope(envelope, image, key.public_key(), board)
+        assert manifest["board"] == board
+        assert manifest["image_path"] == f"/api/firmware/images/{manifest['sha256']}.bin"
+        for other in set(release.BOARDS) - {board}:
+            with pytest.raises(ValueError):
+                release.verify_envelope(envelope, image, key.public_key(), other)
+        pointer = release.publish(root, signing, 7, board)
+        assert json.loads((board_dir / "stable.json").read_text()) == pointer
+    assert (root / "trusted_public.pem").read_bytes() == public
+    assert not list((root / "boards").rglob("trusted_public.pem"))
+    # Even correctly signed bytes may not be published under another board.
+    capsule = root / "boards" / "capsule" / "releases" / "7"
+    legacy = root / "releases" / "7"
+    (capsule / "image.bin").write_bytes((legacy / "image.bin").read_bytes())
+    (capsule / "envelope.json").write_bytes((legacy / "envelope.json").read_bytes())
+    with pytest.raises(ValueError):
+        release.publish(root, signing, 7, "capsule")

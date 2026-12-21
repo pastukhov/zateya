@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse, Response
 
 from backend.src.voice_gateway.jobs.auth import owns_device
 
-from .manifest import SHA256_RE, verified_stable
+from .manifest import BOARD_NAMES, LAYOUT, SHA256_RE, verified_stable
 
 
 def install_firmware_routes(app: FastAPI, root: Path,
@@ -22,9 +22,9 @@ def install_firmware_routes(app: FastAPI, root: Path,
     @app.get("/api/firmware/manifest")
     def manifest(request: Request, board: str, layout: str, current_seq: int):
         authenticate(request)
-        if board != "sticks3" or layout != "ota-v1" or current_seq < 0:
+        if board not in BOARD_NAMES or layout != LAYOUT or not 0 <= current_seq <= 0xFFFFFFFF:
             return Response(status_code=204)
-        stable = verified_stable(root)
+        stable = verified_stable(root, board)
         if stable is None or stable.sequence <= current_seq:
             return Response(status_code=204)
         return stable.envelope
@@ -34,10 +34,11 @@ def install_firmware_routes(app: FastAPI, root: Path,
         authenticate(request)
         if not SHA256_RE.fullmatch(digest):
             raise HTTPException(status_code=404)
-        stable = verified_stable(root)
-        if stable is None or stable.sha256 != digest:
-            raise HTTPException(status_code=404)
-        return FileResponse(
-            stable.image, media_type="application/octet-stream",
-            headers={"ETag": digest, "Cache-Control": "private, no-store"},
-        )
+        for board in BOARD_NAMES:
+            stable = verified_stable(root, board, expected_digest=digest)
+            if stable is not None:
+                return FileResponse(
+                    stable.image, media_type="application/octet-stream",
+                    headers={"ETag": digest, "Cache-Control": "private, no-store"},
+                )
+        raise HTTPException(status_code=404)

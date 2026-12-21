@@ -6,10 +6,12 @@
 #include "voice_config_httpd.h"
 #include "voice_gateway_health.h"
 #include "voice_offline.h"
+#include "voice_ota.h"
 #include "voice_settings.h"
 
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_ota_ops.h"
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -27,6 +29,7 @@ static uint8_t pcm[CHUNK_BYTES];
 static size_t recorded_bytes;
 static uint32_t last_audio_ms;
 static bool audio_ready;
+static bool capture_gate_owned;
 
 static uint32_t clock_ms(void) {
   return (uint32_t)(esp_timer_get_time() / 1000ULL);
@@ -46,6 +49,8 @@ static void network_task(void *unused) {
 }
 
 static bool start_capture(void) {
+  if (!voice_ota_voice_begin()) return false;
+  capture_gate_owned = true;
   voice_offline_set_foreground_busy(true);
   recorded_bytes = 0;
   if (!audio_ready || !voice_offline_available() || !voice_offline_begin())
@@ -78,11 +83,17 @@ static bool capture_chunk(void) {
 }
 
 static void cancel_capture(void) {
-  (void)audio_capture_stop();
-  voice_offline_abort();
-  voice_offline_set_foreground_busy(false);
+  if (capture_gate_owned) {
+    (void)audio_capture_stop();
+    voice_offline_abort();
+    voice_offline_set_foreground_busy(false);
+  }
   ESP_LOGW(TAG, "Recording not saved");
   failure();
+  if (capture_gate_owned) {
+    voice_ota_voice_end();
+    capture_gate_owned = false;
+  }
 }
 
 static void finish_capture(void) {
@@ -96,12 +107,19 @@ static void finish_capture(void) {
   voice_offline_set_foreground_busy(false);
   ESP_LOGI(TAG, "Recording saved: %u PCM bytes", (unsigned)recorded_bytes);
   board_capsule_beep(2100, 120);
+  voice_ota_voice_end();
+  capture_gate_owned = false;
 }
 
 void app_main(void) {
   /* K129's WAKE pulse powers the board. Assert HOLD before other startup I/O. */
   if (!board_capsule_init()) {
     ESP_LOGE(TAG, "Capsule board initialization failed");
+    esp_ota_img_states_t state;
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (running && esp_ota_get_state_partition(running, &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY)
+      esp_restart(); /* The bootloader will restore the previous slot. */
     return;
   }
   bool wake_pressed = board_capsule_pressed();
@@ -124,6 +142,16 @@ void app_main(void) {
 
   voice_offline_start(&settings);
   voice_offline_set_foreground_busy(false);
+
+  /* Confirm a pending image locally before unlocking the voice/OTA gate.
+   * The removable microSD and Wi-Fi may legitimately be absent at boot. */
+  voice_ota_set_application_ready(audio_ready);
+  (void)voice_ota_start(settings.gateway_url, settings.device_id, settings.device_token);
+  do {
+    voice_ota_confirm_boot();
+    if (voice_ota_boot_pending()) vTaskDelay(pdMS_TO_TICKS(20));
+  } while (voice_ota_boot_pending());
+  voice_ota_voice_end();
   /* A held WAKE press can start the very first recording once the card has
    * mounted. Limit this startup grace period when the card is absent. */
   uint32_t card_wait_started = clock_ms();

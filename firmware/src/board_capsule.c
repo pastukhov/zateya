@@ -1,10 +1,13 @@
 #include "board_capsule.h"
 #include "board_profile.h"
+#include "audio_capture.h"
 
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "driver/sdspi_host.h"
 #include "driver/spi_common.h"
+#include "driver/usb_serial_jtag.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
@@ -58,6 +61,23 @@ bool board_capsule_init(void) {
 
 bool board_capsule_pressed(void) {
   return gpio_get_level(CAPSULE_WAKE_GPIO) == CAPSULE_WAKE_PRESSED_LEVEL;
+}
+
+bool board_usb_powered(void) {
+  /* USB Serial/JTAG reports a live USB host. A charge-only cable cannot
+   * establish this signal and therefore never qualifies for OTA. */
+  return usb_serial_jtag_is_connected();
+}
+
+bool board_local_self_test(void) {
+  if (!s_buzzer_ready || heap_caps_get_free_size(MALLOC_CAP_8BIT) < 32768 ||
+      audio_capture_start() != ESP_OK) return false;
+  uint8_t samples[256];
+  size_t captured = 0;
+  for (unsigned attempt = 0; attempt < 5 && !captured; ++attempt)
+    captured = audio_capture_read(samples, sizeof(samples), 50);
+  bool stopped = audio_capture_stop() == ESP_OK;
+  return captured > 0 && stopped;
 }
 
 void board_capsule_beep(unsigned hz, unsigned ms) {
