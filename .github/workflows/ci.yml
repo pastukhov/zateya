@@ -42,7 +42,7 @@ jobs:
           sudo visudo -cf deploy/github/workflow.sudoers
           systemd-analyze verify deploy/zateya.service
       - name: Install Python dependencies
-        run: python -m pip install -r backend/requirements.txt pytest
+        run: python -m pip install -r backend/requirements.txt pytest websockets==15.0.1
       - name: Run gateway and deployment tests
         run: python -m pytest -q backend deploy/github deploy/test_*.py
       - name: Smoke test offline index in the backend image
