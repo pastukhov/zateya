@@ -98,4 +98,9 @@ assert os.geteuid() != 0 and not os.access("/vault", os.W_OK)
 assert os.environ["ZATEYA_AUDIT_OPENAI_KEY"] == "synthetic"
 assert run(Path("/vault"), Path("/data/index"), 5)["selected"] == 1
 '
+"${compose[@]}" exec -T knowledge-worker python -m backend.src.voice_gateway.knowledge.full_audit | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+assert r["stage"] == "preview" and r["documents"] == 3 and r["chunks"] == 3, r
+'
 echo "Knowledge worker smoke passed"

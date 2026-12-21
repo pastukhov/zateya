@@ -1,21 +1,11 @@
 """Explicit semantic review of a bounded set of local knowledge-worker candidates."""
 
 import argparse
-from datetime import datetime, timezone
-from decimal import Decimal
-import fcntl
 import json
 import os
 from pathlib import Path
-import tempfile
 
-from .audit_openai import OpenAIConfig, compare_candidates
-from .worker_analysis import review, _MAX_FILE_BYTES, _SCOPE
-
-
-_MODEL = 'gpt-5.4-mini'
-_EXPIRES = datetime(2027, 1, 1, tzinfo=timezone.utc)
-_CLASSES = ('conflict', 'changed', 'context', 'uncertain', 'consistent')
+from .worker_analysis import review, _MAX_FILE_BYTES
 
 
 def select(vault, state, limit):
@@ -42,23 +32,6 @@ def select(vault, state, limit):
         truncated=report['truncated'], skipped=report['skipped'], pending=report['pending']))
 
 
-def _write_report(state, report):
-    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=state, delete=False) as output:
-        temporary = Path(output.name)
-        try:
-            json.dump(report, output, ensure_ascii=False)
-            output.flush()
-            os.fsync(output.fileno())
-            os.replace(temporary, state / 'semantic.json')
-            directory = os.open(state, os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        finally:
-            temporary.unlink(missing_ok=True)
-
-
 def run(vault, state, limit, *, execute=False, key=None, transport=None):
     if state.resolve() != state.absolute() or state.resolve().is_relative_to(vault.resolve()):
         raise ValueError('Invalid index state location')
@@ -68,21 +41,7 @@ def run(vault, state, limit, *, execute=False, key=None, transport=None):
                    truncated=selected['coverage']['truncated'])
     if not execute:
         return summary
-    config = OpenAIConfig(_MODEL, key, Decimal('0.75'), Decimal('4.5'), Decimal('1'),
-                          _EXPIRES, state / 'semantic.sqlite', numbered_evidence=True)
-    config.validate()
-    fd = os.open(state / 'semantic.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        result = compare_candidates(vault, _SCOPE, selected, config, transport=transport)
-        matches = result['conflicts'] + result['assessments']
-        summary.update({name: result[name] for name in (
-            'requests', 'input_tokens', 'output_tokens', 'estimated_micro_usd',
-            'unknown_usage_requests', 'unprocessed_pairs', 'stop_reason', 'incomplete', 'budget')})
-        summary['classifications'] = {
-            label: sum(item['classification'] == label for item in matches) for label in _CLASSES}
-        _write_report(state, dict(summary, assessments=matches))
-    return summary
+    raise ValueError('Use the full knowledge audit for paid requests')
 
 
 def main(argv=None, *, vault=Path('/vault'), state=Path('/data/index'), transport=None):

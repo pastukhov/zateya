@@ -203,6 +203,8 @@ def main(argv=None, *, transport=None):
     parser.add_argument('--budget-db', type=Path)
     args = parser.parse_args(argv)
     if args.live:
+        if transport is None:
+            parser.error('Paid pilot retired. Use knowledge.full_audit with the shared ledger.')
         if args.budget_db is None or not args.budget_db.is_absolute():
             parser.error('--live requires an absolute --budget-db path')
         key = os.environ.get('ZATEYA_AUDIT_OPENAI_KEY')

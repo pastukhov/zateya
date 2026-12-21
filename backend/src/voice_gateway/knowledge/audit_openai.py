@@ -158,14 +158,14 @@ def _unique_object(items):
     return result
 
 
-def _usage(response):
+def _usage(response, max_output_tokens=_MAX_OUTPUT_TOKENS):
     usage = response.get('usage')
     if not isinstance(usage, dict):
         return None
     values = tuple(usage.get(key) for key in ('input_tokens', 'output_tokens', 'total_tokens'))
     if any(type(value) is not int or value < 0 for value in values):
         return None
-    if values[0] + values[1] != values[2] or values[0] == 0 or values[1] > _MAX_OUTPUT_TOKENS:
+    if values[0] + values[1] != values[2] or values[0] == 0 or values[1] > max_output_tokens:
         return None
     if response.get('status') == 'completed' and values[1] == 0:
         return None
@@ -235,6 +235,8 @@ def _result(response, pair, evidence=None):
 
 def compare_candidates(vault, scope, report, config, *, transport=None):
     """Compare local candidates and retain uncertain reservations without retries."""
+    if transport is None:
+        raise ValueError('Use knowledge.full_audit for paid analysis with the shared ledger')
     config.validate()
     matches = []
     requests = 0
