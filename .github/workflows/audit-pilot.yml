@@ -1,0 +1,99 @@
+name: Hosted synthetic audit pilot
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/audit-pilot.yml]
+
+permissions: {}
+
+concurrency:
+  group: zateya-hosted-audit-pilot
+  cancel-in-progress: false
+
+jobs:
+  required-ci:
+    if: >-
+      github.event_name == 'push' && github.repository == 'pastukhov/zateya' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
+      github.event.before == 'fc119e17b5aec8cd200618e33c89b620fa3726f9'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  audit-pilot:
+    needs: required-ci
+    if: >-
+      github.event_name == 'push' && github.repository == 'pastukhov/zateya' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
+      github.event.before == 'fc119e17b5aec8cd200618e33c89b620fa3726f9' &&
+      needs.required-ci.result == 'success'
+    runs-on: ubuntu-24.04
+    environment: zateya-production
+    permissions:
+      contents: read
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare empty report directory
+        run: mkdir -m 0700 "$RUNNER_TEMP/zateya-audit-pilot"
+      - name: Build backend from the exact revision
+        timeout-minutes: 12
+        run: |
+          context="$(mktemp -d "$RUNNER_TEMP/zateya-audit-build.XXXXXX")"
+          trap 'rm -rf "$context"' EXIT
+          git archive --format=tar "$GITHUB_SHA" backend .dockerignore | tar -xf - -C "$context"
+          docker build --file "$context/backend/Dockerfile" --tag zateya-audit-pilot "$context"
+      - name: Run the one-time synthetic audit
+        timeout-minutes: 17
+        env:
+          ZATEYA_AUDIT_OPENAI_KEY: ${{ secrets.ZATEYA_AUDIT_OPENAI_KEY }}
+        run: |
+          output="$RUNNER_TEMP/zateya-audit-pilot"
+          if [[ -z "$ZATEYA_AUDIT_OPENAI_KEY" ]]; then
+            printf '%s\n' '{"mode":"live","status":"incomplete","stop_reason":"missing_key"}' > "$output/report.json"
+            exit 1
+          fi
+          trap 'docker rm -f zateya-audit-pilot-run >/dev/null 2>&1 || true' EXIT
+          status=0
+          timeout --kill-after=10s 15m docker run --rm --init --name zateya-audit-pilot-run \
+            --user "$(id -u):$(id -g)" --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 \
+            --cap-drop=ALL --security-opt=no-new-privileges:true \
+            --mount "type=bind,src=$output,dst=/audit" -e ZATEYA_AUDIT_OPENAI_KEY \
+            zateya-audit-pilot python -m backend.src.voice_gateway.knowledge.audit_pilot \
+            --live --budget-db /audit/ledger.sqlite > "$output/report.json" 2>/dev/null || status=$?
+          if ! python3 - "$output/report.json" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          try:
+              report = Path(sys.argv[1]).read_text()
+              key = os.environ['ZATEYA_AUDIT_OPENAI_KEY']
+              value = json.loads(report)
+              if (not isinstance(value, dict) or key in report or json.dumps(key)[1:-1] in report):
+                  raise ValueError
+          except (OSError, ValueError):
+              raise SystemExit(1) from None
+          PY
+          then
+            printf '{"mode":"live","status":"incomplete","stop_reason":"report_unavailable","exit_code":%d}\n' \
+              "$status" > "$output/report.json"
+            exit 1
+          fi
+          exit "$status"
+      - name: Save synthetic metrics and ledger
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: zateya-audit-pilot
+          path: |
+            ${{ runner.temp }}/zateya-audit-pilot/report.json
+            ${{ runner.temp }}/zateya-audit-pilot/ledger.sqlite
+          retention-days: 1
+          if-no-files-found: warn
