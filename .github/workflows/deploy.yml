@@ -50,6 +50,7 @@ jobs:
           VOICE_API_KEY: ${{ secrets.VOICE_API_KEY }}
           ALICE_SKILL_ID: ${{ secrets.ALICE_SKILL_ID }}
           ALICE_ALLOWED_YANDEX_ID: ${{ secrets.ALICE_ALLOWED_YANDEX_ID }}
+          ZATEYA_AUDIT_OPENAI_KEY: ${{ secrets.ZATEYA_AUDIT_OPENAI_KEY }}
         run: |
           /usr/bin/python3 - <<'PY'
           import base64
@@ -64,7 +65,7 @@ jobs:
               key = base64.b64decode(os.environ["ZATEYA_DELIVERY_KEY"].removesuffix("\n"),
                                      validate=True)
               names = ("LLM_API_KEY", "VOICE_DEVICE_TOKENS", "VOICE_API_KEY",
-                       "ALICE_SKILL_ID", "ALICE_ALLOWED_YANDEX_ID")
+                       "ALICE_SKILL_ID", "ALICE_ALLOWED_YANDEX_ID", "ZATEYA_AUDIT_OPENAI_KEY")
               values = {name: os.environ[name] for name in names}
               if len(key) != 32 or any(not value for name, value in values.items()
                                        if name != "VOICE_API_KEY"):

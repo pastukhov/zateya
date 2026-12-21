@@ -36,23 +36,37 @@ class DeliveryTest(unittest.TestCase):
         self.deploy = runpy.run_path(str(HELPER))["main"].__globals__
 
     def test_workflow_round_trip_and_authentication(self):
+        settings = {**SETTINGS, "ZATEYA_AUDIT_OPENAI_KEY": "synthetic-audit-key"}
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "output"
             source = WORKFLOW.read_text().split("<<'PY'\n", 1)[1].split("\n          PY", 1)[0]
             subprocess.run(
                 ["/usr/bin/python3", "-c", textwrap.dedent(source)], check=True,
                 env={
-                    **os.environ, **SETTINGS, "GITHUB_OUTPUT": str(output), "DEPLOY_RUN": RUN,
+                    **os.environ, **settings, "GITHUB_OUTPUT": str(output), "DEPLOY_RUN": RUN,
                     "DEPLOY_SEQUENCE": SEQ, "DEPLOY_SHA": SHA, "ZATEYA_DELIVERY_KEY": KEY + "\n",
                 },
                 capture_output=True,
             )
             envelope, sealed_run = [line.split("=", 1)[1] for line in output.read_text().splitlines()]
+            output.unlink()
+            failed = subprocess.run(
+                ["/usr/bin/python3", "-c", textwrap.dedent(source)], check=False,
+                env={
+                    **os.environ, **settings, "ZATEYA_AUDIT_OPENAI_KEY": "",
+                    "GITHUB_OUTPUT": str(output), "DEPLOY_RUN": RUN, "DEPLOY_SEQUENCE": SEQ,
+                    "DEPLOY_SHA": SHA, "ZATEYA_DELIVERY_KEY": KEY + "\n",
+                },
+                capture_output=True,
+            )
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertFalse(output.exists())
         self.assertEqual(sealed_run, RUN)
-        self.assertNotIn(SETTINGS["ALICE_SKILL_ID"], envelope)
+        self.assertNotIn(settings["ALICE_SKILL_ID"], envelope)
+        self.assertNotIn(settings["ZATEYA_AUDIT_OPENAI_KEY"], envelope)
         decrypt = self.deploy["decrypt_settings"]
         with patch.dict(self.deploy, read_private=lambda *_: KEY.encode() + b"\n"):
-            self.assertEqual(decrypt(RUN, SHA, SEQ, envelope), SETTINGS)
+            self.assertEqual(decrypt(RUN, SHA, SEQ, envelope), settings)
             for args in [
                 ("1234-2", SHA, SEQ, envelope), (RUN, "c" * 40, SEQ, envelope),
                 (RUN, SHA, "52", envelope), (RUN, SHA, SEQ, "AAAA" + envelope[4:]),

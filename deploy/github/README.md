@@ -10,7 +10,7 @@ Self-hosted runner передаёт зашифрованные настройк�
 
 ## Секреты и ротация
 
-В Settings → Environments создайте `zateya-production`. В разделе **Deployment branches and tags** разрешите только ветку `main`. Сохраните действующие значения контейнера backend в отдельных secrets этого окружения: `LLM_API_KEY`, `VOICE_DEVICE_TOKENS`, `VOICE_API_KEY`, `ALICE_SKILL_ID` и `ALICE_ALLOWED_YANDEX_ID`. Пустой и отсутствующий secret `VOICE_API_KEY` дают пустое значение в контейнере.
+В Settings → Environments создайте `zateya-production`. В разделе **Deployment branches and tags** разрешите только ветку `main`. Сохраните действующие значения контейнера backend в отдельных secrets этого окружения: `LLM_API_KEY`, `VOICE_DEVICE_TOKENS`, `VOICE_API_KEY`, `ALICE_SKILL_ID` и `ALICE_ALLOWED_YANDEX_ID`. Для разовой семантической проверки добавьте отдельный secret `ZATEYA_AUDIT_OPENAI_KEY` в то же окружение. Его получает только сервис `knowledge-semantic` в профиле `semantic`. Пустой и отсутствующий secret `VOICE_API_KEY` дают пустое значение в контейнере.
 
 В защищённой административной сессии сгенерируйте 32 случайных байта, закодированных стандартным Base64. Сохраните ключ в `/etc/zateya-delivery.key` с владельцем root и режимом `0600` и передайте его через stdin в secret `ZATEYA_DELIVERY_KEY` этого же окружения. Например, при начальной настройке из root-сессии с аутентифицированным `gh`:
 
@@ -21,6 +21,12 @@ gh secret set ZATEYA_DELIVERY_KEY --repo pastukhov/zateya --env zateya-productio
 ```
 
 GitHub-hosted job шифрует настройки AES-256-GCM с привязкой к SHA, номеру workflow и попытке запуска. Self-hosted runner получает только шифротекст и идентификаторы. Root helper проверяет подлинность запроса и порядок запусков, затем сверяет итоговую конфигурацию Compose перед атомарной заменой `.env`. Файл `/var/lib/zateya-delivery/accepted` хранит номер последней принятой попытки и защищает от повторного применения старой конфигурации, в том числе на том же SHA. Причина отклонения запроса отображается в журнале шага workflow.
+
+Перед первой поставкой с шестью полями администратор обновляет установленный
+`/usr/local/libexec/zateya-apply` из версии `deploy/github/zateya-deploy` с
+поддержкой `SECRET_NAMES_WITH_SEMANTIC` (вошла в `f85d80f`). Старый helper
+отклонит расширенный пакет. Не копируйте API-ключ вручную на сервер.
+Поставка сама по себе не запускает платную проверку.
 
 Для ротации обновите secrets окружения. Новые значения применятся при следующем push в `main`. При замене ключа доставки дождитесь завершения активной поставки и обновите ключ на сервере и в GitHub.
 
