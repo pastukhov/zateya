@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # Voice Gateway backend image (ТЗ §37 — Backend deployment).
 #
 # Build from the REPO ROOT (the build context must expose `backend/` as a
