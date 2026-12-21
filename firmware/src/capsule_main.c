@@ -3,6 +3,7 @@
 #include "board.h"
 #include "board_capsule.h"
 #include "capsule_recorder.h"
+#include "capsule_light.h"
 #include "voice_config_httpd.h"
 #include "voice_gateway_health.h"
 #include "voice_offline.h"
@@ -35,7 +36,42 @@ static uint32_t clock_ms(void) {
   return (uint32_t)(esp_timer_get_time() / 1000ULL);
 }
 
+static capsule_light_event_t light;
+static uint32_t light_since;
+
+static void indicate(capsule_light_event_t event) {
+  light = event;
+  light_since = clock_ms();
+  capsule_light_rgb_t color = capsule_light_color(event, 0);
+  board_capsule_rgb(color.r, color.g, color.b);
+}
+
+static bool connected(void) {
+  return board_network_ready() && voice_gateway_health_status() == 200;
+}
+
+static void refresh_light(void) {
+  static voice_offline_view_t previous;
+  uint32_t now = clock_ms();
+  voice_offline_view_t queue = voice_offline_view(now);
+  if (queue.confirmations != previous.confirmations)
+    indicate(CAPSULE_LIGHT_CONFIRMED);
+  else if (queue.blocked_count > previous.blocked_count)
+    indicate(CAPSULE_LIGHT_ERROR);
+  else if (queue.uploads != previous.uploads)
+    indicate(CAPSULE_LIGHT_SENDING);
+  else if (light == CAPSULE_LIGHT_SENDING &&
+           (!connected() || !queue.card_ready || now - light_since > 120000U))
+    indicate(queue.card_ready ? CAPSULE_LIGHT_OFFLINE : CAPSULE_LIGHT_ERROR);
+  else {
+    capsule_light_rgb_t color = capsule_light_color(light, now - light_since);
+    board_capsule_rgb(color.r, color.g, color.b);
+  }
+  previous = queue;
+}
+
 static void failure(void) {
+  indicate(CAPSULE_LIGHT_ERROR);
   board_capsule_beep(450, 180);
 }
 
@@ -61,6 +97,7 @@ static bool start_capture(void) {
   board_capsule_beep(1400, 60);
   if (audio_capture_start() != ESP_OK)
     return false;
+  indicate(CAPSULE_LIGHT_RECORDING);
   last_audio_ms = clock_ms();
   return true;
 }
@@ -99,13 +136,14 @@ static void cancel_capture(void) {
 static void finish_capture(void) {
   bool intact = audio_capture_stop() == ESP_OK;
   char id[VOICE_TURN_REQUEST_ID_CAPACITY];
-  if (!intact || !recorded_bytes || !voice_offline_commit(false, id)) {
+  if (!intact || !capsule_pcm_long_enough(recorded_bytes) || !voice_offline_commit(false, id)) {
     cancel_capture();
     return;
   }
   /* Commit includes the durable queue write. Delivery can continue separately. */
   voice_offline_set_foreground_busy(false);
   ESP_LOGI(TAG, "Recording saved: %u PCM bytes", (unsigned)recorded_bytes);
+  indicate(connected() ? CAPSULE_LIGHT_SENDING : CAPSULE_LIGHT_OFFLINE);
   board_capsule_beep(2100, 120);
   voice_ota_voice_end();
   capture_gate_owned = false;
@@ -187,6 +225,10 @@ void app_main(void) {
   capsule_recorder_init(&recorder, board_capsule_pressed(), clock_ms());
   bool failed = false;
   for (;;) {
+    if (!recorder.recording) {
+      refresh_light();
+      capsule_recorder_set_toggle(&recorder, voice_settings_capsule_toggle());
+    }
     const capsule_action_t action = capsule_recorder_tick(
         &recorder, board_capsule_pressed(), failed, clock_ms());
     failed = false;

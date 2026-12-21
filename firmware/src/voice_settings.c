@@ -7,6 +7,9 @@
 #include <string.h>
 
 static atomic_bool runtime_wake_enabled = true;
+static atomic_bool runtime_capsule_toggle = false;
+
+bool voice_settings_capsule_toggle(void) { return atomic_load(&runtime_capsule_toggle); }
 
 bool voice_settings_wake_enabled(void) { return atomic_load(&runtime_wake_enabled); }
 
@@ -138,6 +141,9 @@ esp_err_t voice_settings_load(voice_settings_t *s) {
     size_t len = fields[i].cap;
     (void)nvs_get_str(h, fields[i].key, fields[i].value, &len);
   }
+  uint8_t capsule_toggle = 0;
+  (void)nvs_get_u8(h, "capsule_toggle", &capsule_toggle);
+  atomic_store(&runtime_capsule_toggle, capsule_toggle == 1);
   uint8_t button_mode = VOICE_BUTTON_TOGGLE;
   (void)nvs_get_u8(h, "button_mode", &button_mode);
   s->button_mode = voice_settings_button_mode_from_stored(button_mode);
@@ -237,6 +243,15 @@ static esp_err_t save_byte_unlocked(const char *key, uint8_t value) {
   return err;
 }
 
+esp_err_t voice_settings_save_capsule_toggle(bool toggle) {
+  if (!settings_mutex) return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(settings_mutex, portMAX_DELAY);
+  esp_err_t err = reset_pending ? ESP_ERR_INVALID_STATE : save_byte_unlocked("capsule_toggle", toggle);
+  if (err == ESP_OK) atomic_store(&runtime_capsule_toggle, toggle);
+  xSemaphoreGive(settings_mutex);
+  return err;
+}
+
 esp_err_t voice_settings_save_brightness(uint8_t level) {
   if (level >= SCREEN_BRIGHTNESS_LEVEL_COUNT) return ESP_ERR_INVALID_ARG;
   if (!settings_mutex) return ESP_ERR_INVALID_STATE;
@@ -267,6 +282,8 @@ esp_err_t voice_settings_reset(void) {
     err = save_turn_ids_unlocked("", "");
   }
   if (err == ESP_OK) err = save_byte_unlocked("lcd_brightness", 0);
+  if (err == ESP_OK) err = save_byte_unlocked("capsule_toggle", 0);
+  if (err == ESP_OK) atomic_store(&runtime_capsule_toggle, false);
   // Block stale worker snapshots from restoring credentials before reboot.
   if (err == ESP_OK) reset_pending = true;
   xSemaphoreGive(settings_mutex);
@@ -275,7 +292,8 @@ esp_err_t voice_settings_reset(void) {
 #else
 uint8_t voice_settings_load_brightness(void) { return 0; }
 esp_err_t voice_settings_save_brightness(uint8_t level) { return level < SCREEN_BRIGHTNESS_LEVEL_COUNT ? ESP_OK : ESP_ERR_INVALID_ARG; }
-esp_err_t voice_settings_reset(void) { return ESP_OK; }
+esp_err_t voice_settings_save_capsule_toggle(bool toggle) { atomic_store(&runtime_capsule_toggle, toggle); return ESP_OK; }
+esp_err_t voice_settings_reset(void) { atomic_store(&runtime_capsule_toggle, false); return ESP_OK; }
 esp_err_t voice_settings_load(voice_settings_t *s) {
   if (!s) return ESP_ERR_INVALID_ARG;
   defaults(s);

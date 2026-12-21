@@ -19,6 +19,9 @@ typedef struct {
   bool storage_error;
   bool delivery_blocked;
   unsigned pending;
+  unsigned blocked_count;
+  unsigned confirmations;
+  unsigned uploads;
 } voice_offline_view_t;
 
 /* A receipt is trusted only on a complete, authenticated status GET. */
