@@ -64,10 +64,10 @@ WORKDIR /app
 # runtime (ТЗ §23 system prompt).
 COPY --chown=app:app backend/ /app/backend/
 
-# Data mount targets (ТЗ §37 volumes): /data/archive + /data/obsidian.
+# Data mount targets: gateway archive and vault, separate offline index.
 # Pre-create and hand ownership to the non-root user so a bind mount or a
 # fresh named volume does not break archive writes.
-RUN mkdir -p /data/archive /data/obsidian \
+RUN mkdir -p /data/archive /data/obsidian /data/index \
     && chown -R app:app /data
 
 # Drop privileges: the server process runs as the non-root `app` user.

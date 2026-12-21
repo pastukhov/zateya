@@ -12,7 +12,7 @@ jobs:
   gateway-tests:
     name: Gateway tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,3 +39,10 @@ jobs:
         run: python -m pip install -r backend/requirements.txt pytest
       - name: Run gateway and deployment tests
         run: python -m pytest -q backend deploy/github deploy/test_*.py
+      - name: Smoke test offline index in the backend image
+        run: |
+          context="$(mktemp -d "$RUNNER_TEMP/zateya-index-build.XXXXXX")"
+          trap 'rm -rf -- "$context"' EXIT
+          git archive --format=tar "$GITHUB_SHA" backend .dockerignore | tar -xf - -C "$context"
+          docker build --file "$context/backend/Dockerfile" --tag zateya-voice-gateway:latest "$context"
+          bash deploy/knowledge/smoke.sh
