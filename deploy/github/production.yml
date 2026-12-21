@@ -1,0 +1,30 @@
+# Install as /opt/zateya/docker-compose.override.yml before enabling delivery.
+services:
+  backend:
+    environment:
+      LLM_API_KEY: ""
+      VOICE_DEVICE_TOKENS: ""
+      VOICE_API_KEY: ""
+      ALICE_SKILL_ID: ""
+      ALICE_ALLOWED_YANDEX_ID: ""
+    entrypoint: [python, -m, backend.src.voice_gateway.delivery, backend]
+    command: []
+    volumes:
+      - type: bind
+        source: /etc/zateya/backend.json
+        target: /run/zateya.json
+        read_only: true
+        bind:
+          create_host_path: false
+  knowledge-semantic:
+    environment:
+      ZATEYA_AUDIT_OPENAI_KEY: ""
+    entrypoint: [python, -m, backend.src.voice_gateway.delivery, semantic]
+    command: []
+    volumes:
+      - type: bind
+        source: /etc/zateya/semantic.json
+        target: /run/zateya.json
+        read_only: true
+        bind:
+          create_host_path: false

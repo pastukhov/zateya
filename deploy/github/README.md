@@ -1,74 +1,80 @@
-# Развёртывание gateway из GitHub Actions
+# Поставка Затеи из GitHub Actions
 
-Pull request в `main` запускает **Gateway tests** на GitHub-hosted runner. Эту проверку требует отдельное правило для `main` без исключения для владельца. Владелец включает GitHub auto-merge с методом squash на готовом PR. Когда обязательная проверка проходит, GitHub выполняет merge и запускает **Deploy gateway** по push в `main`.
+При push в `main` [workflow](../../.github/workflows/deploy.yml) повторно
+выполняет Gateway tests для нового SHA на GitHub-hosted машине. Следующий
+job запускается только после успешного CI и только для первой попытки.
+При сбое исправьте причину через PR. Ручной поставки и повторного запуска нет.
 
-При push в `main` **Deploy gateway** сначала выполняет тот же набор проверок на точном SHA запуска. Шифрование настроек в окружении `zateya-production` и передача на self-hosted runner начинаются только после успешного CI. Ошибка, отмена или пропуск CI блокируют развёртывание.
+## Граница доверия
 
-Self-hosted runner передаёт зашифрованные настройки на stdin локальной команды `sudo -n /usr/local/libexec/zateya-apply`. Helper от имени root загружает `refs/heads/main` из `https://github.com/pastukhov/zateya.git`, сверяет SHA, обновляет checkout, собирает backend и перезапускает `zateya.service`. Успешное завершение шага подтверждает готовность backend и включённого Alice proxy.
+Выделенный self-hosted runner с меткой `zateya-deploy` работает от пользователя
+`zateya-runner`. Он получает открытые значения секретов на время шага
+поставки и может менять содержимое двух файлов настроек. Компрометация
+раннера создаёт риск раскрытия ключей и подмены авторизации. Не запускайте
+здесь проверки PR, код внешних участников и другие задачи. Ограничьте запись
+в main и защитите workflow обязательными проверками. В публичном репозитории
+требуйте одобрения запусков от внешних участников. Метка сама по себе
+не ограничивает доступ к runner.
 
-В `/opt/zateya` нужен чистый checkout на локальной ветке `main`, которую можно обновлять fast-forward до GitHub `main`. Если история текущей серверной ветки разошлась с GitHub, сохраните её под отдельным именем, затем переключитесь на ветку от GitHub `main`. Compose использует существующие проект `zateya`, `.env` и каталог `data/`. Профиль `alice` включается через `COMPOSE_PROFILES=alice` в серверном `.env`. Файл `/opt/zateya/.env` должен принадлежать root, иметь режим `0600` и быть обычным файлом.
+Окружение GitHub `zateya-production` разрешает поставку только из ветки
+`main`. Источник значений — secrets этого окружения.
 
-## Секреты и ротация
+| Контейнер | Файл на сервере | Имена |
+| --- | --- | --- |
+| backend | /etc/zateya/backend.json | LLM_API_KEY, VOICE_DEVICE_TOKENS, VOICE_API_KEY, ALICE_SKILL_ID, ALICE_ALLOWED_YANDEX_ID |
+| knowledge-semantic | /etc/zateya/semantic.json | ZATEYA_AUDIT_OPENAI_KEY |
 
-В Settings → Environments создайте `zateya-production`. В разделе **Deployment branches and tags** разрешите только ветку `main`. Сохраните действующие значения контейнера backend в отдельных secrets этого окружения: `LLM_API_KEY`, `VOICE_DEVICE_TOKENS`, `VOICE_API_KEY`, `ALICE_SKILL_ID` и `ALICE_ALLOWED_YANDEX_ID`. Пустой и отсутствующий secret `VOICE_API_KEY` дают пустое значение в контейнере.
+Пустое значение разрешено только для VOICE_API_KEY. Ротация вступает в силу
+при следующей поставке. Ключ шифрования старой поставки больше не используется.
+Файлы имеют права 0440 и владельца root с группой 1000. Каталог доступен
+только root. У каждого из двух сервисов свой файл по адресу `/run/zateya.json`
+только для чтения. Процесс в контейнере проверяет набор полей и передаёт их
+приложению. Фоновый worker и Alice proxy эти файлы не получают.
 
-В защищённой административной сессии сгенерируйте 32 случайных байта, закодированных стандартным Base64. Сохраните ключ в `/etc/zateya-delivery.key` с владельцем root и режимом `0600` и передайте его через stdin в secret `ZATEYA_DELIVERY_KEY` этого же окружения. Например, при начальной настройке из root-сессии с аутентифицированным `gh`:
+## Установка администратором
 
-```sh
-umask 077
-openssl rand -base64 32 > /etc/zateya-delivery.key
-gh secret set ZATEYA_DELIVERY_KEY --repo pastukhov/zateya --env zateya-production < /etc/zateya-delivery.key
-```
+Ожидается root-owned checkout `/opt/zateya` на main без локальных правок
+и с настроенными `.env` (root, 0600), data и zateya.service. Группа
+контейнеров должна быть 1000. Для другой группы перед установкой согласованно
+измените workflow и sudoers. Оставьте `COMPOSE_PROFILES=alice` для прокси.
+Не переопределяйте COMPOSE_FILE. Ссылка docker-compose.override.yml
+создаётся на первой поставке и указывает на версионируемый production.yml.
 
-GitHub-hosted job шифрует настройки AES-256-GCM с привязкой к SHA, номеру workflow и попытке запуска. Self-hosted runner получает только шифротекст и идентификаторы. Root helper проверяет подлинность запроса и порядок запусков, затем сверяет итоговую конфигурацию Compose перед атомарной заменой `.env`. Файл `/var/lib/zateya-delivery/accepted` хранит номер последней принятой попытки и защищает от повторного применения старой конфигурации, в том числе на том же SHA. Причина отклонения запроса отображается в журнале шага workflow.
-
-Для ротации обновите secrets окружения. Новые значения применятся при следующем push в `main`. При замене ключа доставки дождитесь завершения активной поставки и обновите ключ на сервере и в GitHub.
-
-Helper сначала проверяет конфигурацию Compose и собирает backend. После успешной сборки он атомарно заменяет `.env` и перезапускает `zateya.service`. При ошибке перезапуска или проверки готовности helper восстанавливает прежний `.env` и повторяет перезапуск с имеющимися образами. Checkout остаётся на запрошенном SHA. Журнал сообщает об ошибке восстановления сервиса отдельно.
-
-Создайте выделенную учётную запись и группу `zateya-runner`. Проверьте, что учётная запись не входит в группы `sudo` и `docker` и не имеет прав записи в checkout, системные unit-файлы и каталог доставки. Для публичного репозитория настройте требование одобрения workflow от всех внешних участников и ограничьте доступ к записи в `main`.
-
-Создайте каталог runner и распакуйте в него официальный дистрибутив GitHub Actions runner от имени `zateya-runner`. Команды загрузки и токен регистрации доступны в Settings → Actions → Runners → New self-hosted runner. В командах ниже `RUNNER_REGISTRATION_TOKEN` обозначает токен регистрации, полученный в GitHub.
-
-```sh
-sudo install -d -o zateya-runner -g zateya-runner -m 0700 /var/lib/zateya-runner
-# После распаковки официального архива
-sudo -u zateya-runner -H bash -c 'cd /var/lib/zateya-runner && exec ./config.sh "$@"' bash \
-  --unattended --url https://github.com/pastukhov/zateya --token "$RUNNER_REGISTRATION_TOKEN" \
-  --name home-server-2-zateya --labels zateya-deploy
-sudo install -o zateya-runner -g zateya-runner -m 0700 \
-  /var/lib/zateya-runner/bin/runsvc.sh /var/lib/zateya-runner/runsvc.sh
-```
-
-Выполните начальную установку от администратора из проверенного checkout:
-
-```sh
-sudo apt-get install python3-cryptography sudo
-sudo install -d -o root -g root -m 0755 /usr/local/libexec /var/lib/zateya-delivery
-sudo install -o root -g root -m 0755 deploy/github/zateya-deploy /usr/local/libexec/zateya-apply
-sudo visudo -cf deploy/github/zateya-apply.sudoers
-sudo install -o root -g root -m 0440 deploy/github/zateya-apply.sudoers /etc/sudoers.d/zateya-apply
-sudo visudo -c
-sudo install -o root -g root -m 0644 deploy/github/zateya-runner.service /etc/systemd/system/
-sudo systemd-analyze verify /etc/systemd/system/zateya-runner.service
-```
-
-Проверьте, что sudo разрешает runner только каноническую команду без аргументов. Первая строка должна показать разрешение, следующие две должны завершиться ошибкой.
+Зарегистрируйте отдельный runner в /var/lib/zateya-runner. Используйте
+учётную запись без доступа к docker, sudo и записи в checkout. Для нового
+раннера установите zateya-runner.service из этого каталога, выполните
+daemon-reload и включите сервис. При переходе дождитесь окончания старых
+поставок. Из проверенной версии репозитория выполните
 
 ```sh
-sudo -u zateya-runner sudo -n -l /usr/local/libexec/zateya-apply
-sudo -u zateya-runner sudo -n -l /usr/local/libexec/zateya-apply extra
-sudo -u zateya-runner sudo -n -l /usr/bin/id
+sudo visudo -cf deploy/github/workflow.sudoers &&
+sudo install -d -o root -g root -m 0700 /etc/zateya &&
+sudo install -o root -g root -m 0440 deploy/github/workflow.sudoers /etc/sudoers.d/zateya-runner &&
+sudo systemctl restart zateya-runner
 ```
 
-Запустите runner после установки helper и правила sudo.
+Проверьте `sudo -l -U zateya-runner`. Допускаются только конкретные
+аргументы команд из workflow.sudoers. Не выдавайте доступ к произвольному
+shell, docker или git. Новые поля для существующих файлов потребуют
+изменения workflow, проверки полей и тестов в Git. Изменения привилегированных
+команд требуют проверки и переустановки sudoers администратором.
 
-```sh
-sudo systemctl daemon-reload
-sudo systemctl enable --now zateya-runner.service
-sudo systemctl restart zateya-runner.service
-```
+## Выпуск и восстановление
 
-При обновлении установите новую версию helper по тому же пути. После изменения unit-файла выполните `daemon-reload` и перезапустите runner. Журнал шага workflow показывает результат локального вызова и проверки готовности. Следующий push в `main` запустит новую поставку после исправления ошибки.
+Workflow получает main из фиксированного URL, сверяет SHA, обновляет checkout
+fast-forward и собирает образ. После валидации значений файлы передаются
+по stdin и заменяются через rename. Затем workflow перезапускает zateya.service,
+обновляет включённый прокси и проверяет готовность backend и прокси.
+Платный анализ при поставке не запускается.
 
-При переходе со старого транспорта после первого успешного развёртывания через sudo удалите строку выделенного SSH-ключа из root `authorized_keys`, а также локальные файлы `deploy-ssh`, `deploy-ssh.pub` и `deploy-known-hosts` из каталога runner.
+При первой неудачной активации workflow убирает созданную ссылку, возвращая
+исходный режим с .env. В последующих поставках сохраняет предыдущие файлы
+в .previous и восстанавливает их при ошибке активации. Две замены по отдельности
+атомарны. При потере питания между ними возможен смешанный набор версий.
+Код и образы автоматически не откатываются. Проверяйте статус GitHub Actions
+и `systemctl status zateya.service`, не публикуйте содержимое файлов.
+
+После проверки первой поставки администратор может удалить неиспользуемый
+/usr/local/libexec/zateya-apply. Старые значения в .env перекрываются в
+production.yml. Их очистку, вывод из обращения ключа старой поставки и удаление
+старых секретов выполните отдельно после проверки восстановления.

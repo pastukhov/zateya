@@ -1,0 +1,30 @@
+Cmnd_Alias ZATEYA_CHECKOUT = \
+  /usr/bin/git -C /opt/zateya -c core.hooksPath=/dev/null symbolic-ref --quiet HEAD, \
+  /usr/bin/git -C /opt/zateya -c core.hooksPath=/dev/null status --porcelain --untracked-files=no, \
+  /usr/bin/git -C /opt/zateya -c core.hooksPath=/dev/null -c fetch.fsckObjects=true fetch --no-tags --no-auto-maintenance --no-recurse-submodules https\://github.com/pastukhov/zateya.git refs/heads/main, \
+  /usr/bin/git -C /opt/zateya -c core.hooksPath=/dev/null rev-parse FETCH_HEAD, \
+  /usr/bin/git -C /opt/zateya -c core.hooksPath=/dev/null merge --ff-only --no-overwrite-ignore FETCH_HEAD, \
+  /usr/bin/git -C /opt/zateya -c core.hooksPath=/dev/null rev-parse HEAD
+
+Cmnd_Alias ZATEYA_SETTINGS = \
+  /usr/bin/ln -s deploy/github/production.yml /opt/zateya/docker-compose.override.yml, \
+  /usr/bin/unlink /opt/zateya/docker-compose.override.yml, \
+  /usr/bin/install -o root -g 1000 -m 0440 /dev/stdin /etc/zateya/backend.next, \
+  /usr/bin/install -o root -g 1000 -m 0440 /dev/stdin /etc/zateya/semantic.next, \
+  /usr/bin/cp -p /etc/zateya/backend.json /etc/zateya/backend.previous, \
+  /usr/bin/cp -p /etc/zateya/semantic.json /etc/zateya/semantic.previous, \
+  /usr/bin/mv /etc/zateya/backend.next /etc/zateya/backend.json, \
+  /usr/bin/mv /etc/zateya/semantic.next /etc/zateya/semantic.json, \
+  /usr/bin/mv /etc/zateya/backend.previous /etc/zateya/backend.json, \
+  /usr/bin/mv /etc/zateya/semantic.previous /etc/zateya/semantic.json
+
+Cmnd_Alias ZATEYA_COMPOSE = \
+  /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env config --quiet, \
+  /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env config --services, \
+  /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env build backend, \
+  /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env up -d --no-deps --force-recreate alice-proxy, \
+  /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env exec -T backend python -m backend.src.voice_gateway.delivery health, \
+  /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env exec -T alice-proxy wget -q -O /dev/null -T 3 http\://127.0.0.1\:8080/health/ready, \
+  /usr/bin/systemctl restart zateya.service
+
+zateya-runner ALL=(root) NOPASSWD: NOSETENV: ZATEYA_CHECKOUT, ZATEYA_SETTINGS, ZATEYA_COMPOSE

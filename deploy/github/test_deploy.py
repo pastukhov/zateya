@@ -1,243 +1,127 @@
-"""Synthetic tests for the deployment envelope and environment transaction."""
+"""Run the workflow shell against simulated host commands, never real credentials."""
 
-import base64
-import contextlib
-import io
 import json
 import os
 from pathlib import Path
-import runpy
 import subprocess
-import tempfile
-import textwrap
-import unittest
-from unittest.mock import patch
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-HELPER = ROOT / "deploy/github/zateya-deploy"
-WORKFLOW = ROOT / ".github/workflows/deploy.yml"
-SETTINGS = {
-    "LLM_API_KEY": """test-api-key- ${literal}# ' " \\ """,
-    "VOICE_DEVICE_TOKENS": 'test-device:first\nsecond:another',
-    "VOICE_API_KEY": "",
-    "ALICE_SKILL_ID": "test-skill",
-    "ALICE_ALLOWED_YANDEX_ID": "test-user",
-}
-KEY = base64.b64encode(bytes(range(32))).decode()
-RUN = "1234-1"
-SEQ = "51"
-SHA = "b" * 40
+WORKFLOW = (ROOT / '.github/workflows/deploy.yml').read_text()
+JOBS = yaml.safe_load(WORKFLOW)['jobs']
+STEP = JOBS['deploy']['steps'][0]
+KEY = 'ZATEYA_AUDIT_OPENAI_KEY'
+SHA = 'c' * 40
 
 
-class DeliveryTest(unittest.TestCase):
-    def setUp(self):
-        self.deploy = runpy.run_path(str(HELPER))["main"].__globals__
-
-    def test_workflow_round_trip_and_authentication(self):
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "output"
-            source = WORKFLOW.read_text().split("<<'PY'\n", 1)[1].split("\n          PY", 1)[0]
-            subprocess.run(
-                ["/usr/bin/python3", "-c", textwrap.dedent(source)], check=True,
-                env={
-                    **os.environ, **SETTINGS, "GITHUB_OUTPUT": str(output), "DEPLOY_RUN": RUN,
-                    "DEPLOY_SEQUENCE": SEQ, "DEPLOY_SHA": SHA, "ZATEYA_DELIVERY_KEY": KEY + "\n",
-                },
-                capture_output=True,
-            )
-            envelope, sealed_run = [line.split("=", 1)[1] for line in output.read_text().splitlines()]
-        self.assertEqual(sealed_run, RUN)
-        self.assertNotIn(SETTINGS["ALICE_SKILL_ID"], envelope)
-        decrypt = self.deploy["decrypt_settings"]
-        with patch.dict(self.deploy, read_private=lambda *_: KEY.encode() + b"\n"):
-            self.assertEqual(decrypt(RUN, SHA, SEQ, envelope), SETTINGS)
-            for args in [
-                ("1234-2", SHA, SEQ, envelope), (RUN, "c" * 40, SEQ, envelope),
-                (RUN, SHA, "52", envelope), (RUN, SHA, SEQ, "AAAA" + envelope[4:]),
-                (RUN, SHA, SEQ, "plaintext"),
-            ]:
-                with self.subTest(args=args[:3]), self.assertRaises(self.deploy["DeploymentError"]):
-                    decrypt(*args)
-        with patch.dict(self.deploy, read_private=lambda *_: base64.b64encode(bytes(32))):
-            with self.assertRaises(self.deploy["DeploymentError"]):
-                decrypt(RUN, SHA, SEQ, envelope)
-
-    def test_semantic_secret_envelope_compatibility(self):
-        semantic_key = "ZATEYA_AUDIT_OPENAI_KEY"
-        extended = {**SETTINGS, semantic_key: 'synthetic-key'}
-        key = base64.b64decode(KEY)
-        aad = f"zateya-secrets-v1 {RUN} {SHA} {SEQ}".encode("ascii")
-
-        def seal(values):
-            nonce = os.urandom(12)
-            encrypted = AESGCM(key).encrypt(nonce, json.dumps(values).encode(), aad)
-            return base64.b64encode(nonce + encrypted).decode()
-
-        decrypt = self.deploy["decrypt_settings"]
-        with patch.dict(self.deploy, read_private=lambda *_: KEY.encode() + b"\n"):
-            for values in (SETTINGS, extended):
-                self.assertEqual(decrypt(RUN, SHA, SEQ, seal(values)), values)
-            for values in ({**extended, semantic_key: ""},
-                           {**extended, semantic_key: "a\0b"},
-                           {**extended, "UNEXPECTED": "extra"},
-                           {name: value for name, value in extended.items() if name != "LLM_API_KEY"}):
-                with self.assertRaises(self.deploy["DeploymentError"]):
-                    decrypt(RUN, SHA, SEQ, seal(values))
-
-    def test_replay_after_new_attempt_and_new_sequence(self):
-        with tempfile.TemporaryDirectory() as directory:
-            directory = Path(directory)
-            watermark = directory / "accepted"
-            with patch.dict(
-                self.deploy, DELIVERY=directory, WATERMARK=watermark,
-                read_private=lambda path, _: path.read_bytes(),
-            ):
-                accept = self.deploy["accept_run"]
-                accept(SEQ, RUN)
-                with self.assertRaises(self.deploy["DeploymentError"]):
-                    accept(SEQ, RUN)
-                accept(SEQ, "1234-2")
-                accept("52", "1235-1")
-                with self.assertRaises(self.deploy["DeploymentError"]):
-                    accept(SEQ, "1234-3")
-                self.assertEqual(watermark.read_text(), "52 1\n")
-                self.assertEqual(watermark.stat().st_mode & 0o777, 0o600)
-
-    def test_invalid_request_cannot_publish_receipt(self):
-        with tempfile.TemporaryDirectory() as directory:
-            receipt = Path(directory) / "receipt"
-            prior = f"{RUN} {SHA} success\n"
-            receipt.write_text(prior)
-            with patch.dict(
-                self.deploy, RECEIPT=receipt, read_request=lambda _: (RUN, SHA, SEQ, "plaintext")
-            ), patch.object(os, "open", side_effect=FileNotFoundError), patch("sys.argv", [str(HELPER)]), \
-                contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(self.deploy["main"](), 1)
-            self.assertEqual(receipt.read_text(), prior)
-
-    def test_request_accepts_one_header_only(self):
-        request = f"{RUN} {SHA} {SEQ} QUJD\n".encode()
-        read_request = self.deploy["read_request"]
-        self.assertEqual(read_request(io.BytesIO(request)), (RUN, SHA, SEQ, "QUJD"))
-        for invalid in (b"", request[:-1], request + b"extra"):
-            with self.assertRaisesRegex(self.deploy["DeploymentError"], "invalid request"):
-                read_request(io.BytesIO(invalid))
-
-    def test_fetch_updates_only_to_current_main_by_fast_forward(self):
-        with tempfile.TemporaryDirectory() as directory:
-            directory = Path(directory)
-            upstream = directory / "upstream"
-            checkout = directory / "checkout"
-
-            def git(repo, *args):
-                return subprocess.check_output(
-                    ["/usr/bin/git", "-C", str(repo), "-c", "user.name=Test",
-                     "-c", "user.email=test@example.com", *args],
-                    stderr=subprocess.PIPE, text=True,
-                ).strip()
-
-            git(directory, "init", "-b", "main", str(upstream))
-            git(upstream, "commit", "--allow-empty", "-m", "baseline")
-            baseline = git(upstream, "rev-parse", "HEAD")
-            git(directory, "clone", str(upstream), str(checkout))
-            git(upstream, "commit", "--allow-empty", "-m", "candidate")
-            candidate = git(upstream, "rev-parse", "HEAD")
-            update = self.deploy["update_checkout"]
-            with patch.dict(self.deploy, CHECKOUT=checkout, REMOTE=str(upstream)):
-                with self.assertRaisesRegex(self.deploy["DeploymentError"], "differs from GitHub main"):
-                    update(baseline)
-                self.assertEqual(git(checkout, "rev-parse", "HEAD"), baseline)
-                update(candidate)
-                self.assertEqual(git(checkout, "rev-parse", "HEAD"), candidate)
-
-                git(checkout, "commit", "--allow-empty", "-m", "local change")
-                local = git(checkout, "rev-parse", "HEAD")
-                git(upstream, "commit", "--allow-empty", "-m", "next candidate")
-                next_candidate = git(upstream, "rev-parse", "HEAD")
-                with self.assertRaises(subprocess.CalledProcessError):
-                    update(next_candidate)
-                self.assertEqual(git(checkout, "rev-parse", "HEAD"), local)
-
-    def test_dotenv_presentation_and_effective_settings(self):
-        original = (
-            b"# retained\r\nCOMPOSE_PROFILES=alice\r\n"
-            b"export LLM_API_KEY : 'old\nmultiline settings' # comment\r\n"
-            b'TTS_INSTRUCTIONS="line one\nLLM_API_KEY=just a string"\n'
-            b"LLM_API_KEY=remove duplicate\n"
-            b"VOICE_BIND_PORT=9999"
-        )
-        updated = self.deploy["updated_env"](original, SETTINGS)
-        self.assertIn(b"# retained\r\nCOMPOSE_PROFILES=alice\r\n", updated)
-        self.assertIn(b'TTS_INSTRUCTIONS="line one\nLLM_API_KEY=just a string"\n', updated)
-        self.assertNotIn(b"remove duplicate", updated)
-        self.assertNotIn(b"multiline settings", updated)
-        try:
-            subprocess.run(["/usr/bin/docker", "compose", "version"], capture_output=True, check=True)
-        except (FileNotFoundError, subprocess.CalledProcessError):
-            self.skipTest("Compose unavailable")
-        with tempfile.TemporaryDirectory() as directory:
-            env_file = Path(directory) / "synthetic.env"
-            env_file.write_bytes(updated)
-            env = {**self.deploy["COMMAND_ENV"], "HOME": str(Path.home())}
-            with patch.dict(self.deploy, CHECKOUT=ROOT, COMMAND_ENV=env):
-                model, settings = self.deploy["config"](env_file)
-                semantic_key = "ZATEYA_AUDIT_OPENAI_KEY"
-                self.assertNotIn("knowledge-semantic", model["services"])
-                baseline, _ = self.deploy["config"](env_file, semantic=True)
-                extended_settings = {**SETTINGS, semantic_key: 'synthetic-$-audit'}
-                env_file.write_bytes(self.deploy["updated_env"](updated, extended_settings))
-                legacy_model, legacy_settings = self.deploy["config"](env_file)
-                self.assertEqual(legacy_model, model)
-                self.assertEqual(legacy_settings, settings)
-                semantic_model, managed = self.deploy["config"](env_file, semantic=True)
-                self.assertEqual(semantic_model, baseline)
-                self.assertEqual(managed, {key: value.replace("$", "$$") for key, value in extended_settings.items()})
-                semantic_service = semantic_model["services"].pop("knowledge-semantic")
-                self.assertNotIn(semantic_key, semantic_service["environment"])
-                self.assertEqual(semantic_model, model)
-                self.assertNotIn("synthetic-", json.dumps(semantic_model))
-        self.assertEqual(settings, {key: value.replace("$", "$$") for key, value in SETTINGS.items()})
-        self.assertIn("alice-proxy", model["services"])
-        self.assertEqual(model["services"]["backend"]["environment"]["VOICE_BIND_PORT"], "9999")
-
-    def test_failed_release_restores_exact_environment_and_reconciles(self):
-        original = b"# exact original bytes\r\nLLM_API_KEY=old\r\n"
-        with tempfile.TemporaryDirectory() as directory:
-            checkout = Path(directory)
-            env_file = checkout / ".env"
-            env_file.write_bytes(original)
-            env_file.chmod(0o600)
-            model = {"services": {"backend": {}}}
-            rendered = {key: value.replace("$", "$$") for key, value in SETTINGS.items()}
-            operations = []
-
-            def config(path):
-                return model, {} if path == env_file else rendered
-
-            def compose(path, *args, **kwargs):
-                self.assertEqual(args, ("build", "backend"))
-                self.assertNotEqual(path.read_bytes(), original)
-                self.assertEqual(env_file.read_bytes(), original)
-                operations.append("build")
-
-            def reconcile(path, proxy_enabled):
-                self.assertFalse(proxy_enabled)
-                operations.append(path.read_bytes())
-                if path.read_bytes() != original:
-                    raise self.deploy["ComposeError"]("synthetic readiness failure")
-
-            with patch.dict(
-                self.deploy, CHECKOUT=checkout, update_checkout=lambda *_: None, config=config,
-                read_private=lambda path, _: path.read_bytes(), compose=compose, reconcile=reconcile,
-            ), self.assertRaises(self.deploy["ComposeError"]):
-                self.deploy["deploy"](SHA, SETTINGS)
-            self.assertEqual(operations, ["build", self.deploy["updated_env"](original, SETTINGS), original])
-            self.assertEqual(env_file.read_bytes(), original)
-            self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(list(checkout.glob(".env.deploy-*")), [])
+def test_push_gate():
+    assert 'workflow_dispatch' not in WORKFLOW
+    assert 'pull_request' not in WORKFLOW
+    assert 'branches: [main]' in WORKFLOW
+    assert 'cancel-in-progress: false' in WORKFLOW
+    assert JOBS['required-ci']['uses'] == './.github/workflows/ci.yml'
+    job = JOBS['deploy']
+    assert job['needs'] == 'required-ci'
+    assert job['environment'] == 'zateya-production'
+    assert "github.run_attempt == '1'" in job['if']
+    assert "needs.required-ci.result == 'success'" in job['if']
+    assert 'zateya-apply' not in WORKFLOW
+    assert 'ZATEYA_DELIVERY_KEY' not in WORKFLOW
+    for name, value in STEP['env'].items():
+        if name != 'DEPLOY_SHA':
+            assert value == '${{ secrets.' + name + ' }}'
 
 
-if __name__ == "__main__":
-    unittest.main()
+@pytest.mark.parametrize('case', ['first', 'rotate', 'missing', 'stale', 'dirty', 'rollback', 'first_failure'])
+def test_release(tmp_path, case):
+    # Every privileged invocation must exactly match a command in the sudo policy.
+    policy = (ROOT / 'deploy/github/workflow.sudoers').read_text()
+    rules = [line.strip().split(',')[0].replace(r'\:', ':')
+             for line in policy.splitlines() if line.strip().startswith('/usr/')]
+    (tmp_path / 'allowed').write_text('\n'.join(rules))
+    sudo = tmp_path / 'sudo'
+    sudo.write_text(r"""#!/usr/bin/python3
+import os, sys
+from pathlib import Path
+args = sys.argv[2:]
+cmd = ' '.join(args)
+assert sys.argv[1] == '-n' and cmd in Path('allowed').read_text().splitlines(), cmd
+with open('log', 'a') as log:
+    print(cmd, file=log)
+case = os.environ['CASE']
+def local(name):
+    return Path(Path(name).name)
+if 'symbolic-ref' in args:
+    print('refs/heads/main')
+elif 'status' in args and case == 'dirty':
+    print(' M tracked')
+elif 'rev-parse' in args:
+    print('a'*40 if case == 'stale' else os.environ['DEPLOY_SHA'])
+elif '--services' in args:
+    print('backend\nalice-proxy')
+elif args[0] == '/usr/bin/install':
+    local(args[-1]).write_bytes(sys.stdin.buffer.read())
+elif args[0] == '/usr/bin/cp':
+    local(args[-1]).write_bytes(local(args[-2]).read_bytes())
+elif args[0] == '/usr/bin/mv':
+    local(args[-2]).replace(local(args[-1]))
+elif args[0] == '/usr/bin/ln':
+    local(args[-1]).symlink_to(args[-2])
+elif args[0] == '/usr/bin/unlink':
+    local(args[-1]).unlink()
+elif 'restart' in args and case in ('first_failure', 'rollback') and not Path('failed').exists():
+    Path('failed').touch()
+    sys.exit(1)
+""")
+    sudo.chmod(0o700)
+    override = tmp_path / 'docker-compose.override.yml'
+    if case in ('rotate', 'rollback'):
+        override.symlink_to('deploy/github/production.yml')
+        for role in ('backend', 'semantic'):
+            (tmp_path / f'{role}.json').write_text('old')
+    env = {name: "private-$-'#\n" + name for name in STEP['env']}
+    env.update(DEPLOY_SHA=SHA, VOICE_API_KEY='', CASE=case, PATH=f"{tmp_path}:/usr/bin:/bin")
+    if case == 'missing':
+        env[KEY] = ''
+    script = STEP['run'].replace('cd /opt/zateya', 'cd .').replace('/usr/bin/sudo', str(sudo))
+    script = script.replace('override=/opt/zateya/', 'override=./')
+    result = subprocess.run(['bash', '-c', script], cwd=tmp_path, env=env, text=True,
+                            capture_output=True, timeout=10)
+    assert 'private-' not in result.stderr + result.stdout
+    log = (tmp_path / 'log').read_text()
+    assert 'private-' not in log
+    assert (result.returncode == 0) == (case in ('first', 'rotate')), result.stderr
+    if case in ('first', 'rotate'):
+        assert override.is_symlink()
+        assert 'health/ready' in log
+        assert json.loads((tmp_path / 'semantic.json').read_text()) == {KEY: env[KEY]}
+        backend = json.loads((tmp_path / 'backend.json').read_text())
+        assert backend == {k: env[k] for k in STEP['env'] if k not in ('DEPLOY_SHA', KEY)}
+    elif case == 'rollback':
+        assert (tmp_path / 'backend.json').read_text() == (tmp_path / 'semantic.json').read_text() == 'old'
+        assert log.count('restart zateya.service') == 2
+    elif case == 'first_failure':
+        assert not override.is_symlink()
+        assert log.count('restart zateya.service') == 2
+    else:
+        assert 'restart' not in log and 'install' not in log
+
+
+def test_production_compose(tmp_path):
+    (tmp_path / 'docker-compose.yml').write_bytes((ROOT / 'docker-compose.yml').read_bytes())
+    (tmp_path / 'docker-compose.override.yml').symlink_to(ROOT / 'deploy/github/production.yml')
+    services = json.loads(subprocess.check_output(
+        ['docker', 'compose', '-p', 'verify', '--profile', 'semantic', 'config', '--format', 'json'],
+        cwd=tmp_path, env={'PATH': os.environ['PATH'], 'HOME': str(tmp_path),
+                           KEY: 'stale', 'LLM_API_KEY': 'stale'}))['services']
+    assert 'stale' not in json.dumps(services)
+    for service, role in [('backend', 'backend'), ('knowledge-semantic', 'semantic')]:
+        config = services[service]
+        assert config['entrypoint'][-1] == role
+        assert config['user'] == '1000:1000'
+        files = [v for v in config['volumes'] if v['target'] == '/run/zateya.json']
+        assert len(files) == 1 and files[0]['read_only']
+        assert files[0]['source'] == f'/etc/zateya/{role}.json'
+    assert '/etc/zateya/' not in json.dumps(services['knowledge-worker'])

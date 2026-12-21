@@ -17,92 +17,118 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci.yml
 
-  seal:
+  deploy:
     needs: required-ci
     if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && needs.required-ci.result == 'success'
-    runs-on: ubuntu-24.04
-    environment: zateya-production
-    timeout-minutes: 5
-    outputs:
-      envelope: ${{ steps.seal.outputs.envelope }}
-      run: ${{ steps.seal.outputs.run }}
-    steps:
-      - name: Ensure system AES-GCM library is available
-        run: |
-          if ! /usr/bin/python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM' 2>/dev/null; then
-            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
-            if [[ ! -f "$ubuntu_sources" ]]; then
-              ubuntu_sources=/etc/apt/sources.list
-            fi
-            apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o Dir::Etc::sourceparts=-)
-            sudo apt-get "${apt_options[@]}" -q update
-            sudo apt-get "${apt_options[@]}" install -y --no-install-recommends python3-cryptography
-          fi
-      - name: Seal production settings
-        id: seal
-        env:
-          DEPLOY_SHA: ${{ github.sha }}
-          DEPLOY_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
-          DEPLOY_SEQUENCE: ${{ github.run_number }}
-          ZATEYA_DELIVERY_KEY: ${{ secrets.ZATEYA_DELIVERY_KEY }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          VOICE_DEVICE_TOKENS: ${{ secrets.VOICE_DEVICE_TOKENS }}
-          VOICE_API_KEY: ${{ secrets.VOICE_API_KEY }}
-          ALICE_SKILL_ID: ${{ secrets.ALICE_SKILL_ID }}
-          ALICE_ALLOWED_YANDEX_ID: ${{ secrets.ALICE_ALLOWED_YANDEX_ID }}
-        run: |
-          /usr/bin/python3 - <<'PY'
-          import base64
-          import json
-          import os
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
-          try:
-              run = os.environ["DEPLOY_RUN"]
-              sha = os.environ["DEPLOY_SHA"]
-              sequence = os.environ["DEPLOY_SEQUENCE"]
-              key = base64.b64decode(os.environ["ZATEYA_DELIVERY_KEY"].removesuffix("\n"),
-                                     validate=True)
-              names = ("LLM_API_KEY", "VOICE_DEVICE_TOKENS", "VOICE_API_KEY",
-                       "ALICE_SKILL_ID", "ALICE_ALLOWED_YANDEX_ID")
-              values = {name: os.environ[name] for name in names}
-              if len(key) != 32 or any(not value for name, value in values.items()
-                                       if name != "VOICE_API_KEY"):
-                  raise ValueError
-              nonce = os.urandom(12)
-              aad = f"zateya-secrets-v1 {run} {sha} {sequence}".encode("ascii")
-              ciphertext = AESGCM(key).encrypt(nonce, json.dumps(values).encode(), aad)
-              envelope = base64.b64encode(nonce + ciphertext).decode("ascii")
-              if len(envelope) > 65536:
-                  raise ValueError
-              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-                  out.write(f"envelope={envelope}\nrun={run}\n")
-          except (OSError, KeyError, ValueError):
-              raise SystemExit("Unable to seal production settings. Check the environment secrets.")
-          PY
-
-  deploy:
-    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
-    needs: seal
     runs-on: [self-hosted, linux, zateya-deploy]
+    environment: zateya-production
     timeout-minutes: 25
     steps:
       - name: Fetch and deploy the requested revision
         shell: bash
         env:
           DEPLOY_SHA: ${{ github.sha }}
-          DEPLOY_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
-          DEPLOY_SEQUENCE: ${{ github.run_number }}
-          SEALED_RUN: ${{ needs.seal.outputs.run }}
-          ENVELOPE: ${{ needs.seal.outputs.envelope }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          VOICE_DEVICE_TOKENS: ${{ secrets.VOICE_DEVICE_TOKENS }}
+          VOICE_API_KEY: ${{ secrets.VOICE_API_KEY }}
+          ALICE_SKILL_ID: ${{ secrets.ALICE_SKILL_ID }}
+          ALICE_ALLOWED_YANDEX_ID: ${{ secrets.ALICE_ALLOWED_YANDEX_ID }}
+          ZATEYA_AUDIT_OPENAI_KEY: ${{ secrets.ZATEYA_AUDIT_OPENAI_KEY }}
         run: |
-          if [[ "$SEALED_RUN" != "$DEPLOY_RUN" ]]; then
-            printf 'This attempt has no matching sealed settings.\n' >&2
+          set -euo pipefail
+          cd /opt/zateya
+          git_root=(sudo -n /usr/bin/git -C /opt/zateya -c core.hooksPath=/dev/null)
+          compose=(sudo -n /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env)
+          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$("${git_root[@]}" symbolic-ref --quiet HEAD)" == refs/heads/main ]]
+          changes=$("${git_root[@]}" status --porcelain --untracked-files=no)
+          [[ -z "$changes" ]]
+          "${git_root[@]}" -c fetch.fsckObjects=true fetch --no-tags --no-auto-maintenance --no-recurse-submodules https://github.com/pastukhov/zateya.git refs/heads/main
+          [[ "$("${git_root[@]}" rev-parse FETCH_HEAD)" == "$DEPLOY_SHA" ]]
+          "${git_root[@]}" merge --ff-only --no-overwrite-ignore FETCH_HEAD
+          [[ "$("${git_root[@]}" rev-parse HEAD)" == "$DEPLOY_SHA" ]]
+          "${compose[@]}" config --quiet
+          "${compose[@]}" build backend
+
+          # Validate before creating either staged file. Never print the settings.
+          /usr/bin/python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          groups = {
+              "backend": ("LLM_API_KEY", "VOICE_DEVICE_TOKENS", "VOICE_API_KEY",
+                          "ALICE_SKILL_ID", "ALICE_ALLOWED_YANDEX_ID"),
+              "semantic": ("ZATEYA_AUDIT_OPENAI_KEY",),
+          }
+          payloads = {}
+          for group, names in groups.items():
+              values = {name: os.environ[name] for name in names}
+              if any("\0" in value or (not value and name != "VOICE_API_KEY")
+                     for name, value in values.items()):
+                  raise SystemExit("Required production settings are invalid or missing.")
+              payloads[group] = json.dumps(values).encode("utf-8")
+          for group, payload in payloads.items():
+              subprocess.run(
+                  ["/usr/bin/sudo", "-n", "/usr/bin/install", "-o", "root",
+                   "-g", "1000", "-m", "0440", "/dev/stdin", f"/etc/zateya/{group}.next"],
+                  input=payload, check=True,
+              )
+          PY
+          unset LLM_API_KEY VOICE_DEVICE_TOKENS VOICE_API_KEY ALICE_SKILL_ID ALICE_ALLOWED_YANDEX_ID ZATEYA_AUDIT_OPENAI_KEY
+
+          services=$("${compose[@]}" config --services)
+          reconcile() {
+            sudo -n /usr/bin/systemctl restart zateya.service || return 1
+            if grep -qx alice-proxy <<<"$services"; then
+              "${compose[@]}" up -d --no-deps --force-recreate alice-proxy || return 1
+            fi
+            for ((attempt=0; attempt<60; attempt++)); do
+              if "${compose[@]}" exec -T backend python -m backend.src.voice_gateway.delivery health >/dev/null 2>&1; then
+                if ! grep -qx alice-proxy <<<"$services" ||
+                    "${compose[@]}" exec -T alice-proxy wget -q -O /dev/null -T 3 http://127.0.0.1:8080/health/ready >/dev/null 2>&1; then
+                  return 0
+                fi
+              fi
+              sleep 3
+            done
+            echo "Production readiness check failed." >&2
+            return 1
+          }
+
+          override=/opt/zateya/docker-compose.override.yml
+          initial=true
+          if [[ -L "$override" ]]; then
+            [[ "$(readlink "$override")" == deploy/github/production.yml ]]
+            initial=false
+            sudo -n /usr/bin/cp -p /etc/zateya/backend.json /etc/zateya/backend.previous
+            sudo -n /usr/bin/cp -p /etc/zateya/semantic.json /etc/zateya/semantic.previous
+          elif [[ -e "$override" ]]; then
+            echo "Unexpected production override." >&2
             exit 1
           fi
-          if [[ ! "$ENVELOPE" =~ ^[A-Za-z0-9+/]+=*$ ]] || ((${#ENVELOPE} > 65536)); then
-            printf 'The sealed production settings are missing or invalid.\n' >&2
+          rollback() {
+            trap - EXIT INT TERM HUP
+            echo "Deployment failed. Restoring previous production settings." >&2
+            if [[ "$initial" == true ]]; then
+              if [[ -L "$override" ]]; then
+                sudo -n /usr/bin/unlink /opt/zateya/docker-compose.override.yml
+              fi
+            else
+              sudo -n /usr/bin/mv /etc/zateya/backend.previous /etc/zateya/backend.json
+              sudo -n /usr/bin/mv /etc/zateya/semantic.previous /etc/zateya/semantic.json
+            fi
+            reconcile || echo "Production recovery failed." >&2
             exit 1
+          }
+          trap rollback EXIT
+          trap 'exit 1' INT TERM HUP
+          sudo -n /usr/bin/mv /etc/zateya/backend.next /etc/zateya/backend.json
+          sudo -n /usr/bin/mv /etc/zateya/semantic.next /etc/zateya/semantic.json
+          if [[ "$initial" == true ]]; then
+            sudo -n /usr/bin/ln -s deploy/github/production.yml /opt/zateya/docker-compose.override.yml
           fi
-          printf '%s %s %s %s\n' "$DEPLOY_RUN" "$DEPLOY_SHA" "$DEPLOY_SEQUENCE" "$ENVELOPE" |
-            sudo -n /usr/local/libexec/zateya-apply
+          "${compose[@]}" config --quiet
+          reconcile
+          trap - EXIT INT TERM HUP
+          echo "Deployed $DEPLOY_SHA"

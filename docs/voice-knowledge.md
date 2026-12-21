@@ -184,18 +184,17 @@ docker exec zateya-knowledge-worker-1 python -m backend.src.voice_gateway.knowle
 `store: false`. Это не гарантия отсутствия служебного хранения у провайдера.
 
 Ключ поступает из GitHub Secrets окружения `zateya-production` через
-зашифрованную поставку в защищённый серверный `.env`. В Compose его
+workflow в защищённый серверный файл `/etc/zateya/semantic.json`. В Compose его
 получает только разовый сервис профиля `semantic`. Пользователи с доступом
 к Docker могут прочитать его во время выполнения. Не публикуйте вывод
 `compose config` и `docker inspect`. Фоновый Worker продолжает работать
 без сети. Автоматического запуска нет.
 
-Платный запуск на сервере после обновления helper и доставки ключа
+Платный запуск на сервере после успешной поставки
 
 ```bash
 cd /opt/zateya
-sudo docker compose -p zateya --profile semantic run --rm --no-deps -T knowledge-semantic \
-  python -m backend.src.voice_gateway.knowledge.semantic --execute --limit 5
+sudo docker compose -p zateya --profile semantic run --rm --no-deps -T knowledge-semantic --execute --limit 5
 ```
 
 Каждый явный повтор может заново проверить те же пары и потратить деньги.
