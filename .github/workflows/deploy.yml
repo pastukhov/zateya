@@ -30,8 +30,13 @@ jobs:
       - name: Ensure system AES-GCM library is available
         run: |
           if ! /usr/bin/python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM' 2>/dev/null; then
-            sudo apt-get -q update
-            sudo apt-get install -y --no-install-recommends python3-cryptography
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            if [[ ! -f "$ubuntu_sources" ]]; then
+              ubuntu_sources=/etc/apt/sources.list
+            fi
+            apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${apt_options[@]}" -q update
+            sudo apt-get "${apt_options[@]}" install -y --no-install-recommends python3-cryptography
           fi
       - name: Seal production settings
         id: seal

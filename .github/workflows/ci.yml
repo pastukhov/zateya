@@ -30,8 +30,13 @@ jobs:
             fi
           done
           if (( ${#missing[@]} )); then
-            sudo apt-get -q update
-            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            if [[ ! -f "$ubuntu_sources" ]]; then
+              ubuntu_sources=/etc/apt/sources.list
+            fi
+            apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${apt_options[@]}" -q update
+            sudo apt-get "${apt_options[@]}" install -y --no-install-recommends "${missing[@]}"
           fi
           docker compose version
           sudo visudo -cf deploy/github/zateya-apply.sudoers
