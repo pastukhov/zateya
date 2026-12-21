@@ -27,30 +27,33 @@ print(uid + ":" + gid)
 uid="${container_user%%:*}"
 gid="${container_user##*:}"
 
-for directory in archive obsidian ssh firmware pio firmware-signing; do
-  path="data/$directory"
+trees=(data/archive data/obsidian data/ssh data/firmware data/pio data/firmware-signing)
+for path in "${trees[@]}"; do
   if [[ -L "$path" ]]; then
     echo "Refusing symlink: $path" >&2
     exit 1
   fi
-  mkdir -p "$path"
-  if find -P "$path" -type l -print -quit | grep -q .; then
-    echo "Refusing symlink below $path" >&2
-    exit 1
+  if [[ -e "$path" ]]; then
+    symlink="$(find -P "$path" -type l -print -quit)"
+    if [[ -n "$symlink" ]]; then
+      echo "Refusing symlink below $path" >&2
+      exit 1
+    fi
   fi
 done
+mkdir -p "${trees[@]}"
 
 # Chown only known data trees, after symlink checks; never delete or replace data.
-chown -R "$uid:$gid" data/archive data/obsidian data/ssh data/firmware data/pio data/firmware-signing
-chmod 700 data/ssh
-chmod 700 data/firmware-signing
+find -P "${trees[@]}" \( ! -uid "$uid" -o ! -gid "$gid" \) \
+  -exec chown --no-dereference "$uid:$gid" -- {} +
+find -P data/ssh data/firmware-signing -maxdepth 0 ! -perm 0700 -exec chmod 00700 -- {} +
 for secret_file in data/ssh/id_ed25519 data/ssh/known_hosts; do
   if [[ -e "$secret_file" ]]; then
-    chmod 600 "$secret_file"
+    find -P "$secret_file" -maxdepth 0 ! -perm 0600 -exec chmod 00600 -- {} +
   fi
 done
 if [[ -f data/firmware-signing/ota-p256.pem ]]; then
-  chmod 600 data/firmware-signing/ota-p256.pem
+  find -P data/firmware-signing/ota-p256.pem -maxdepth 0 ! -perm 0600 -exec chmod 00600 -- {} +
 fi
 
 printf 'Prepared data for container UID:GID %s:%s\n' "$uid" "$gid"

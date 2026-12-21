@@ -1,0 +1,33 @@
+services:
+  index:
+    image: zateya-voice-gateway:latest
+    pull_policy: never
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    restart: "no"
+    entrypoint:
+      - python
+      - -m
+      - backend.src.voice_gateway.knowledge.local_index
+      - /vault
+      - --vault-name
+      - ${ZATEYA_INDEX_NAME:?Set the Obsidian vault name}
+      - --db
+      - /data/index/index.sqlite
+    volumes:
+      - type: bind
+        source: ${ZATEYA_INDEX_VAULT:?Set the absolute vault path}
+        target: /vault
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: index-data
+        target: /data/index
+
+volumes:
+  index-data:
