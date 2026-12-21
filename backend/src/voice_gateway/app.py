@@ -292,6 +292,7 @@ def create_app(
     app.state.voice_job_worker = job_worker
     app.state.knowledge_git_sync = git_sync
     app.state.knowledge_git_task = None
+    app.state.review_task = None
     app.state.alice_store = alice_store
     app.state.alice_worker = alice_worker
     if alice_config.enabled and alice_store is not None and alice_worker is not None and alice_auth is not None:
@@ -329,6 +330,10 @@ def create_app(
         if alice_worker is not None:
             await alice_worker.start()
         if git_sync is not None:
+            from .knowledge.review_exchange import Exchange
+            from .knowledge.review_page import run_publisher
+            if Exchange.available():
+                app.state.review_task = asyncio.create_task(run_publisher(knowledge), name="review-page")
             app.state.knowledge_git_task = asyncio.create_task(git_sync.run(), name="knowledge-git-sync")
 
     @app.on_event("shutdown")
@@ -339,6 +344,9 @@ def create_app(
         if app.state.cue_task is not None:
             app.state.cue_task.cancel()
             await asyncio.gather(app.state.cue_task, return_exceptions=True)
+        if app.state.review_task is not None:
+            app.state.review_task.cancel()
+            await asyncio.gather(app.state.review_task, return_exceptions=True)
         if app.state.knowledge_git_task is not None:
             app.state.knowledge_git_task.cancel()
             await asyncio.gather(app.state.knowledge_git_task, return_exceptions=True)

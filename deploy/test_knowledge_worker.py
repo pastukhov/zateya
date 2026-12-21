@@ -64,8 +64,8 @@ def test_worker_compose_is_isolated(tmp_path):
         assert not worker.get(key)
     assert "synthetic-key" not in json.dumps(worker)
     prefix = ["python", "-m", "backend.src.voice_gateway.knowledge.worker"]
-    assert worker["command"] == [*prefix, "run"]
-    assert worker["healthcheck"]["test"] == ["CMD", *prefix, "health"]
+    assert worker["command"] == [*prefix, "run", "--interval", "60"]
+    assert worker["healthcheck"]["test"] == ["CMD", *prefix, "health", "--interval", "60"]
 
     assert len(worker["volumes"]) == 2
     mounts = {mount["target"]: mount for mount in worker["volumes"]}
@@ -80,4 +80,11 @@ def test_worker_compose_is_isolated(tmp_path):
     assert index["type"] == "volume"
     assert index["source"] == "knowledge-index"
     assert not index.get("read_only")
-    assert set(config["volumes"]) == {"knowledge-index"}
+    assert set(config["volumes"]) == {"knowledge-index", "review-exchange"}
+    assert not semantic.get("profiles")
+    assert semantic["restart"] == "unless-stopped"
+    assert semantic["command"][-1].endswith(".live_review")
+    for service in (semantic, backend):
+        assert any(v["target"] == "/data/review" and v["source"] == "review-exchange"
+                   for v in service["volumes"])
+    assert all(v["source"] != "knowledge-index" for v in backend["volumes"])

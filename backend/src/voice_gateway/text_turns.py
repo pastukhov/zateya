@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +36,7 @@ from backend.src.voice_gateway.models.hermes_response import HermesResponse
 from backend.src.voice_gateway.dialogue import DialogueStore
 from backend.src.voice_gateway.answers import validate_answer
 from backend.src.voice_gateway.knowledge.retrieval import VaultRetrieval
+from backend.src.voice_gateway.knowledge import review_voice
 from backend.src.voice_gateway.usage.recorder import UsageRecorder
 
 logger = logging.getLogger(__name__)
@@ -124,6 +126,7 @@ class TextTurnProcessor:
             self.hermes = hermes
         self.dialogue = DialogueStore(knowledge.state / "dialogue.sqlite3") if knowledge else None
         self.knowledge = knowledge
+        self.review_voice = review_voice.VoiceReview(knowledge.vault) if knowledge else None
         self.git_sync = git_sync
         self.usage_recorder = usage_recorder
         self.metrics = metrics
@@ -141,8 +144,6 @@ class TextTurnProcessor:
         """Process one text turn under the per-context lock and deadline."""
         if not request.transcript.strip():
             raise TextTurnError("empty_transcript")
-        if self.agent is None and self.hermes is None:
-            raise TextTurnError("agent_unavailable")
         async with self._lock_for(request.context_id):
             try:
                 async with asyncio.timeout(self.deadline_seconds):
@@ -191,6 +192,11 @@ class TextTurnProcessor:
 
     async def _process(self, request: TextTurnRequest) -> TextTurnResult:
         archive_dir = Path(request.archive_dir)
+        review = await asyncio.to_thread(self._review_command, request)
+        if review is not None:
+            return review
+        if self.agent is None and self.hermes is None:
+            raise TextTurnError("agent_unavailable")
         if self.knowledge is None:
             self._persist_input(request,archive_dir)
         # Alice's service calls must never be mistaken for recorder audio
@@ -376,6 +382,9 @@ class TextTurnProcessor:
                     request.turn_id, time.monotonic() - history_started,
                 )
 
+        if (receipt and receipt.get("operation") in {"capture", "amend"}
+                and receipt.get("status") != "needs_review" and not clarification):
+            response.reply = await asyncio.to_thread(self._offer_review, request, response.reply)
         atomic_write_bytes(archive_dir / "reply.txt", response.reply.encode("utf-8"))
         atomic_write_bytes(archive_dir / "transcript.txt", request.transcript.encode("utf-8"))
         response_filename = (
@@ -394,6 +403,77 @@ class TextTurnProcessor:
             clarification=clarification,
             answer=answer,
         )
+
+    def _review_exchange(self):
+        if self.review_voice is None:
+            return None
+        from backend.src.voice_gateway.knowledge.review_exchange import Exchange
+        return Exchange() if Exchange.available() else None
+
+    def _review_command(self, request):
+        parsed = review_voice.command(request.transcript)
+        if parsed is None or self.review_voice is None:
+            return None
+        archive = Path(request.archive_dir)
+        marker = archive / "review-command.json"
+        exchange = self._review_exchange()
+        if exchange is None and not marker.exists():
+            return None
+        self._persist_input(request, archive)
+        replay = marker.exists()
+        details = json.loads(marker.read_text()) if replay else {"kind": parsed[0]}
+        if not replay:
+            atomic_write_json(marker, details)
+        job = {"device_id": request.context_id, "request_id": request.request_id,
+               "turn_id": request.turn_id, "created_at": request.created_at,
+               "channel": request.channel, "client_id": request.client_id}
+        source_id = self.knowledge.capture(job, request.transcript, defer=True)
+        receipt = self.knowledge.receipt(source_id)
+        response = HermesResponse(note={"knowledge": {"operation": "query"}}, reply="")
+        if receipt is None:
+            response.reply = (self.review_voice.handle(request, exchange, parsed, replay=replay) if exchange else
+                              "Обзор противоречий сейчас недоступен.")
+            question = self.review_voice.offered(request)
+            if question is not None:
+                details["question"] = question
+                atomic_write_json(marker, details)
+            receipt = self.knowledge.publish(source_id, request.context_id, response.note, {}, response.reply)
+        response.reply = receipt["reply"]
+        question = details.get("question")
+        if question is not None and not self.review_voice.still_current(exchange, question):
+            response.reply = "Вопрос изменился. Спросите, какие есть противоречия."
+        atomic_write_json(archive / "knowledge-result.json", receipt)
+        atomic_write_bytes(archive / "reply.txt", response.reply.encode("utf-8"))
+        atomic_write_json(archive / "agent-response.json", {
+            "provider": "knowledge", "model": None, "reply": response.reply,
+            "note": response.note.model_dump(), "answer": None,
+        })
+        return TextTurnResult(response.reply, response.note, receipt, "knowledge", None)
+
+    def _offer_review(self, request, reply):
+        marker = Path(request.archive_dir) / "review-offer.json"
+        if marker.exists():
+            details = json.loads(marker.read_text())
+            try:
+                if details.get("question") and not self.review_voice.still_current(
+                    self._review_exchange(), details["question"]
+                ):
+                    return reply
+            except (OSError, sqlite3.Error, ValueError):
+                return reply
+            return details["reply"]
+        exchange = self._review_exchange()
+        if exchange is None:
+            return reply
+        try:
+            question = self.review_voice.offer(request, exchange)
+        except (OSError, sqlite3.Error, ValueError):
+            logger.warning("Review offer unavailable for turn %s", request.turn_id)
+            return reply
+        if question:
+            reply = f"{reply} Есть вопрос по противоречию. {question}"
+        atomic_write_json(marker, {"reply": reply, "question": self.review_voice.offered(request)})
+        return reply
 
     @staticmethod
     def _persist_input(request, archive_dir):

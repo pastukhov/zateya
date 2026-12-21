@@ -67,6 +67,7 @@ services:
       ALICE_CONTEXT_DEVICE_ID: ${ALICE_CONTEXT_DEVICE_ID:-}
     volumes:
       - ./data/archive:/data/archive
+      - review-exchange:/data/review
       - ./data/firmware:/data/firmware:ro
       - ./data/obsidian:/data/obsidian
       - ./data/ssh:/data/ssh:ro
@@ -98,7 +99,7 @@ services:
       ZATEYA_INDEX_NAME: ${ZATEYA_INDEX_NAME:-obsidian}
     cpus: 0.5
     mem_limit: 512m
-    command: ["python", "-m", "backend.src.voice_gateway.knowledge.worker", "run"]
+    command: ["python", "-m", "backend.src.voice_gateway.knowledge.worker", "run", "--interval", "60"]
     volumes:
       - type: bind
         source: ./data/obsidian
@@ -108,7 +109,7 @@ services:
           create_host_path: false
       - knowledge-index:/data/index
     healthcheck:
-      test: ["CMD", "python", "-m", "backend.src.voice_gateway.knowledge.worker", "health"]
+      test: ["CMD", "python", "-m", "backend.src.voice_gateway.knowledge.worker", "health", "--interval", "60"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -116,7 +117,6 @@ services:
     restart: unless-stopped
 
   knowledge-semantic:
-    profiles: [semantic]
     image: ${ZATEYA_BACKEND_IMAGE:-zateya-voice-gateway:latest}
     pull_policy: never
     user: "${ZATEYA_UID:-1000}:${ZATEYA_GID:-1000}"
@@ -132,7 +132,7 @@ services:
       ZATEYA_INDEX_NAME: ${ZATEYA_INDEX_NAME:-obsidian}
     cpus: 0.5
     mem_limit: 512m
-    command: ["python", "-m", "backend.src.voice_gateway.knowledge.semantic"]
+    command: ["python", "-m", "backend.src.voice_gateway.knowledge.live_review"]
     volumes:
       - type: bind
         source: ./data/obsidian
@@ -141,7 +141,8 @@ services:
         bind:
           create_host_path: false
       - knowledge-index:/data/index
-    restart: "no"
+      - review-exchange:/data/review
+    restart: unless-stopped
 
   alice-proxy:
     build:
@@ -185,3 +186,4 @@ services:
 
 volumes:
   knowledge-index:
+  review-exchange:
