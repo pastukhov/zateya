@@ -69,3 +69,37 @@ Compose останавливает сервисы. После запуска п�
 При неудачной поставке квитанция не обновляется, даже если восстановление
 прошло успешно. Для диагностики используйте journalctl -u zateya.service.
 Следующий выпуск проходит через PR и обязательный CI. Ручных поставок нет.
+
+## Восстановление связи с GitHub Actions
+
+При зависании канала получения заданий процесс может оставаться живым.
+Для отдельной службы наблюдения нужны Linux с cgroup v2, Python 3.11+
+и штатный layout runner в /var/lib/zateya-runner. Проверка выполняется
+от zateya-runner без sudo, ключей, сетевых запросов и доступа к Docker.
+
+Служба ищет в последнем Runner_*.log четыре пары сообщений о таймауте
+GitHubActionsService и BrokerServer с интервалами 100–120 секунд.
+Последняя пара должна быть не старше восьми секунд. При открытом сетевом
+сокете слушателя, другом процессе в группе (включая Runner.Worker),
+неизвестной структуре процессов или ошибке чтения восстановление пропускается.
+Перед SIGINT проверка повторяется. Сигнал направляется только Runner.Listener
+через pidfd. Перезапуск обеспечивает штатный runsvc или Restart=always.
+Между попытками проходит минимум 30 минут. Проверки снижают риск гонки
+при начале задания, но атомарной блокировки выдачи заданий у наблюдателя нет.
+
+Установка администратором после штатной поставки из main на домашнем сервере:
+
+```bash
+cd /opt/zateya/deploy/github &&
+sudo install -D -o root -g root -m 0644 runner-recovery.py /usr/local/libexec/zateya-runner-recovery.py &&
+sudo install -o root -g root -m 0644 zateya-runner-recovery.service /etc/systemd/system/ &&
+sudo systemctl daemon-reload &&
+sudo -u zateya-runner /usr/bin/python3 -I /usr/local/libexec/zateya-runner-recovery.py --check &&
+sudo systemctl enable --now zateya-runner-recovery.service
+```
+
+Проверка без отправки сигнала доступна через --check. После обновления
+runner сверить формат журнала и пути процессов. Для просмотра событий
+использовать `journalctl -u zateya-runner-recovery.service`.
+Отключение через `sudo systemctl disable --now zateya-runner-recovery.service`
+оставляет раннер и контейнеры Затеи запущенными.
