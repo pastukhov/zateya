@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -67,6 +68,7 @@ _STAGE_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60)
 class UsageStore:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
+        self._write_lock = threading.Lock()
 
     @contextmanager
     def _connect(self):
@@ -80,7 +82,7 @@ class UsageStore:
 
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as connection:
+        with self._write_lock, self._connect() as connection:
             connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript(_SCHEMA)
             connection.execute(
@@ -108,7 +110,7 @@ class UsageStore:
 
     def begin_call(self, context: CallContext) -> str:
         call_id = uuid.uuid4().hex
-        with self._connect() as connection:
+        with self._write_lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 connection.execute(
@@ -132,7 +134,7 @@ class UsageStore:
         usage: UsageObservation,
         cost: Cost,
     ) -> None:
-        with self._connect() as connection:
+        with self._write_lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 updated = connection.execute(
@@ -164,7 +166,7 @@ class UsageStore:
         operation: str,
         note_saved: bool,
     ) -> None:
-        with self._connect() as connection:
+        with self._write_lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 previous = connection.execute(
@@ -196,7 +198,7 @@ class UsageStore:
 
     def record_stage(self, *, channel: str, stage: str, outcome: str,
                      elapsed_seconds: float) -> None:
-        with self._connect() as connection:
+        with self._write_lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 self._rollup_stage(connection, channel, stage, outcome, elapsed_seconds)
