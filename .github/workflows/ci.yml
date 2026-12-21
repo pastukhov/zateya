@@ -42,7 +42,6 @@ jobs:
             sudo apt-get install -y --no-install-recommends "${missing[@]}"
           fi
           docker compose version
-          sudo visudo -cf deploy/github/zateya-apply.sudoers
       - name: Install Python dependencies
         run: python -m pip install -r backend/requirements.txt pytest
       - name: Run gateway and deployment tests

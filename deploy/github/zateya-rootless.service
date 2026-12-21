@@ -1,0 +1,21 @@
+[Unit]
+Description=Zateya voice gateway (rootless Docker Compose)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=%h/gateway
+Environment=DOCKER_HOST=unix://%t/docker.sock
+UnsetEnvironment=DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+ExecStartPre=/usr/bin/sh -ec '/usr/bin/docker info --format "{{json .SecurityOptions}}" | /usr/bin/grep -Fq "name=rootless"'
+ExecStartPre=/usr/bin/test -f .env
+ExecStartPre=/usr/bin/docker compose -p zateya config --quiet
+ExecStart=/usr/bin/docker compose -p zateya up -d --no-build
+ExecStop=/usr/bin/sh -ec '/usr/bin/docker info --format "{{json .SecurityOptions}}" | /usr/bin/grep -Fq "name=rootless" && exec /usr/bin/docker compose -p zateya stop -t 30'
+TimeoutStartSec=240
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target

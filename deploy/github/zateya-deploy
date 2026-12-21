@@ -17,12 +17,12 @@ import time
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-DELIVERY = Path("/var/lib/zateya-delivery")
+DELIVERY = Path.home() / ".local/state/zateya"
 LOCK = DELIVERY / "lock"
 RECEIPT = DELIVERY / "receipt"
 WATERMARK = DELIVERY / "accepted"
-CHECKOUT = Path("/opt/zateya")
-DELIVERY_KEY = Path("/etc/zateya-delivery.key")
+CHECKOUT = Path.home() / "gateway"
+DELIVERY_KEY = DELIVERY / "delivery.key"
 REMOTE = "https://github.com/pastukhov/zateya.git"
 REQUEST_FORMAT = re.compile(
     rb"([1-9][0-9]{0,19}-[1-9][0-9]{0,9}) ([a-f0-9]{40}) ([1-9][0-9]{0,19}) "
@@ -43,9 +43,13 @@ IMAGE_NAMES = frozenset({"IMAGE_SHA256", "IMAGE_ID"})
 TEMPLATE = Path("deploy/alice.nginx.conf.template")
 MOUNTED_TEMPLATE = "/etc/nginx/templates/default.conf.template"
 GIT = ("/usr/bin/git", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=true")
-COMPOSE = ("/usr/bin/docker", "compose", "-p", "zateya")
+RUNTIME = Path(f"/run/user/{os.getuid()}")
+DOCKER = ("/usr/bin/docker", "--host", f"unix://{RUNTIME}/docker.sock")
+COMPOSE = (*DOCKER, "compose", "-p", "zateya")
 COMMAND_ENV = {
-    "HOME": "/root",
+    "HOME": str(Path.home()),
+    "XDG_RUNTIME_DIR": str(RUNTIME),
+    "DOCKER_HOST": DOCKER[2],
     "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
     "GIT_TERMINAL_PROMPT": "0",
 }
@@ -78,8 +82,8 @@ def read_private(path, limit):
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as stream:
         info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
-            raise DeploymentError(f"{path.name} must be a root-owned 0600 regular file")
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            raise DeploymentError(f"{path.name} must be a runner-owned 0600 regular file")
         data = stream.read(limit + 1)
         if len(data) > limit:
             raise DeploymentError(f"{path.name} exceeds its size limit")
@@ -237,7 +241,7 @@ def update_checkout(sha):
 
 def restart_gateway():
     try:
-        command("/usr/bin/systemctl", "restart", "zateya.service", timeout=320)
+        command("/usr/bin/systemctl", "--user", "restart", "zateya.service", timeout=320)
     except (OSError, subprocess.SubprocessError):
         raise DeploymentError("zateya.service restart failed") from None
 
@@ -302,8 +306,40 @@ def check_archive(archive):
         archive.seek(0)
 
 
+def check_rootless():
+    if os.getuid() == 0:
+        raise DeploymentError("delivery must run as an unprivileged user")
+    try:
+        options = json.loads(command(*DOCKER, "info", "--format", "{{json .SecurityOptions}}",
+                                     capture=True))
+    except ValueError:
+        raise DeploymentError("unable to determine Docker security options") from None
+    if not isinstance(options, list) or "name=rootless" not in options:
+        raise DeploymentError("delivery requires a rootless Docker daemon")
+
+
+def previous_gateway_image():
+    images = command(*DOCKER, "image", "ls", "--no-trunc", "--quiet",
+                     "--filter", f"reference={IMAGE}", capture=True).strip()
+    if not images:
+        return None
+    if not re.fullmatch(rb"sha256:[a-f0-9]{64}", images):
+        raise DeploymentError("ambiguous previous gateway image")
+    return images.decode("ascii")
+
+
+def stop_first_gateway(env_path):
+    try:
+        command("/usr/bin/systemctl", "--user", "disable", "zateya.service", timeout=60)
+    finally:
+        try:
+            command("/usr/bin/systemctl", "--user", "stop", "zateya.service", timeout=320)
+        finally:
+            compose(env_path, "down", timeout=120)
+
+
 def image_id(reference):
-    return os.fsdecode(command("/usr/bin/docker", "image", "inspect", "--format",
+    return os.fsdecode(command(*DOCKER, "image", "inspect", "--format",
                                "{{.Id}}", reference, capture=True).strip())
 
 
@@ -311,19 +347,19 @@ def verify_running(env_path, expected):
     container = os.fsdecode(compose(env_path, "ps", "-q", "backend", capture=True).strip())
     if not container:
         raise DeploymentError("backend container is absent")
-    actual = os.fsdecode(command("/usr/bin/docker", "inspect", "--format", "{{.Image}}",
+    actual = os.fsdecode(command(*DOCKER, "inspect", "--format", "{{.Image}}",
                                  container, capture=True).strip())
     if actual != expected:
         raise DeploymentError("running backend image differs from the verified image")
 
 
-def deploy(sha, values, archive):
+def deploy(sha, values, archive, commit_receipt=lambda: None):
     revision = git("rev-parse", "HEAD")
     if git("symbolic-ref", "--quiet", "HEAD") != "refs/heads/main" or git(
         "status", "--porcelain", "--untracked-files=no"
     ):
         raise DeploymentError("production checkout must be clean and on main")
-    previous_image = image_id(IMAGE)
+    previous_image = previous_gateway_image()
     env_path = CHECKOUT / ".env"
     original = read_private(env_path, 1024 * 1024)
     previous_model, _ = config(env_path)
@@ -344,12 +380,12 @@ def deploy(sha, values, archive):
         if backend.get("image") != IMAGE or backend.get("user") != "1000:1000":
             raise DeploymentError("production image name or UID/GID differs from verified build")
         load_started = True
-        command("/usr/bin/docker", "load", "--input", archive.name, timeout=600)
+        command(*DOCKER, "load", "--input", archive.name, timeout=600)
         expected = values["IMAGE_ID"]
         if image_id(IMAGE) != expected:
             raise DeploymentError("loaded image differs from the verified image")
         for option in ("-u", "-g"):
-            identity = command("/usr/bin/docker", "run", "--rm", "--network", "none",
+            identity = command(*DOCKER, "run", "--rm", "--network", "none",
                                "--entrypoint", "id", expected, option, capture=True).strip()
             if identity != b"1000":
                 raise DeploymentError("loaded image UID/GID differs from production settings")
@@ -357,19 +393,27 @@ def deploy(sha, values, archive):
         env_changed = True
         reconcile(env_path, "alice-proxy" in model["services"])
         verify_running(env_path, expected)
+        if previous_image is None:
+            command("/usr/bin/systemctl", "--user", "enable", "zateya.service")
+        commit_receipt()
     except (OSError, DeploymentError, subprocess.SubprocessError):
         try:
+            if previous_image is None and env_changed:
+                stop_first_gateway(env_path)
             if git("rev-parse", "HEAD") != revision:
                 git("reset", "--keep", revision)
             if load_started:
-                command("/usr/bin/docker", "image", "tag", previous_image, IMAGE)
+                if previous_image is not None:
+                    command(*DOCKER, "image", "tag", previous_image, IMAGE)
+                elif previous_gateway_image() is not None:
+                    command(*DOCKER, "image", "rm", IMAGE)
             if env_changed:
                 rollback = stage_env(original)
                 try:
                     rollback.replace(env_path)
                 finally:
                     rollback.unlink(missing_ok=True)
-            if load_started or env_changed:
+            if previous_image is not None and (load_started or env_changed):
                 reconcile(env_path, "alice-proxy" in previous_model["services"])
                 verify_running(env_path, previous_image)
         except (OSError, DeploymentError, subprocess.SubprocessError):
@@ -397,13 +441,12 @@ def deploy_request(run_id, sha, sequence, values, stream):
             with tempfile.NamedTemporaryFile(dir=DELIVERY, suffix=".tar.gz") as archive:
                 receive_archive(stream, archive, values["IMAGE_SHA256"])
                 check_archive(archive)
-                deploy(sha, values, archive)
+                deploy(sha, values, archive, lambda: write_receipt(run_id, sha, "success"))
         except (OSError, DeploymentError, subprocess.SubprocessError) as error:
             write_receipt(run_id, sha, "failed")
             print(f"Deployment of {sha} failed: {error}", flush=True)
             return 1
 
-        write_receipt(run_id, sha, "success")
         print(f"Deployed {sha}", flush=True)
         return 0
 
@@ -416,6 +459,7 @@ def main():
     try:
         if len(sys.argv) != 1:
             raise DeploymentError("command arguments are forbidden")
+        check_rootless()
         run_id, sha, sequence, envelope = read_request(sys.stdin.buffer)
         values = decrypt_settings(run_id, sha, sequence, envelope)
         return deploy_request(run_id, sha, sequence, values, sys.stdin.buffer)

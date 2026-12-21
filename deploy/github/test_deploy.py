@@ -88,7 +88,7 @@ class DeliveryTest(unittest.TestCase):
             prior = f"{RUN} {SHA} success\n"
             receipt.write_text(prior)
             with patch.dict(
-                self.deploy, RECEIPT=receipt, read_request=lambda _: (RUN, SHA, SEQ, "plaintext")
+                self.deploy, RECEIPT=receipt, check_rootless=lambda: None, read_request=lambda _: (RUN, SHA, SEQ, "plaintext")
             ), patch.object(os, "open", side_effect=FileNotFoundError), patch("sys.argv", [str(HELPER)]), \
                 contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(self.deploy["main"](), 1)
@@ -177,7 +177,40 @@ class DeliveryTest(unittest.TestCase):
         self.assertIn("alice-proxy", model["services"])
         self.assertEqual(model["services"]["backend"]["environment"]["VOICE_BIND_PORT"], "9999")
 
+    def test_workflow_uses_helper_from_checked_out_revision(self):
+        deployment = WORKFLOW.read_text().split("\n  deploy:\n", 1)[1]
+        self.assertIn("uses: actions/checkout@", deployment)
+        self.assertIn("ref: ${{ github.sha }}", deployment)
+        self.assertIn("/usr/bin/python3 -I deploy/github/zateya-deploy", deployment)
+        self.assertNotIn("sudo", deployment)
+
+    def test_rootless_is_required_and_endpoint_is_fixed(self):
+        expected = f"unix:///run/user/{os.getuid()}/docker.sock"
+        self.assertEqual(self.deploy["DOCKER"], ("/usr/bin/docker", "--host", expected))
+        self.assertEqual(self.deploy["COMMAND_ENV"]["DOCKER_HOST"], expected)
+        self.assertEqual(self.deploy["COMMAND_ENV"]["HOME"], str(Path.home()))
+        with patch.object(os, "getuid", return_value=0):
+            with self.assertRaisesRegex(self.deploy["DeploymentError"], "unprivileged"):
+                self.deploy["check_rootless"]()
+        with patch.object(os, "getuid", return_value=1000):
+            for options in (b'["name=seccomp,profile=builtin"]', b'["name=rootless"]'):
+                with patch.dict(self.deploy, command=lambda *args, **kwargs: options):
+                    if options == b'["name=rootless"]':
+                        self.deploy["check_rootless"]()
+                    else:
+                        with self.assertRaisesRegex(self.deploy["DeploymentError"], "rootless"):
+                            self.deploy["check_rootless"]()
+
     def test_failed_release_restores_exact_environment_and_reconciles(self):
+        self.check_failed_release(IMAGE_SETTINGS["IMAGE_ID"])
+
+    def test_failed_first_release_stops_gateway_and_restores_environment(self):
+        self.check_failed_release(None)
+
+    def test_receipt_write_failure_rolls_back_first_launch(self):
+        self.check_failed_release(None, receipt_failure=True)
+
+    def check_failed_release(self, previous_image, receipt_failure=False):
         original = b"# exact original bytes\r\nLLM_API_KEY=old\r\n"
         with tempfile.TemporaryDirectory() as directory:
             checkout = Path(directory)
@@ -192,12 +225,16 @@ class DeliveryTest(unittest.TestCase):
                 return model, {} if path == env_file else rendered
 
             def command(*args, **kwargs):
-                if args[1] == "load":
+                if args[:3] == ("/usr/bin/systemctl", "--user", "enable"):
+                    operations.append("enable")
+                if args[3] == "load":
                     operations.append("load")
-                if args[1] == "run":
+                if args[3] == "run":
                     return b"1000"
-                if args[1:3] == ("image", "tag"):
+                if args[3:5] == ("image", "tag"):
                     operations.append("restore-image")
+                if args[3:5] == ("image", "rm"):
+                    operations.append("remove-image")
 
             def git(*args):
                 if args[0] == "symbolic-ref":
@@ -209,17 +246,31 @@ class DeliveryTest(unittest.TestCase):
             def reconcile(path, proxy_enabled):
                 self.assertFalse(proxy_enabled)
                 operations.append(path.read_bytes())
-                if path.read_bytes() != original:
+                if path.read_bytes() != original and not receipt_failure:
                     raise self.deploy["ComposeError"]("synthetic readiness failure")
+
+            def commit_receipt():
+                operations.append("receipt")
+                raise self.deploy["ComposeError"]("synthetic receipt failure")
 
             with patch.dict(
                 self.deploy, CHECKOUT=checkout, update_checkout=lambda *_: None, config=config,
                 read_private=lambda path, _: path.read_bytes(), command=command, reconcile=reconcile,
-                git=git, image_id=lambda _: IMAGE_SETTINGS["IMAGE_ID"], verify_running=lambda *_: None,
+                git=git, previous_gateway_image=lambda: (
+                    IMAGE_SETTINGS["IMAGE_ID"] if "load" in operations else previous_image
+                ), stop_first_gateway=lambda path: operations.append("stop"),
+                image_id=lambda _: IMAGE_SETTINGS["IMAGE_ID"], verify_running=lambda *_: None,
             ), self.assertRaises(self.deploy["ComposeError"]):
                 with tempfile.NamedTemporaryFile() as archive:
-                    self.deploy["deploy"](SHA, {**SETTINGS, **IMAGE_SETTINGS}, archive)
-            self.assertEqual(operations, ["load", self.deploy["updated_env"](original, SETTINGS), "restore-image", original])
+                    self.deploy["deploy"](SHA, {**SETTINGS, **IMAGE_SETTINGS}, archive, commit_receipt)
+            expected = ["load", self.deploy["updated_env"](original, SETTINGS)]
+            if receipt_failure:
+                expected.extend(["enable", "receipt"])
+            if previous_image is None:
+                expected.extend(["stop", "remove-image"])
+            else:
+                expected.extend(["restore-image", original])
+            self.assertEqual(operations, expected)
             self.assertEqual(env_file.read_bytes(), original)
             self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
             self.assertEqual(list(checkout.glob(".env.deploy-*")), [])
