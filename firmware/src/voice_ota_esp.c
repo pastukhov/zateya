@@ -28,6 +28,10 @@
 #include "voice_ota_policy.h"
 #include "voice_ota_release.h"
 #include "voice_tls.h"
+#ifdef VOICE_BOARD_CAPSULE
+#include "esp_wifi.h"
+#include "voice_offline.h"
+#endif
 
 #define OTA_CHECK_TIMEOUT_MS 5000
 #define OTA_DOWNLOAD_LIMIT_MS 600000
@@ -72,6 +76,14 @@ void voice_ota_storage_end(void) {(void)voice_activity_release(&activity,VOICE_A
 bool voice_ota_storage_busy(void) {return atomic_load(&activity)==VOICE_ACTIVITY_STORAGE;}
 bool voice_ota_boot_pending(void) { return !atomic_load(&boot_confirmed); }
 unsigned voice_ota_percent(void) { return atomic_load(&progress_percent); }
+
+static bool ota_network_ready(void) {
+#ifdef VOICE_BOARD_CAPSULE
+  wifi_mode_t mode = WIFI_MODE_NULL;
+  if (esp_wifi_get_mode(&mode) != ESP_OK || mode != WIFI_MODE_STA) return false;
+#endif
+  return board_network_ready();
+}
 
 static bool ota_partition_ready(void) {
   const esp_partition_t *running = esp_ota_get_running_partition();
@@ -159,7 +171,7 @@ static bool make_url(const char *path, char *out, size_t capacity) {
 static esp_http_client_handle_t open_get(const char *path, int *status,
                                          int64_t *content_length) {
   char url[320];
-  if (!board_network_ready() || !make_url(path, url, sizeof(url)))
+  if (!ota_network_ready() || !make_url(path, url, sizeof(url)))
     return NULL;
   esp_http_client_config_t config = {
     .url = url,
@@ -279,6 +291,8 @@ static bool fetch_manifest(ota_manifest_t *manifest, bool *no_offer) {
   int64_t length = 0;
   esp_http_client_handle_t client = open_get(path, &status, &length);
   if (!client) return false;
+  ESP_LOGI(TAG, "%s release %lu manifest HTTP %d", BOARD_NAME,
+           (unsigned long)VOICE_OTA_RELEASE_SEQ, status);
   if (status == 204) {
     *no_offer = true;
     close_get(client);
@@ -332,7 +346,7 @@ static bool install_image(const ota_manifest_t *manifest,
   size_t received = 0;
   int64_t started = esp_timer_get_time();
   while (ok && received < manifest->size) {
-    if (!board_network_ready() || !board_usb_powered() ||
+    if (!ota_network_ready() || !board_usb_powered() ||
         esp_timer_get_time() - started > OTA_DOWNLOAD_LIMIT_MS * 1000LL) {
       ok = false;
       break;
@@ -361,7 +375,8 @@ static bool install_image(const ota_manifest_t *manifest,
   }
   if (ok) ok = esp_ota_end(handle) == ESP_OK;
   else (void)esp_ota_abort(handle);
-  if (!ok || esp_ota_set_boot_partition(partition) != ESP_OK) return false;
+  if (!ok || !ota_network_ready() || !board_usb_powered() ||
+      esp_ota_set_boot_partition(partition) != ESP_OK) return false;
   if (!ota_nvs_write("attempted", manifest->sequence)) {
     /* The image must not boot without a persisted rollback marker. */
     const esp_partition_t *running = esp_ota_get_running_partition();
@@ -380,7 +395,7 @@ static void ota_task(void *arg) {
   for (;;) {
     if (atomic_load(&updates_disabled)) break;
     bool ready = atomic_load(&boot_confirmed) &&
-                 board_network_ready() &&
+                 ota_network_ready() &&
                  voice_gateway_health_status() == 200;
     uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
     if (!connectivity_retry_due(&retry, now_ms, ready, interval_ms)) {
@@ -405,7 +420,7 @@ static void ota_task(void *arg) {
       voice_ota_offer_t offer = {
         .current_seq = VOICE_OTA_RELEASE_SEQ, .rejected_seq = rejected_seq,
         .candidate_seq = manifest.sequence, .image_size = manifest.size,
-        .slot_size = next->size, .network_ready = board_network_ready(),
+        .slot_size = next->size, .network_ready = ota_network_ready(),
         .idle = atomic_load(&activity) == 0,
         .usb_powered = board_usb_powered(),
         .signed_manifest_valid = true, .compatible = true,
@@ -414,6 +429,13 @@ static void ota_task(void *arg) {
       if (decision == VOICE_OTA_IGNORE) break;
       if (decision == VOICE_OTA_INSTALL &&
           voice_activity_claim(&activity, VOICE_ACTIVITY_OTA)) {
+#ifdef VOICE_BOARD_CAPSULE
+        if (!voice_offline_sleep_lock()) {
+          (void)voice_activity_release(&activity, VOICE_ACTIVITY_OTA, true);
+          vTaskDelay(pdMS_TO_TICKS(1000));
+          continue;
+        }
+#endif
         install = true;
         break;
       }
@@ -425,6 +447,9 @@ static void ota_task(void *arg) {
         ESP_LOGW(TAG, "update deferred after download/write failure");
         interval_ms = 60000u;
       }
+#ifdef VOICE_BOARD_CAPSULE
+      voice_offline_sleep_unlock();
+#endif
       (void)voice_activity_release(&activity, VOICE_ACTIVITY_OTA, true);
     }
     /* Measure cadence after the attempt, even after lengthy deferred checks. */
@@ -446,6 +471,10 @@ bool voice_ota_start(const char *gateway, const char *device,
       snprintf(device_id, sizeof(device_id), "%s", device) >= sizeof(device_id) ||
       snprintf(authorization, sizeof(authorization), "Bearer %s", token) >= sizeof(authorization))
     return false;
-  return xTaskCreate(ota_task, "ota_pull", 16384, NULL, 2, NULL) == pdPASS;
+  bool started = xTaskCreate(ota_task, "ota_pull", 16384, NULL, 2, NULL) == pdPASS;
+  if (started) ESP_LOGI(TAG, "%s release %lu OTA ready", BOARD_NAME,
+                        (unsigned long)VOICE_OTA_RELEASE_SEQ);
+  else ESP_LOGE(TAG, "OTA task unavailable");
+  return started;
 }
 #endif
