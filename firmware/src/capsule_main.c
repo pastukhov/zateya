@@ -1,0 +1,187 @@
+#if defined(ESP_PLATFORM) && defined(VOICE_BOARD_CAPSULE)
+#include "audio_capture.h"
+#include "board.h"
+#include "board_capsule.h"
+#include "capsule_recorder.h"
+#include "voice_config_httpd.h"
+#include "voice_gateway_health.h"
+#include "voice_offline.h"
+#include "voice_settings.h"
+
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_timer.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#define SAMPLE_RATE 16000U
+#define MAX_PCM_BYTES (SAMPLE_RATE * 2U * (CAPSULE_RECORD_MAX_MS / 1000U))
+#define INITIAL_CARD_WAIT_MS 3000U
+#define CHUNK_BYTES 1024U
+#define AUDIO_STALL_MS 1000U
+
+static const char *TAG = "capsule";
+static voice_settings_t settings;
+static uint8_t pcm[CHUNK_BYTES];
+static size_t recorded_bytes;
+static uint32_t last_audio_ms;
+static bool audio_ready;
+
+static uint32_t clock_ms(void) {
+  return (uint32_t)(esp_timer_get_time() / 1000ULL);
+}
+
+static void failure(void) {
+  board_capsule_beep(450, 180);
+}
+
+static void network_task(void *unused) {
+  (void)unused;
+  if (board_wifi_start(settings.wifi)) {
+    (void)voice_gateway_health_start(settings.gateway_url);
+    voice_config_httpd_start(&settings);
+  }
+  vTaskDelete(NULL);
+}
+
+static bool start_capture(void) {
+  voice_offline_set_foreground_busy(true);
+  recorded_bytes = 0;
+  if (!audio_ready || !voice_offline_available() || !voice_offline_begin())
+    return false;
+
+  /* Acknowledge the writable queue before starting the microphone, so the
+   * readiness tone is not included in the saved recording. */
+  board_capsule_beep(1400, 60);
+  if (audio_capture_start() != ESP_OK)
+    return false;
+  last_audio_ms = clock_ms();
+  return true;
+}
+
+static bool capture_chunk(void) {
+  size_t remaining = MAX_PCM_BYTES - recorded_bytes;
+  size_t capacity = remaining < sizeof(pcm) ? remaining : sizeof(pcm);
+  if (!capacity) return true;
+  size_t length = audio_capture_read(pcm, capacity, 20);
+  if (audio_capture_get_state() != AUDIO_CAPTURE_STATE_STARTED ||
+      length > capacity || length % 2 != 0)
+    return false;
+  if (!length)
+    return clock_ms() - last_audio_ms < AUDIO_STALL_MS;
+  if (!voice_offline_append(pcm, length))
+    return false;
+  recorded_bytes += length;
+  last_audio_ms = clock_ms();
+  return true;
+}
+
+static void cancel_capture(void) {
+  (void)audio_capture_stop();
+  voice_offline_abort();
+  voice_offline_set_foreground_busy(false);
+  ESP_LOGW(TAG, "Recording not saved");
+  failure();
+}
+
+static void finish_capture(void) {
+  bool intact = audio_capture_stop() == ESP_OK;
+  char id[VOICE_TURN_REQUEST_ID_CAPACITY];
+  if (!intact || !recorded_bytes || !voice_offline_commit(false, id)) {
+    cancel_capture();
+    return;
+  }
+  /* Commit includes the durable queue write. Delivery can continue separately. */
+  voice_offline_set_foreground_busy(false);
+  ESP_LOGI(TAG, "Recording saved: %u PCM bytes", (unsigned)recorded_bytes);
+  board_capsule_beep(2100, 120);
+}
+
+void app_main(void) {
+  /* K129's WAKE pulse powers the board. Assert HOLD before other startup I/O. */
+  if (!board_capsule_init()) {
+    ESP_LOGE(TAG, "Capsule board initialization failed");
+    return;
+  }
+  bool wake_pressed = board_capsule_pressed();
+  if (voice_settings_load(&settings) != ESP_OK)
+    ESP_LOGW(TAG, "Unable to load settings; recording locally");
+  uint8_t mac[6];
+  if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK)
+    voice_settings_set_device_id_from_mac(&settings, mac);
+
+  const audio_capture_config_t config = {
+      .sample_rate = SAMPLE_RATE,
+      .bits_per_sample = 16,
+      .channel_count = 1,
+      .buffer_frame_size = 512,
+      .queue_size = 8,
+  };
+  audio_ready = audio_capture_init(&config) == ESP_OK;
+  if (!audio_ready)
+    ESP_LOGE(TAG, "Microphone initialization failed");
+
+  voice_offline_start(&settings);
+  voice_offline_set_foreground_busy(false);
+  /* A held WAKE press can start the very first recording once the card has
+   * mounted. Limit this startup grace period when the card is absent. */
+  uint32_t card_wait_started = clock_ms();
+  while (board_capsule_pressed() && !voice_offline_available() &&
+         clock_ms() - card_wait_started < INITIAL_CARD_WAIT_MS) {
+    wake_pressed = true;
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+  if (wake_pressed && !board_capsule_pressed()) failure();
+
+  // No card at boot: require a second, deliberate press after the prompt.
+  if (wake_pressed && board_capsule_pressed() && !voice_offline_available()) {
+    failure();
+    uint32_t prompt = clock_ms();
+    while (board_capsule_pressed() && clock_ms() - prompt < 3000U)
+      vTaskDelay(pdMS_TO_TICKS(20));
+    if (!board_capsule_pressed()) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+      while (!board_capsule_pressed() && clock_ms() - prompt < 3000U)
+        vTaskDelay(pdMS_TO_TICKS(20));
+      if (board_capsule_pressed() && !voice_offline_available() && board_wifi_start_ap()) {
+        board_capsule_beep(1800, 250);
+        voice_config_httpd_start(&settings);
+        vTaskDelay(pdMS_TO_TICKS(300000));
+        esp_restart();
+      }
+    }
+  }
+  if (xTaskCreate(network_task, "capsule_network", 6144, NULL, 3, NULL) != pdPASS)
+    ESP_LOGW(TAG, "Network startup unavailable; recording locally");
+
+  capsule_recorder_t recorder;
+  capsule_recorder_init(&recorder, board_capsule_pressed(), clock_ms());
+  bool failed = false;
+  for (;;) {
+    const capsule_action_t action = capsule_recorder_tick(
+        &recorder, board_capsule_pressed(), failed, clock_ms());
+    failed = false;
+    switch (action) {
+      case CAPSULE_START:
+        failed = !start_capture();
+        break;
+      case CAPSULE_FINISH:
+        finish_capture();
+        break;
+      case CAPSULE_ABORT:
+        cancel_capture();
+        break;
+      case CAPSULE_NONE:
+        if (recorder.recording)
+          failed = !capture_chunk();
+        break;
+    }
+    /* I2S reads block briefly while streaming; yield between idle ticks. */
+    if (!recorder.recording)
+      vTaskDelay(pdMS_TO_TICKS(10));
+    else
+      taskYIELD();
+  }
+}
+#endif

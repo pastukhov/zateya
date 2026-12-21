@@ -362,3 +362,18 @@ test('the portal follows wake activation on the device and preserves pending edi
   const body = page.requested.find(r => r.options?.method === 'POST').options.body;
   assert.equal(body.get('wake_enabled'), '1');
 });
+
+test('Capsule shows card status instead of playback and wake-word controls', async () => {
+  const {elements} = await openSetupPage({board:'capsule', card_ready:true, pending:3});
+  assert.equal(elements['voice-controls'].hidden, true);
+  assert.equal(elements['capsule-info'].hidden, false);
+  assert.match(elements['capsule-info'].textContent, /WAKE/);
+  assert.match(elements['capsule-info'].textContent, /3/);
+  assert.equal(elements["save-settings"].disabled, true);
+  assert.equal(elements["reset-settings"].disabled, true);
+  const empty = await openSetupPage({board:'capsule', card_ready:false});
+  assert.match(empty.elements['capsule-info'].textContent, /microSD/);
+  const stick = await openSetupPage({board:'sticks3'});
+  assert.equal(stick.elements['voice-controls'].hidden, false);
+  assert.equal(stick.elements['capsule-info'].hidden, true);
+});

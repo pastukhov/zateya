@@ -364,7 +364,7 @@ static void sd_release_cs(void) {
   gpio_set_direction(SD_CS, GPIO_MODE_OUTPUT);
 }
 
-bool board_cores3_lite_sd_mount(const char *mount_path) {
+bool board_sd_mount(const char *mount_path) {
   if (!s_panel_ready || s_sd) return s_sd != NULL;
   /* Set the card's 3.3 V rail and enable its socket using the vendor BSP map.
    * LCD backlight uses a different bit in the same PMIC register. */
@@ -394,11 +394,11 @@ bool board_cores3_lite_sd_mount(const char *mount_path) {
   return err == ESP_OK;
 }
 
-bool board_cores3_lite_sd_present(void) {
+bool board_sd_present(void) {
   return s_sd && sdmmc_get_status(s_sd) == ESP_OK;
 }
 
-bool board_cores3_lite_sd_unmount(const char *mount_path) {
+bool board_sd_unmount(const char *mount_path) {
   if (!s_sd) return true;
   if (esp_vfs_fat_sdcard_unmount(mount_path, s_sd) != ESP_OK) return false;
   s_sd = NULL;

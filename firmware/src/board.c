@@ -24,6 +24,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -36,7 +37,9 @@
 #include "freertos/semphr.h"
 
 static const char *TAG = BOARD_NAME;
+#if BOARD_HAS_DISPLAY
 static bool s_audio_ready;
+#endif
 #if BOARD_TOUCH_INPUT
 #include "board_cores3_lite.h"
 static bool s_core_sleep_busy = true;
@@ -56,6 +59,7 @@ static char s_setup_ssid[33];
 static TaskHandle_t s_wifi_manager_task;
 static esp_netif_t *s_wifi_sta_netif;
 static esp_netif_t *s_wifi_ap_netif;
+#if BOARD_HAS_DISPLAY
 static bool s_frame_valid;
 static char s_screen_device_id[16];
 static recorder_ui_t s_recorder_ui;
@@ -70,6 +74,7 @@ static voice_wifi_portal_t s_portal;
 static _Atomic unsigned s_saved_brightness = SCREEN_BRIGHTNESS_LEVEL_COUNT;
 static StaticSemaphore_t s_settings_lock_storage;
 static SemaphoreHandle_t s_settings_lock;
+#endif
 static bool wifi_init_once(bool need_sta, bool need_ap);
 
 static void wifi_event_handler(void *arg, esp_event_base_t base,
@@ -113,7 +118,7 @@ static void wifi_manager(void *arg) {
         ESP_LOGE(TAG, "Failed to stop setup AP: %s", esp_err_to_name(err));
       }
     } else if ((s_manual_setup && !s_wifi_setup.ap_active) ||
-               voice_wifi_setup_should_start_ap(&s_wifi_setup, now_ms)) {
+               (BOARD_AUTO_SETUP_AP && voice_wifi_setup_should_start_ap(&s_wifi_setup, now_ms))) {
       esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
       if (err == ESP_OK) {
         voice_wifi_setup_set_ap_active(&s_wifi_setup, true);
@@ -163,8 +168,16 @@ static bool wifi_start_with_setup(const voice_wifi_profile_t *profiles) {
   wifi_config_t ap = {0};
   strncpy((char *)ap.ap.ssid, s_setup_ssid, sizeof(ap.ap.ssid) - 1);
   ap.ap.ssid_len = (uint8_t)strlen(s_setup_ssid);
+#ifdef VOICE_BOARD_CAPSULE
+  // Only the physically selected setup session advertises this short-lived AP.
+  ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
+  ap.ap.max_connection = 1;
+  snprintf((char *)ap.ap.password, sizeof(ap.ap.password), "%08lx%08lx%08lx",
+           (unsigned long)esp_random(), (unsigned long)esp_random(), (unsigned long)esp_random());
+#else
   ap.ap.authmode = WIFI_AUTH_OPEN;
   ap.ap.max_connection = 4;
+#endif
   /* Configure both interfaces before start; switch to STA-only before
    * broadcasting when saved credentials exist. */
   if (esp_wifi_set_config(WIFI_IF_AP, &ap) != ESP_OK) return false;
@@ -184,8 +197,11 @@ static bool wifi_start_with_setup(const voice_wifi_profile_t *profiles) {
         xTaskCreate(wifi_manager, "wifi_manager", 4096, NULL, 4,
                     &s_wifi_manager_task) != pdPASS) return false;
   if (configured) {
-    ESP_LOGI(TAG, "Wi-Fi STA started; setup AP will start after 60s if needed");
+    ESP_LOGI(TAG, "Wi-Fi STA started");
   } else {
+#ifdef VOICE_BOARD_CAPSULE
+    printf("Capsule setup (5 min) %s WPA2: %s\n", s_setup_ssid, (char *)ap.ap.password);
+#endif
     ESP_LOGI(TAG, "Setup AP started: SSID=%s, IP=192.168.4.1", s_setup_ssid);
   }
   return true;
@@ -230,6 +246,7 @@ static bool wifi_init_once(bool need_sta, bool need_ap) {
   return true;
 }
 
+#if BOARD_HAS_DISPLAY
 void board_ui_init(void) {
   recorder_ui_init(&s_recorder_ui);
   s_settings_lock = xSemaphoreCreateMutexStatic(&s_settings_lock_storage);
@@ -452,6 +469,7 @@ void board_display_update(state_t state, uint32_t now_ms,
   }
 }
 
+#endif
 void board_log_memory(void) {
   uint32_t flash = 0;
   if (esp_flash_get_size(NULL, &flash) == ESP_OK) {
@@ -478,6 +496,7 @@ bool hw_report_error(const char *what) {
   return false;
 }
 
+#if BOARD_HAS_DISPLAY
 static void ensure_audio(void) {
   if (s_audio_ready || !board_panel_is_ready()) return;
   const audio_capture_config_t cap = {
@@ -518,12 +537,14 @@ bool hw_audio_playback_drained(void) {
 }
 
 
+#endif
 bool board_ip_ready(void) { return s_wifi_connected; }
 
 bool board_network_ready(void) {
   return s_wifi_connected && voice_tls_ready();
 }
 
+#if BOARD_HAS_DISPLAY
 bool board_local_self_test(void) {
   if (!board_panel_is_ready()) return false;
   ensure_audio();
@@ -539,3 +560,4 @@ bool board_local_self_test(void) {
     ESP_LOGI(TAG, "Microphone self-test captured %u bytes of PCM", (unsigned)captured);
   return captured > 0 && stopped;
 }
+#endif
