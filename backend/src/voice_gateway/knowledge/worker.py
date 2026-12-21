@@ -99,12 +99,18 @@ def once(vault, state, interval):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('run', 'once', 'status', 'health', 'review'), nargs='?', default='run')
+    parser.add_argument('command', choices=('run', 'once', 'status', 'health', 'review', 'shortlist'), nargs='?', default='run')
     parser.add_argument('--vault', type=Path, default=Path('/vault'))
     parser.add_argument('--state', type=Path, default=Path('/data/index'))
     parser.add_argument('--interval', type=int, default=300)
-    parser.add_argument('--limit', type=int, default=10)
+    parser.add_argument('--limit', type=int)
+    parser.add_argument('--counts-only', action='store_true', help='omit candidates from shortlist')
+
     args = parser.parse_args(argv)
+    if args.counts_only and args.command != 'shortlist':
+        parser.error('--counts-only requires shortlist')
+    if args.limit is None:
+        args.limit = 5 if args.command == 'shortlist' else 10
     if args.interval <= 0 or args.limit <= 0:
         parser.error('interval and limit must be positive')
 
@@ -114,12 +120,16 @@ def main(argv=None):
         data = status(args.state, args.interval)
         print(json.dumps(data))
         return int(args.command == 'health' and not data['healthy'])
-    if args.command == 'review':
+    if args.command in ('review', 'shortlist'):
         try:
-            from .worker_analysis import review
+            from .worker_analysis import review, shortlist
 
             with exclusive(args.state):
-                print(json.dumps(review(args.vault, args.state, args.limit), ensure_ascii=False))
+                select = shortlist if args.command == 'shortlist' else review
+                report = select(args.vault, args.state, args.limit)
+                if args.counts_only:
+                    del report['candidates']
+                print(json.dumps(report, ensure_ascii=False))
             return 0
         except BlockingIOError:
             print(json.dumps({'state': 'busy'}))
