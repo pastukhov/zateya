@@ -1,0 +1,1 @@
+zateya-runner ALL=(root) NOPASSWD: NOSETENV: /usr/bin/systemctl restart zateya.service
