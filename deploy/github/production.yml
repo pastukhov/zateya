@@ -1,6 +1,11 @@
-# Install as /opt/zateya/docker-compose.override.yml before enabling delivery.
+# Linked by the workflow only after both registry images pass verification.
 services:
+  alice-proxy:
+    build: !reset null
+    pull_policy: never
   backend:
+    build: !reset null
+    pull_policy: never
     environment:
       LLM_API_KEY: ""
       VOICE_DEVICE_TOKENS: ""

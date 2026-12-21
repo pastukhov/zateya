@@ -142,7 +142,7 @@ services:
       context: ./deploy
       dockerfile: alice.Dockerfile
     image: zateya-alice-proxy:latest
-    pull_policy: build
+    pull_policy: never
     user: "101:101"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

@@ -21,10 +21,25 @@ Cmnd_Alias ZATEYA_SETTINGS = \
 Cmnd_Alias ZATEYA_COMPOSE = \
   /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env config --quiet, \
   /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env config --services, \
-  /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env build backend, \
-  /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env up -d --no-deps --force-recreate alice-proxy, \
+  /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env up -d --no-deps --force-recreate --no-build alice-proxy, \
   /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env exec -T backend python -m backend.src.voice_gateway.delivery health, \
   /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env exec -T alice-proxy wget -q -O /dev/null -T 3 http\://127.0.0.1\:8080/health/ready, \
   /usr/bin/systemctl restart zateya.service
 
-zateya-runner ALL=(root) NOPASSWD: NOSETENV: ZATEYA_CHECKOUT, ZATEYA_SETTINGS, ZATEYA_COMPOSE
+Cmnd_Alias ZATEYA_IMAGES = \
+  /usr/bin/docker --config /etc/zateya/registry login ghcr.io -u pastukhov --password-stdin, \
+  /usr/bin/docker --config /etc/zateya/registry logout ghcr.io, \
+  /usr/bin/docker --config /etc/zateya/registry pull ghcr.io/pastukhov/zateya/backend\:main, \
+  /usr/bin/docker image inspect --format {{json .RepoDigests}} {{.Id}} ghcr.io/pastukhov/zateya/backend\:main, \
+  /usr/bin/docker image inspect --format {{.Id}} zateya-voice-gateway\:latest, \
+  /usr/bin/docker image tag zateya-voice-gateway\:latest zateya-voice-gateway\:previous, \
+  /usr/bin/docker image tag ghcr.io/pastukhov/zateya/backend\:main zateya-voice-gateway\:latest, \
+  /usr/bin/docker image tag zateya-voice-gateway\:previous zateya-voice-gateway\:latest, \
+  /usr/bin/docker --config /etc/zateya/registry pull ghcr.io/pastukhov/zateya/alice-proxy\:main, \
+  /usr/bin/docker image inspect --format {{json .RepoDigests}} {{.Id}} ghcr.io/pastukhov/zateya/alice-proxy\:main, \
+  /usr/bin/docker image inspect --format {{.Id}} zateya-alice-proxy\:latest, \
+  /usr/bin/docker image tag zateya-alice-proxy\:latest zateya-alice-proxy\:previous, \
+  /usr/bin/docker image tag ghcr.io/pastukhov/zateya/alice-proxy\:main zateya-alice-proxy\:latest, \
+  /usr/bin/docker image tag zateya-alice-proxy\:previous zateya-alice-proxy\:latest
+
+zateya-runner ALL=(root) NOPASSWD: NOSETENV: ZATEYA_CHECKOUT, ZATEYA_SETTINGS, ZATEYA_COMPOSE, ZATEYA_IMAGES
