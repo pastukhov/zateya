@@ -3,6 +3,9 @@ services:
   backend:
     # Reap orphan Git/SSH children; Python must not serve as container init.
     init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     build:
@@ -16,6 +19,7 @@ services:
     ports:
       - "${VOICE_BIND_PORT:-8080}:${VOICE_BIND_PORT:-8080}"
     environment:
+      TMPDIR: /tmp
       VOICE_BIND_HOST: ${VOICE_BIND_HOST:-0.0.0.0}
       VOICE_BIND_PORT: ${VOICE_BIND_PORT:-8080}
       ARCHIVE_ROOT: /data/archive
@@ -90,6 +94,7 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
     environment:
+      TMPDIR: /tmp
       ZATEYA_INDEX_NAME: ${ZATEYA_INDEX_NAME:-obsidian}
     cpus: 0.5
     mem_limit: 512m
@@ -122,6 +127,7 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
     environment:
+      TMPDIR: /tmp
       ZATEYA_AUDIT_OPENAI_KEY: ${ZATEYA_AUDIT_OPENAI_KEY:-}
       ZATEYA_INDEX_NAME: ${ZATEYA_INDEX_NAME:-obsidian}
     cpus: 0.5
@@ -144,12 +150,16 @@ services:
     image: ${ZATEYA_ALICE_IMAGE:-zateya-alice-proxy:latest}
     pull_policy: never
     user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     profiles: [alice]
     ports:
       - "${ALICE_PROXY_BIND_HOST:-0.0.0.0}:${ALICE_PROXY_PORT:-7071}:8080"
     environment:
+      TMPDIR: /tmp
       VOICE_BIND_PORT: ${VOICE_BIND_PORT:-8080}
       NGINX_ENVSUBST_FILTER: ^VOICE_BIND_PORT$
     restart: unless-stopped
