@@ -1,10 +1,11 @@
-"""Ask runsvc to recover a disconnected idle GitHub Actions listener."""
+"""Supervise runsvc and request a systemd restart for a disconnected idle runner."""
 import argparse
 import datetime as dt
 import os
 from pathlib import Path
 import re
-import signal
+import socket
+import subprocess
 import time
 
 RUNNER = Path("/var/lib/zateya-runner")
@@ -57,13 +58,18 @@ def listener_old_enough(proc):
     return start_ticks >= 0 and uptime - start_ticks / os.sysconf("SC_CLK_TCK") >= 370
 
 
-def idle_listener():
+def idle_listener(supervisor_pid):
     """Fail closed on unexpected processes, child cgroups or listener sockets."""
     if any(path.is_dir() for path in CGROUP.iterdir()):
         return None
     listener = None
     supervisors = []
-    for pid in (CGROUP / "cgroup.procs").read_text().split():
+    pids = (CGROUP / "cgroup.procs").read_text().split()
+    if str(supervisor_pid) not in pids:
+        return None
+    for pid in pids:
+        if int(pid) == supervisor_pid:
+            continue
         proc = PROC / pid
         command = (proc / "cmdline").read_bytes().split(b"\0")
         executable = Path(os.readlink(proc / "exe"))
@@ -98,11 +104,29 @@ def should_recover(now):
         return recent_timeouts(stream.read().decode(errors="replace").splitlines(), now)
 
 
-def main(check=False):
+def read_main_pid():
+    result = subprocess.run(
+        ["systemctl", "show", "zateya-runner.service", "--property=MainPID", "--value"],
+        check=True, capture_output=True, text=True,
+    )
+    return int(result.stdout)
+
+
+def notify_watchdog(address):
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
+        channel.connect(address)
+        channel.sendall(b"WATCHDOG=trigger")
+
+
+def check_recovery(notify_address, check=False, supervisor_pid=None):
+    if supervisor_pid is None:
+        supervisor_pid = os.getpid()
     eligible = should_recover(dt.datetime.now(dt.timezone.utc))
     if not eligible and not check:
         return
-    pid = idle_listener()
+    pid = idle_listener(supervisor_pid)
     if pid is None:
         if check:
             print("No unambiguous idle listener")
@@ -110,41 +134,43 @@ def main(check=False):
     if not eligible:
         print("Idle listener present; no fresh timeout streak or cooldown active")
         return
-    pidfd = os.pidfd_open(pid)
-    try:
-        if not should_recover(dt.datetime.now(dt.timezone.utc)) or idle_listener() != pid:
-            if check:
-                print("Listener or timeout state changed")
-            return
+    if not should_recover(dt.datetime.now(dt.timezone.utc)) or idle_listener(supervisor_pid) != pid:
         if check:
-            print("Idle listener eligible for recovery")
-            return
-        STATE.touch()
-        signal.pidfd_send_signal(pidfd, signal.SIGINT)
-        print(f"Requested idle runner listener recovery (PID {pid})", flush=True)
-    finally:
-        os.close(pidfd)
+            print("Listener or timeout state changed")
+        return
+    if check:
+        print("Idle listener eligible for recovery")
+        return
+    STATE.touch()
+    notify_watchdog(notify_address)
+    print(f"Requested systemd watchdog recovery (listener PID {pid})", flush=True)
 
 
-def watch():
-    last_error = None
-    while True:
-        try:
-            main()
-            last_error = None
-        except (OSError, ValueError, IndexError) as error:
-            if type(error) != last_error:
-                print(f"Runner recovery skipped: {type(error).__name__}", flush=True)
-                last_error = type(error)
-        time.sleep(5)
+def run():
+    address = os.environ.pop("NOTIFY_SOCKET")
+    with subprocess.Popen([str(RUNNER / "runsvc.sh")], cwd=RUNNER) as child:
+        last_error = None
+        while child.poll() is None:
+            try:
+                check_recovery(address)
+                last_error = None
+            except (OSError, ValueError, IndexError) as error:
+                if type(error) != last_error:
+                    print(f"Runner recovery skipped: {type(error).__name__}", flush=True)
+                    last_error = type(error)
+            try:
+                return child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                continue
+        return child.returncode
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
-    mode.add_argument("--watch", action="store_true")
+    mode.add_argument("--run", action="store_true")
     if parser.parse_args().check:
-        main(check=True)
+        check_recovery(None, check=True, supervisor_pid=read_main_pid())
     else:
-        watch()
+        raise SystemExit(run())

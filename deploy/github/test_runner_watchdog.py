@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-SPEC = importlib.util.spec_from_file_location("recovery", Path(__file__).with_name("runner-recovery.py"))
+SPEC = importlib.util.spec_from_file_location("recovery", Path(__file__).with_name("runner-watchdog.py"))
 recovery = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(recovery)
 NOW = dt.datetime(2026, 12, 21, 20, 5, 50, tzinfo=dt.timezone.utc)
@@ -53,13 +53,11 @@ def test_cooldown(tmp_path, monkeypatch):
 def test_signal_gate(monkeypatch, listeners, dry_run, sent):
     monkeypatch.setattr(recovery, "should_recover", lambda now: True)
     monkeypatch.setattr(recovery, "idle_listener", Mock(side_effect=listeners))
-    monkeypatch.setattr(recovery.os, "pidfd_open", Mock(return_value=4))
-    monkeypatch.setattr(recovery.os, "close", Mock())
     send = Mock()
     state = Mock()
-    monkeypatch.setattr(recovery.signal, "pidfd_send_signal", send)
+    monkeypatch.setattr(recovery, "notify_watchdog", send)
     monkeypatch.setattr(recovery, "STATE", state)
-    recovery.main(dry_run)
+    recovery.check_recovery("test", dry_run)
     assert send.called is sent
     assert state.touch.called is sent
 
@@ -88,16 +86,16 @@ def test_idle_listener_layout(tmp_path, monkeypatch):
     process(1, "/bin/bash", ["/bin/bash", runner / "runsvc.sh"])
     process(2, runner / "externals/node24/bin/node", ["./externals/node24/bin/node", "./bin/RunnerService.js"])
     process(3, runner / "bin.version/Runner.Listener", [runner / "bin/Runner.Listener", "run"])
-    (cgroup / "cgroup.procs").write_text("1\n2\n3\n")
+    (cgroup / "cgroup.procs").write_text("1\n2\n3\n5\n")
     stat = proc / "3/stat"
     stat.write_text("3 (Runner) Listener) S " + "0 " * 18 + "63000")
-    assert recovery.idle_listener() == 3
+    assert recovery.idle_listener(5) == 3
     stat.write_text("3 (Runner) Listener) S " + "0 " * 18 + "63001")
-    assert recovery.idle_listener() is None
+    assert recovery.idle_listener(5) is None
     stat.write_text("3 (Runner) Listener) S " + "0 " * 18 + "63000")
     process(4, runner / "bin.version/Runner.Worker", ["Runner.Worker"])
-    (cgroup / "cgroup.procs").write_text("1\n2\n3\n4\n")
-    assert recovery.idle_listener() is None
+    (cgroup / "cgroup.procs").write_text("1\n2\n3\n4\n5\n")
+    assert recovery.idle_listener(5) is None
 
 
 def test_network_socket_blocks_recovery(tmp_path):
@@ -111,31 +109,30 @@ def test_network_socket_blocks_recovery(tmp_path):
     assert recovery.network_sockets(tmp_path)
 
 
-def test_watch_recovers_from_disappearing_process(monkeypatch):
+def test_run_supervises_child(monkeypatch):
     action = Mock(side_effect=[ProcessLookupError(), None])
-    monkeypatch.setattr(recovery, "main", action)
-    monkeypatch.setattr(recovery.time, "sleep", Mock(side_effect=[None, KeyboardInterrupt()]))
-    with pytest.raises(KeyboardInterrupt):
-        recovery.watch()
+    monkeypatch.setattr(recovery, "check_recovery", action)
+    monkeypatch.setenv("NOTIFY_SOCKET", "@test")
+    child = Mock()
+    child.poll.return_value = None
+    child.wait.side_effect = [recovery.subprocess.TimeoutExpired("runsvc", 5), 7]
+    context = Mock()
+    context.__enter__ = Mock(return_value=child)
+    context.__exit__ = Mock(return_value=False)
+
+    def launch(*args, **kwargs):
+        assert "NOTIFY_SOCKET" not in recovery.os.environ
+        return context
+
+    monkeypatch.setattr(recovery.subprocess, "Popen", launch)
+    assert recovery.run() == 7
     assert action.call_count == 2
 
 
-def test_real_pidfd_only_signals_disposable_child(tmp_path, monkeypatch):
-    import signal
-    import subprocess
-
-    child = subprocess.Popen(["sleep", "30"])
-    try:
-        state = tmp_path / "attempt"
-        monkeypatch.setattr(recovery, "STATE", state)
-        monkeypatch.setattr(recovery, "idle_listener", lambda: child.pid)
-        monkeypatch.setattr(recovery, "should_recover", lambda now: True)
-        recovery.main(check=True)
-        assert not state.exists() and child.poll() is None
-        recovery.main()
-        assert child.wait(timeout=5) == -signal.SIGINT
-        assert state.exists()
-    finally:
-        if child.poll() is None:
-            child.kill()
-        child.wait()
+def test_notify_watchdog_uses_datagram(tmp_path):
+    address = str(tmp_path / "notify")
+    with recovery.socket.socket(recovery.socket.AF_UNIX, recovery.socket.SOCK_DGRAM) as receiver:
+        receiver.bind(address)
+        receiver.settimeout(1)
+        recovery.notify_watchdog(address)
+        assert receiver.recv(128) == b"WATCHDOG=trigger"
