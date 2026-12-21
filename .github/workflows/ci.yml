@@ -46,3 +46,4 @@ jobs:
           git archive --format=tar "$GITHUB_SHA" backend .dockerignore | tar -xf - -C "$context"
           docker build --file "$context/backend/Dockerfile" --tag zateya-voice-gateway:latest "$context"
           bash deploy/knowledge/smoke.sh
+          bash deploy/knowledge/worker-smoke.sh
