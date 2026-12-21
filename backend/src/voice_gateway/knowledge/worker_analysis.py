@@ -112,14 +112,15 @@ def process(vault: Path, state: Path):
             'retained': coverage['retained_unverified_documents']}
 
 
-def _page(root, path, sha256, shared, checked):
+def _page(root, path, sha256, shared, checked, context):
     parts = Path(path).parts
     if len(parts) < 3 or parts[0] != _SCOPE or parts[1] not in _ROOTS:
         return None
     if path not in checked:
         document = _read_current(root, (_SCOPE,), path, sha256, _MAX_FILE_BYTES)
         checked[path] = [] if document is None else [
-            fragment['quote'][:_QUOTE_LIMIT] for fragment in fragments(document.content)]
+            (fragment['quote'] + (fragment['after'] if context else ''))[:_QUOTE_LIMIT]
+            for fragment in fragments(document.content)]
     quote = max(checked[path], key=lambda quote: len(set(terms(quote)) & shared), default='')
     if not quote.strip():
         return None
@@ -127,7 +128,7 @@ def _page(root, path, sha256, shared, checked):
     return dict(path=path, sha256=sha256, link=canonical_link(vault_name, path), quote=quote)
 
 
-def review(vault: Path, state: Path, limit: int):
+def review(vault: Path, state: Path, limit: int, *, context=False):
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError('Review limit must be between 1 and 100')
     path = state / _DB
@@ -151,8 +152,8 @@ def review(vault: Path, state: Path, limit: int):
         checked = {}
         for left, right, score, left_hash, right_hash, lw, rw in rows:
             shared = set(json.loads(lw)) & set(json.loads(rw))
-            left_page = _page(root, left, left_hash, shared, checked)
-            right_page = _page(root, right, right_hash, shared, checked)
+            left_page = _page(root, left, left_hash, shared, checked, context)
+            right_page = _page(root, right, right_hash, shared, checked, context)
             if left_page is not None and right_page is not None:
                 candidates.append(dict(left=left_page, right=right_page, score=score))
             else:
@@ -166,3 +167,27 @@ def review(vault: Path, state: Path, limit: int):
         incomplete = connection.execute('SELECT truncated FROM worker_coverage').fetchone()[0]
     return dict(candidates=candidates, skipped=skipped, pending=pending,
                 truncated=len(candidates) < total or bool(pending) or bool(incomplete))
+
+
+def shortlist(vault: Path, state: Path, limit: int = 5):
+    """Filter verified thematic hits locally. No minimum output quota."""
+    from .priority import signals
+
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError('Shortlist limit must be between 1 and 100')
+    report = review(vault, state, 100, context=True)
+    pool = report.pop('candidates')
+    selected = []
+    seen = set()
+    for pair in pool:
+        left, right = pair['left']['quote'], pair['right']['quote']
+        key = tuple(sorted(' '.join(text.casefold().split()) for text in (left, right)))
+        if key[0] == key[1] or key in seen:
+            continue
+        seen.add(key)
+        reasons = signals(left, right)
+        if reasons:
+            selected.append(dict(**pair, signals=reasons))
+    return dict(candidates=selected[:limit], examined=len(pool), eligible=len(selected),
+                returned=min(limit, len(selected)), skipped=report['skipped'], pending=report['pending'],
+                truncated=report['truncated'] or len(selected) > limit)

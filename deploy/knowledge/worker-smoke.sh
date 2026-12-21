@@ -71,4 +71,14 @@ assert os.access("/data/index", os.W_OK)
 "${compose[@]}" rm -f knowledge-worker
 "${compose[@]}" up -d --no-deps --wait --wait-timeout 120 knowledge-worker
 wait_for_status second
+printf '# Настройки шлюза диктофона\n\nПорт: 7070.\n' > "$vault/Затея/ideas/A.md"
+printf '# Настройки шлюза диктофона\n\nПорт: 8080.\n' > "$vault/Затея/ideas/B.md"
+chmod 644 "$vault/Затея/ideas/"{A,B}.md
+"${worker[@]}" once > /dev/null
+"${worker[@]}" shortlist --counts-only | python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+assert all(type(value) in (int, bool) for value in report.values())
+assert report["returned"] == report["eligible"] == 1, report
+'
 echo "Knowledge worker smoke passed"
