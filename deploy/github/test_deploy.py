@@ -3,6 +3,7 @@
 import base64
 import contextlib
 import io
+import hashlib
 import os
 from pathlib import Path
 import runpy
@@ -22,6 +23,7 @@ SETTINGS = {
     "ALICE_SKILL_ID": "test-skill",
     "ALICE_ALLOWED_YANDEX_ID": "test-user",
 }
+IMAGE_SETTINGS = {"IMAGE_SHA256": "a" * 64, "IMAGE_ID": "sha256:" + "c" * 64}
 KEY = base64.b64encode(bytes(range(32))).decode()
 RUN = "1234-1"
 SEQ = "51"
@@ -39,7 +41,7 @@ class DeliveryTest(unittest.TestCase):
             subprocess.run(
                 ["/usr/bin/python3", "-c", textwrap.dedent(source)], check=True,
                 env={
-                    **os.environ, **SETTINGS, "GITHUB_OUTPUT": str(output), "DEPLOY_RUN": RUN,
+                    **os.environ, **SETTINGS, **IMAGE_SETTINGS, "GITHUB_OUTPUT": str(output), "DEPLOY_RUN": RUN,
                     "DEPLOY_SEQUENCE": SEQ, "DEPLOY_SHA": SHA, "ZATEYA_DELIVERY_KEY": KEY + "\n",
                 },
                 capture_output=True,
@@ -49,7 +51,7 @@ class DeliveryTest(unittest.TestCase):
         self.assertNotIn(SETTINGS["ALICE_SKILL_ID"], envelope)
         decrypt = self.deploy["decrypt_settings"]
         with patch.dict(self.deploy, read_private=lambda *_: KEY.encode() + b"\n"):
-            self.assertEqual(decrypt(RUN, SHA, SEQ, envelope), SETTINGS)
+            self.assertEqual(decrypt(RUN, SHA, SEQ, envelope), {**SETTINGS, **IMAGE_SETTINGS})
             for args in [
                 ("1234-2", SHA, SEQ, envelope), (RUN, "c" * 40, SEQ, envelope),
                 (RUN, SHA, "52", envelope), (RUN, SHA, SEQ, "AAAA" + envelope[4:]),
@@ -96,9 +98,22 @@ class DeliveryTest(unittest.TestCase):
         request = f"{RUN} {SHA} {SEQ} QUJD\n".encode()
         read_request = self.deploy["read_request"]
         self.assertEqual(read_request(io.BytesIO(request)), (RUN, SHA, SEQ, "QUJD"))
-        for invalid in (b"", request[:-1], request + b"extra"):
+        stream = io.BytesIO(request + b"image")
+        self.assertEqual(read_request(stream), (RUN, SHA, SEQ, "QUJD"))
+        self.assertEqual(stream.read(), b"image")
+        for invalid in (b"", request[:-1]):
             with self.assertRaisesRegex(self.deploy["DeploymentError"], "invalid request"):
                 read_request(io.BytesIO(invalid))
+
+    def test_archive_checksum(self):
+        data = b"synthetic archive"
+        receive = self.deploy["receive_archive"]
+        with tempfile.TemporaryFile() as archive:
+            receive(io.BytesIO(data), archive, hashlib.sha256(data).hexdigest())
+            self.assertEqual(archive.read(), data)
+        with tempfile.TemporaryFile() as archive:
+            with self.assertRaisesRegex(self.deploy["DeploymentError"], "checksum"):
+                receive(io.BytesIO(data), archive, "0" * 64)
 
     def test_fetch_updates_only_to_current_main_by_fast_forward(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -169,18 +184,27 @@ class DeliveryTest(unittest.TestCase):
             env_file = checkout / ".env"
             env_file.write_bytes(original)
             env_file.chmod(0o600)
-            model = {"services": {"backend": {}}}
+            model = {"services": {"backend": {"image": "zateya-voice-gateway:latest", "user": "1000:1000"}}}
             rendered = {key: value.replace("$", "$$") for key, value in SETTINGS.items()}
             operations = []
 
             def config(path):
                 return model, {} if path == env_file else rendered
 
-            def compose(path, *args, **kwargs):
-                self.assertEqual(args, ("build", "backend"))
-                self.assertNotEqual(path.read_bytes(), original)
-                self.assertEqual(env_file.read_bytes(), original)
-                operations.append("build")
+            def command(*args, **kwargs):
+                if args[1] == "load":
+                    operations.append("load")
+                if args[1] == "run":
+                    return b"1000"
+                if args[1:3] == ("image", "tag"):
+                    operations.append("restore-image")
+
+            def git(*args):
+                if args[0] == "symbolic-ref":
+                    return "refs/heads/main"
+                if args[0] == "status":
+                    return ""
+                return SHA
 
             def reconcile(path, proxy_enabled):
                 self.assertFalse(proxy_enabled)
@@ -190,10 +214,12 @@ class DeliveryTest(unittest.TestCase):
 
             with patch.dict(
                 self.deploy, CHECKOUT=checkout, update_checkout=lambda *_: None, config=config,
-                read_private=lambda path, _: path.read_bytes(), compose=compose, reconcile=reconcile,
+                read_private=lambda path, _: path.read_bytes(), command=command, reconcile=reconcile,
+                git=git, image_id=lambda _: IMAGE_SETTINGS["IMAGE_ID"], verify_running=lambda *_: None,
             ), self.assertRaises(self.deploy["ComposeError"]):
-                self.deploy["deploy"](SHA, SETTINGS)
-            self.assertEqual(operations, ["build", self.deploy["updated_env"](original, SETTINGS), original])
+                with tempfile.NamedTemporaryFile() as archive:
+                    self.deploy["deploy"](SHA, {**SETTINGS, **IMAGE_SETTINGS}, archive)
+            self.assertEqual(operations, ["load", self.deploy["updated_env"](original, SETTINGS), "restore-image", original])
             self.assertEqual(env_file.read_bytes(), original)
             self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
             self.assertEqual(list(checkout.glob(".env.deploy-*")), [])

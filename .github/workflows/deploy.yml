@@ -39,6 +39,8 @@ jobs:
           DEPLOY_SHA: ${{ github.sha }}
           DEPLOY_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
           DEPLOY_SEQUENCE: ${{ github.run_number }}
+          IMAGE_SHA256: ${{ needs.required-ci.outputs.image_sha256 }}
+          IMAGE_ID: ${{ needs.required-ci.outputs.image_id }}
           ZATEYA_DELIVERY_KEY: ${{ secrets.ZATEYA_DELIVERY_KEY }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           VOICE_DEVICE_TOKENS: ${{ secrets.VOICE_DEVICE_TOKENS }}
@@ -50,6 +52,7 @@ jobs:
           import base64
           import json
           import os
+          import re
           from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
           try:
@@ -64,6 +67,13 @@ jobs:
               if len(key) != 32 or any(not value for name, value in values.items()
                                        if name != "VOICE_API_KEY"):
                   raise ValueError
+              image_sha256 = os.environ["IMAGE_SHA256"]
+              image_id = os.environ["IMAGE_ID"]
+              if not re.fullmatch(r"[a-f0-9]{64}", image_sha256):
+                  raise ValueError
+              if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
+                  raise ValueError
+              values.update(IMAGE_SHA256=image_sha256, IMAGE_ID=image_id)
               nonce = os.urandom(12)
               aad = f"zateya-secrets-v1 {run} {sha} {sequence}".encode("ascii")
               ciphertext = AESGCM(key).encrypt(nonce, json.dumps(values).encode(), aad)
@@ -82,12 +92,18 @@ jobs:
     runs-on: [self-hosted, linux, zateya-deploy]
     timeout-minutes: 25
     steps:
+      - name: Download the tested gateway image
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: zateya-gateway-image
+          path: ${{ runner.temp }}/zateya-gateway-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Fetch and deploy the requested revision
         shell: bash
         env:
           DEPLOY_SHA: ${{ github.sha }}
           DEPLOY_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
           DEPLOY_SEQUENCE: ${{ github.run_number }}
+          ARCHIVE: ${{ runner.temp }}/zateya-gateway-${{ github.run_id }}-${{ github.run_attempt }}/zateya-gateway.tar.gz
           SEALED_RUN: ${{ needs.seal.outputs.run }}
           ENVELOPE: ${{ needs.seal.outputs.envelope }}
         run: |
@@ -99,5 +115,9 @@ jobs:
             printf 'The sealed production settings are missing or invalid.\n' >&2
             exit 1
           fi
-          printf '%s %s %s %s\n' "$DEPLOY_RUN" "$DEPLOY_SHA" "$DEPLOY_SEQUENCE" "$ENVELOPE" |
-            sudo -n /usr/local/libexec/zateya-apply
+          trap 'rm -f -- "$ARCHIVE"; rmdir -- "$(dirname "$ARCHIVE")"' EXIT
+          test -s "$ARCHIVE"
+          {
+            printf '%s %s %s %s\n' "$DEPLOY_RUN" "$DEPLOY_SHA" "$DEPLOY_SEQUENCE" "$ENVELOPE"
+            cat -- "$ARCHIVE"
+          } | sudo -n /usr/local/libexec/zateya-apply

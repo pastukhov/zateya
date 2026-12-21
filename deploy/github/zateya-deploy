@@ -1,6 +1,8 @@
 #!/usr/bin/python3 -I
 import base64
 import fcntl
+import hashlib
+import tarfile
 import json
 import os
 from pathlib import Path
@@ -35,6 +37,9 @@ SECRET_NAMES = frozenset({
     "LLM_API_KEY", "VOICE_DEVICE_TOKENS", "VOICE_API_KEY", "ALICE_SKILL_ID",
     "ALICE_ALLOWED_YANDEX_ID",
 })
+IMAGE = "zateya-voice-gateway:latest"
+IMAGE_LIMIT = 1024 * 1024 * 1024
+IMAGE_NAMES = frozenset({"IMAGE_SHA256", "IMAGE_ID"})
 TEMPLATE = Path("deploy/alice.nginx.conf.template")
 MOUNTED_TEMPLATE = "/etc/nginx/templates/default.conf.template"
 GIT = ("/usr/bin/git", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=true")
@@ -62,7 +67,7 @@ def read_request(stream):
     signal.alarm(5)
     try:
         match = REQUEST_FORMAT.fullmatch(stream.readline(65632))
-        if not match or len(match[4]) > 65536 or stream.read(1):
+        if not match or len(match[4]) > 65536:
             raise DeploymentError("invalid request format")
         return tuple(part.decode("ascii") for part in match.groups())
     finally:
@@ -89,10 +94,14 @@ def decrypt_settings(run_id, sha, sequence, envelope):
             raise ValueError
         aad = f"zateya-secrets-v1 {run_id} {sha} {sequence}".encode("ascii")
         values = json.loads(AESGCM(key).decrypt(sealed[:12], sealed[12:], aad))
-        if not isinstance(values, dict) or values.keys() != SECRET_NAMES:
+        if not isinstance(values, dict) or values.keys() != SECRET_NAMES | IMAGE_NAMES:
             raise ValueError
         if any(not isinstance(value, str) or "\0" in value or
                (not value and name != "VOICE_API_KEY") for name, value in values.items()):
+            raise ValueError
+        if not re.fullmatch(r"[a-f0-9]{64}", values["IMAGE_SHA256"]) or not re.fullmatch(
+            r"sha256:[a-f0-9]{64}", values["IMAGE_ID"]
+        ):
             raise ValueError
         return values
     except (InvalidTag, ValueError):
@@ -252,48 +261,130 @@ def reconcile(env_path, proxy_enabled):
                          "http://127.0.0.1:8080/health/ready")
 
 
-def deploy(sha, values):
-    update_checkout(sha)
+def receive_archive(stream, archive, expected):
+    digest = hashlib.sha256()
+    size = 0
+    signal.alarm(900)
+    try:
+        while chunk := stream.read(1024 * 1024):
+            size += len(chunk)
+            if size > IMAGE_LIMIT:
+                raise DeploymentError("image archive exceeds size limit")
+            digest.update(chunk)
+            archive.write(chunk)
+        if digest.hexdigest() != expected:
+            raise DeploymentError("image archive checksum mismatch")
+        archive.flush()
+        archive.seek(0)
+    finally:
+        signal.alarm(0)
+
+
+def check_archive(archive):
+    signal.alarm(900)
+    try:
+        with tarfile.open(fileobj=archive, mode="r|gz") as packed:
+            for member in packed:
+                if member.name == "manifest.json":
+                    if not member.isfile() or member.size > 65536:
+                        raise DeploymentError("invalid image manifest")
+                    manifest = json.load(packed.extractfile(member))
+                    if not isinstance(manifest, list) or len(manifest) != 1 or manifest[0].get(
+                        "RepoTags"
+                    ) != [IMAGE]:
+                        raise DeploymentError("archive must contain only the gateway image")
+                    return
+            raise DeploymentError("image manifest is missing")
+    except (tarfile.TarError, ValueError, AttributeError):
+        raise DeploymentError("invalid image archive") from None
+    finally:
+        signal.alarm(0)
+        archive.seek(0)
+
+
+def image_id(reference):
+    return os.fsdecode(command("/usr/bin/docker", "image", "inspect", "--format",
+                               "{{.Id}}", reference, capture=True).strip())
+
+
+def verify_running(env_path, expected):
+    container = os.fsdecode(compose(env_path, "ps", "-q", "backend", capture=True).strip())
+    if not container:
+        raise DeploymentError("backend container is absent")
+    actual = os.fsdecode(command("/usr/bin/docker", "inspect", "--format", "{{.Image}}",
+                                 container, capture=True).strip())
+    if actual != expected:
+        raise DeploymentError("running backend image differs from the verified image")
+
+
+def deploy(sha, values, archive):
+    revision = git("rev-parse", "HEAD")
+    if git("symbolic-ref", "--quiet", "HEAD") != "refs/heads/main" or git(
+        "status", "--porcelain", "--untracked-files=no"
+    ):
+        raise DeploymentError("production checkout must be clean and on main")
+    previous_image = image_id(IMAGE)
     env_path = CHECKOUT / ".env"
     original = read_private(env_path, 1024 * 1024)
-    baseline, _ = config(env_path)
-    candidate = stage_env(updated_env(original, values))
+    previous_model, _ = config(env_path)
+    settings = {name: value for name, value in values.items() if name in SECRET_NAMES}
+    candidate = None
+    load_started = False
+    env_changed = False
     try:
+        update_checkout(sha)
+        baseline, _ = config(env_path)
+        candidate = stage_env(updated_env(original, settings))
         model, managed = config(candidate)
-        # Compose escapes literal dollar signs in its JSON serialization.
-        if managed != {name: value.replace("$", "$$") for name, value in values.items()}:
+        if managed != {name: value.replace("$", "$$") for name, value in settings.items()}:
             raise DeploymentError("Compose settings do not match the sealed values")
         if model != baseline:
             raise DeploymentError("production settings would change unrelated Compose configuration")
-        proxy_enabled = "alice-proxy" in model["services"]
-        compose(candidate, "build", "backend", timeout=600)
+        backend = model["services"]["backend"]
+        if backend.get("image") != IMAGE or backend.get("user") != "1000:1000":
+            raise DeploymentError("production image name or UID/GID differs from verified build")
+        load_started = True
+        command("/usr/bin/docker", "load", "--input", archive.name, timeout=600)
+        expected = values["IMAGE_ID"]
+        if image_id(IMAGE) != expected:
+            raise DeploymentError("loaded image differs from the verified image")
+        for option in ("-u", "-g"):
+            identity = command("/usr/bin/docker", "run", "--rm", "--network", "none",
+                               "--entrypoint", "id", expected, option, capture=True).strip()
+            if identity != b"1000":
+                raise DeploymentError("loaded image UID/GID differs from production settings")
+        candidate.replace(env_path)
+        env_changed = True
+        reconcile(env_path, "alice-proxy" in model["services"])
+        verify_running(env_path, expected)
+    except (OSError, DeploymentError, subprocess.SubprocessError):
         try:
-            candidate.replace(env_path)
-            reconcile(env_path, proxy_enabled)
-        except (OSError, DeploymentError):
-            if not candidate.exists():
+            if git("rev-parse", "HEAD") != revision:
+                git("reset", "--keep", revision)
+            if load_started:
+                command("/usr/bin/docker", "image", "tag", previous_image, IMAGE)
+            if env_changed:
+                rollback = stage_env(original)
                 try:
-                    rollback = stage_env(original)
-                    try:
-                        rollback.replace(env_path)
-                    finally:
-                        rollback.unlink(missing_ok=True)
-                except (OSError, DeploymentError):
-                    raise DeploymentError("deployment failed and .env restoration failed") from None
-                try:
-                    reconcile(env_path, proxy_enabled)
-                except (OSError, DeploymentError):
-                    raise DeploymentError("deployment failed; .env restored but Compose reconciliation failed") from None
-            raise
+                    rollback.replace(env_path)
+                finally:
+                    rollback.unlink(missing_ok=True)
+            if load_started or env_changed:
+                reconcile(env_path, "alice-proxy" in previous_model["services"])
+                verify_running(env_path, previous_image)
+        except (OSError, DeploymentError, subprocess.SubprocessError):
+            raise DeploymentError("deployment failed and restoration failed") from None
+        raise
     finally:
-        candidate.unlink(missing_ok=True)
+        if candidate is not None:
+            candidate.unlink(missing_ok=True)
 
 
 def interrupted(_signum, _frame):
     raise DeploymentError("deployment interrupted")
 
 
-def deploy_request(run_id, sha, sequence, values):
+def deploy_request(run_id, sha, sequence, values, stream):
     with LOCK.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -303,7 +394,10 @@ def deploy_request(run_id, sha, sequence, values):
         accept_run(sequence, run_id)
         print(f"Deploying {sha} for run {run_id}", flush=True)
         try:
-            deploy(sha, values)
+            with tempfile.NamedTemporaryFile(dir=DELIVERY, suffix=".tar.gz") as archive:
+                receive_archive(stream, archive, values["IMAGE_SHA256"])
+                check_archive(archive)
+                deploy(sha, values, archive)
         except (OSError, DeploymentError, subprocess.SubprocessError) as error:
             write_receipt(run_id, sha, "failed")
             print(f"Deployment of {sha} failed: {error}", flush=True)
@@ -324,7 +418,7 @@ def main():
             raise DeploymentError("command arguments are forbidden")
         run_id, sha, sequence, envelope = read_request(sys.stdin.buffer)
         values = decrypt_settings(run_id, sha, sequence, envelope)
-        return deploy_request(run_id, sha, sequence, values)
+        return deploy_request(run_id, sha, sequence, values, sys.stdin.buffer)
     except (OSError, DeploymentError, subprocess.SubprocessError) as error:
         print(f"Deployment request rejected: {error}", flush=True)
         return 1

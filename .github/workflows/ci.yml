@@ -4,6 +4,11 @@ on:
   pull_request:
     branches: [main]
   workflow_call:
+    outputs:
+      image_sha256:
+        value: ${{ jobs.gateway-tests.outputs.image_sha256 }}
+      image_id:
+        value: ${{ jobs.gateway-tests.outputs.image_id }}
 
 permissions:
   contents: read
@@ -13,6 +18,9 @@ jobs:
     name: Gateway tests
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      image_sha256: ${{ steps.archive.outputs.image_sha256 }}
+      image_id: ${{ steps.archive.outputs.image_id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,3 +54,34 @@ jobs:
           git archive --format=tar "$GITHUB_SHA" backend .dockerignore | tar -xf - -C "$context"
           docker build --file "$context/backend/Dockerfile" --tag zateya-voice-gateway:latest "$context"
           bash deploy/knowledge/smoke.sh
+
+      - name: Archive the tested gateway image
+        id: archive
+        run: |
+          archive="$RUNNER_TEMP/zateya-gateway.tar.gz"
+          docker save zateya-voice-gateway:latest | gzip > "$archive"
+          image_id="$(python - "$archive" <<'PY'
+          import hashlib
+          import json
+          import sys
+          import tarfile
+
+          with tarfile.open(sys.argv[1], "r:gz") as archive:
+              manifest = json.load(archive.extractfile("manifest.json"))
+              if len(manifest) != 1 or manifest[0]["RepoTags"] != ["zateya-voice-gateway:latest"]:
+                  raise SystemExit("Unexpected gateway image archive contents")
+              config = archive.extractfile(manifest[0]["Config"]).read()
+              print("sha256:" + hashlib.sha256(config).hexdigest())
+          PY
+          )"
+          image_sha256="$(sha256sum "$archive" | cut -d ' ' -f 1)"
+          printf 'image_sha256=%s\nimage_id=%s\n' "$image_sha256" "$image_id" >> "$GITHUB_OUTPUT"
+      - name: Upload the tested gateway image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: zateya-gateway-image
+          path: ${{ runner.temp }}/zateya-gateway.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
