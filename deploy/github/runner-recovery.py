@@ -47,6 +47,16 @@ def network_sockets(proc):
                if target.startswith("socket:["))
 
 
+def listener_old_enough(proc):
+    """Require the listener to predate even the longest accepted timeout streak."""
+    uptime = float((PROC / "uptime").read_text().split()[0])
+    # The comm field can contain spaces and parentheses. Field 3 starts
+    # after its closing parenthesis, so field 22 is at index 19.
+    fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+    start_ticks = int(fields[19])
+    return start_ticks >= 0 and uptime - start_ticks / os.sysconf("SC_CLK_TCK") >= 370
+
+
 def idle_listener():
     """Fail closed on unexpected processes, child cgroups or listener sockets."""
     if any(path.is_dir() for path in CGROUP.iterdir()):
@@ -60,7 +70,7 @@ def idle_listener():
         if executable == (RUNNER / "bin/Runner.Listener").resolve():
             if listener is not None:
                 return None
-            if network_sockets(proc):
+            if not listener_old_enough(proc) or network_sockets(proc):
                 return None
             listener = int(pid)
         elif executable.name in {"bash", "sh"} and os.fsencode(RUNNER / "runsvc.sh") in command:
