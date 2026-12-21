@@ -73,6 +73,9 @@ def test_idle_listener_layout(tmp_path, monkeypatch):
     monkeypatch.setattr(recovery, "PROC", proc)
     monkeypatch.setattr(recovery, "CGROUP", cgroup)
     monkeypatch.setattr(recovery, "network_sockets", lambda proc: False)
+    monkeypatch.setattr(recovery.os, "sysconf", lambda key: 100)
+    proc.mkdir()
+    (proc / "uptime").write_text("1000.00 1500.00\n")
     (runner / "bin.version").mkdir(parents=True)
     (runner / "bin").symlink_to(runner / "bin.version")
 
@@ -86,7 +89,12 @@ def test_idle_listener_layout(tmp_path, monkeypatch):
     process(2, runner / "externals/node24/bin/node", ["./externals/node24/bin/node", "./bin/RunnerService.js"])
     process(3, runner / "bin.version/Runner.Listener", [runner / "bin/Runner.Listener", "run"])
     (cgroup / "cgroup.procs").write_text("1\n2\n3\n")
+    stat = proc / "3/stat"
+    stat.write_text("3 (Runner) Listener) S " + "0 " * 18 + "63000")
     assert recovery.idle_listener() == 3
+    stat.write_text("3 (Runner) Listener) S " + "0 " * 18 + "63001")
+    assert recovery.idle_listener() is None
+    stat.write_text("3 (Runner) Listener) S " + "0 " * 18 + "63000")
     process(4, runner / "bin.version/Runner.Worker", ["Runner.Worker"])
     (cgroup / "cgroup.procs").write_text("1\n2\n3\n4\n")
     assert recovery.idle_listener() is None
@@ -110,3 +118,24 @@ def test_watch_recovers_from_disappearing_process(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         recovery.watch()
     assert action.call_count == 2
+
+
+def test_real_pidfd_only_signals_disposable_child(tmp_path, monkeypatch):
+    import signal
+    import subprocess
+
+    child = subprocess.Popen(["sleep", "30"])
+    try:
+        state = tmp_path / "attempt"
+        monkeypatch.setattr(recovery, "STATE", state)
+        monkeypatch.setattr(recovery, "idle_listener", lambda: child.pid)
+        monkeypatch.setattr(recovery, "should_recover", lambda now: True)
+        recovery.main(check=True)
+        assert not state.exists() and child.poll() is None
+        recovery.main()
+        assert child.wait(timeout=5) == -signal.SIGINT
+        assert state.exists()
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait()
