@@ -1,6 +1,8 @@
 import asyncio
 import json
 import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -196,15 +198,41 @@ def test_per_owner_rate_limit(tmp_path):
     assert statuses[:30].count(200) == 30
 
 
-def test_slow_llm_never_runs_inside_webhook(tmp_path):
-    """A 120 s LLM does not delay the webhook: no LLM call in the HTTP path."""
+def test_slow_llm_never_runs_inside_webhook(tmp_path, monkeypatch):
+    """The webhook reaches its deadline and acknowledges the job without calling the LLM."""
+    from backend.src.voice_gateway.alice import api
+
     app, store, worker = make_app(tmp_path)
-    started = time.monotonic()
+    assert api.WEBHOOK_BUDGET_SECONDS == 2.0
+    complete = AsyncMock(side_effect=AssertionError("LLM called in the webhook"))
+    monkeypatch.setattr(worker.processor.agent, "complete", complete)
+
+    # Advance only the API's monotonic clock around its 1.9 s waiting deadline.
+    # asyncio and the measurement of the actual request retain real clocks.
+    now = 0.0
+    monkeypatch.setattr(api, "time", SimpleNamespace(monotonic=lambda: now))
+    resolve_reply = store.resolve_webhook_reply
+    finish_calls = []
+
+    def resolve(event, reply, *, finish):
+        nonlocal now
+        finish_calls.append(finish)
+        assert len(finish_calls) <= 3
+        result = resolve_reply(event, reply, finish=finish)
+        now = 1.899 if len(finish_calls) == 1 else 1.901
+        return result
+
+    monkeypatch.setattr(store, "resolve_webhook_reply", resolve)
     with TestClient(app) as client:
+        started = time.monotonic()
         response = post(client, envelope())
-    elapsed = time.monotonic() - started
+        elapsed = time.monotonic() - started
     assert response.status_code == 200
     assert elapsed < 2.0
+    assert finish_calls == [False, False, True]
+    assert response.json()["response"]["text"] == "Приняла запись, обработаю её в фоне."
+    assert store.pending_count("owner-1") == 1
+    complete.assert_not_called()
 
 
 def test_device_api_rejects_alice_tokens(tmp_path):
