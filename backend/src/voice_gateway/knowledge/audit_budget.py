@@ -80,7 +80,7 @@ class Budget:
         self.expires_at = expires_at
         self.db = None
         try:
-            self.db = sqlite3.connect(_state_path(vault, path), timeout=5, isolation_level=None)
+            self.db = sqlite3.connect(_state_path(vault, path), timeout=5, isolation_level=None, check_same_thread=False)
             self.db.execute('PRAGMA synchronous=FULL')
             with self._transaction():
                 app_id = self.db.execute('PRAGMA application_id').fetchone()[0]
@@ -130,7 +130,7 @@ class Budget:
                     reserved_micro_usd=reserved, remaining_micro_usd=max(0, self.limit - spent - reserved))
 
     def expired(self):
-        return datetime.now(timezone.utc) >= self.expires_at
+        return self.expires_at is not None and datetime.now(timezone.utc) >= self.expires_at
 
     def reserve(self, amount):
         with self._transaction():
