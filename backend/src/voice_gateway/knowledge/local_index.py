@@ -55,9 +55,34 @@ def _directory_identity(descriptor):
 
 
 class _IndexScan(_Scan):
+    def __init__(self, *, roots=None, **limits):
+        super().__init__(**limits)
+        self.roots = roots
+        self.scope_depth = None
+
+    def _walk_roots(self, descriptor, parts):
+        for name in self.roots:
+            try:
+                child = os.open(name, _DIRECTORY_FLAGS, dir_fd=descriptor)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                self._skip('read_error')
+                continue
+            try:
+                self.walk(child, (*parts, name))
+            finally:
+                os.close(child)
+            if self.stopped:
+                break
+
     def walk(self, descriptor, parts):
         before = os.fstat(descriptor)
-        super().walk(descriptor, parts)
+        if self.roots is not None and self.scope_depth is None:
+            self.scope_depth = len(parts)
+            self._walk_roots(descriptor, parts)
+        else:
+            super().walk(descriptor, parts)
         after = os.fstat(descriptor)
         if (before.st_mtime_ns, before.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns):
             self._skip('changed_directory')
@@ -124,14 +149,14 @@ def _bind(connection, binding):
         raise ValueError('Index database belongs to a different vault or scope')
 
 
-def _check_index_size(fragment_count, word_count):
+def _check_index_size(fragment_count, word_count, max_words=None):
     if fragment_count > _MAX_FRAGMENTS:
         raise ValueError('Index fragment limit exceeded; synchronization rolled back')
-    if word_count > _MAX_WORD_ROWS:
+    if word_count > (_MAX_WORD_ROWS if max_words is None else max_words):
         raise ValueError('Index word limit exceeded; synchronization rolled back')
 
 
-def _store(connection, document, fragment_count, word_count):
+def _store(connection, document, fragment_count, word_count, max_words=None):
     connection.execute('INSERT INTO documents VALUES (?, ?, ?)',
                        (document.path, document.title, document.sha256))
     for fragment in fragments(document.content):
@@ -141,13 +166,13 @@ def _store(connection, document, fragment_count, word_count):
         if quote not in document.content:
             raise ValueError('Invalid source fragment')
         fragment_count += 1
-        _check_index_size(fragment_count, word_count)
+        _check_index_size(fragment_count, word_count, max_words)
         adjacent = ' '.join((document.title, *document.aliases, fragment['before'], fragment['after'],
                              fragment['premise'] or '', fragment['verified_on'] or '', *fragment['links']))
         weights = dict.fromkeys(terms(adjacent), 1)
         weights.update(dict.fromkeys(terms(quote), 2))
         word_count += len(weights)
-        _check_index_size(fragment_count, word_count)
+        _check_index_size(fragment_count, word_count, max_words)
         cursor = connection.execute(
             'INSERT INTO fragments(path,paragraph,quote,before,after,premise,verified_on,links) '
             'VALUES (?,?,?,?,?,?,?,?)',
@@ -163,7 +188,7 @@ def _count(connection, table):
     return connection.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
 
 
-def _sync(connection, scan):
+def _sync(connection, scan, max_words=None):
     connection.execute('CREATE TEMP TABLE current_documents(path TEXT PRIMARY KEY)')
     existing = dict(connection.execute('SELECT path,sha256 FROM documents'))
     counters = dict(created=0, updated=0, reused=0, deleted=0)
@@ -184,9 +209,9 @@ def _sync(connection, scan):
         cursor = connection.execute('DELETE FROM documents WHERE path NOT IN (SELECT path FROM current_documents)')
         counters['deleted'] = cursor.rowcount
     fragment_count, word_count = _count(connection, 'fragments'), _count(connection, 'words')
-    _check_index_size(fragment_count, word_count)
+    _check_index_size(fragment_count, word_count, max_words)
     for document in changed:
-        fragment_count, word_count = _store(connection, document, fragment_count, word_count)
+        fragment_count, word_count = _store(connection, document, fragment_count, word_count, max_words)
     documents = _count(connection, 'documents')
     current_fragments = connection.execute(
         'SELECT COUNT(*) FROM fragments JOIN current_documents USING(path)').fetchone()[0]
@@ -195,7 +220,7 @@ def _sync(connection, scan):
         skipped_entries=scan.skipped_entries, visited_entries=scan.visited_entries, bytes_read=scan.bytes_read,
         skip_reasons=dict(scan.skip_reasons), truncated=truncated,
         retained_unverified_documents=documents - len(scan.documents), current_fragments=current_fragments,
-        max_index_fragments=_MAX_FRAGMENTS, max_index_words=_MAX_WORD_ROWS,
+        max_index_fragments=_MAX_FRAGMENTS, max_index_words=_MAX_WORD_ROWS if max_words is None else max_words,
     ))
 
 
@@ -275,7 +300,8 @@ def _vault_name(vault, requested):
 
 
 def run_index(vault, scope, db, *, query=None, limit=8, vault_name=None,
-              max_files=300, max_file_bytes=131072, max_total_bytes=4_000_000, max_depth=16, max_entries=10000):
+              max_files=300, max_file_bytes=131072, max_total_bytes=4_000_000, max_depth=16, max_entries=10000,
+              roots=None, after_sync=None, max_words=None):
     """Synchronize once under a write transaction and optionally return verified lexical hits."""
     limits = dict(max_files=max_files, max_file_bytes=max_file_bytes, max_total_bytes=max_total_bytes,
                   max_depth=max_depth, max_entries=max_entries)
@@ -284,6 +310,12 @@ def run_index(vault, scope, db, *, query=None, limit=8, vault_name=None,
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError('Search limit must be between 1 and 100')
     parts = _relative_parts(scope)
+    if max_words is not None and (type(max_words) is not int or max_words <= 0):
+        raise ValueError('Index word limit must be a positive integer')
+    if roots is not None and (not isinstance(roots, (list, tuple)) or not roots
+                              or len(roots) != len(set(roots))
+                              or any(_relative_parts(root) != (root,) for root in roots)):
+        raise ValueError('Index roots must be unique directory names')
     if len(parts) > max_depth:
         raise ValueError('Scope exceeds depth limit')
     vault = Path(vault).absolute()
@@ -292,7 +324,10 @@ def run_index(vault, scope, db, *, query=None, limit=8, vault_name=None,
         with _directory(vault, ()) as root, _below(root, parts) as directory:
             root_id = _directory_identity(root)
             scope_id = _directory_identity(directory)
-            binding = (str(vault), *map(str, root_id), '/'.join(parts))
+            binding_scope = '/'.join(parts)
+            if roots is not None:
+                binding_scope = '/' + json.dumps([binding_scope, list(roots)], ensure_ascii=False)
+            binding = (str(vault), *map(str, root_id), binding_scope)
             path, database_id = _state_path(vault, db)
             with closing(sqlite3.connect(path, timeout=10, isolation_level=None)) as connection:
                 connection.execute('PRAGMA foreign_keys=ON')
@@ -302,10 +337,12 @@ def run_index(vault, scope, db, *, query=None, limit=8, vault_name=None,
                 try:
                     _check_database(path, database_id)
                     _bind(connection, binding)
-                    scan = _IndexScan(**limits)
+                    scan = _IndexScan(roots=roots, **limits)
                     scan.walk(directory, parts)
-                    report = _sync(connection, scan)
+                    report = _sync(connection, scan, max_words)
                     report['coverage'].update(limits)
+                    if after_sync is not None:
+                        report.update(after_sync(connection, report))
                     if query is not None:
                         report['results'], report['search'] = _search(
                             connection, root, parts, name, query, limit, max_file_bytes, report['coverage']['truncated'])
