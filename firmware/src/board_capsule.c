@@ -4,6 +4,8 @@
 
 #include "driver/gpio.h"
 #include "driver/ledc.h"
+#include "driver/rmt_tx.h"
+#include "driver/rmt_encoder.h"
 #include "driver/sdspi_host.h"
 #include "driver/spi_common.h"
 #include "driver/usb_serial_jtag.h"
@@ -22,6 +24,63 @@ static sdmmc_card_t *s_card;
 static char *s_mount_path;
 static bool s_bus_ready;
 static bool s_buzzer_ready;
+
+static rmt_channel_handle_t s_rgb_channel;
+static rmt_encoder_handle_t s_rgb_encoder;
+static bool s_rgb_ready;
+static bool s_rgb_cached;
+static uint32_t s_rgb_color;
+
+void board_capsule_rgb(uint8_t r, uint8_t g, uint8_t b) {
+  if (!s_rgb_ready) return;
+  uint32_t color = ((uint32_t)g << 16) | ((uint32_t)r << 8) | b;
+  if (s_rgb_cached && s_rgb_color == color) return;
+
+  /* StampS3's addressable LED consumes GRB, MSB first. At 10 MHz,
+   * one RMT tick is 100 ns; the final 80 us low pulse latches the color. */
+  rmt_symbol_word_t symbols[25];
+  for (unsigned i = 0; i < 24; ++i) {
+    bool bit = (color >> (23 - i)) & 1;
+    symbols[i] = (rmt_symbol_word_t){
+      .level0 = 1, .duration0 = bit ? 8 : 3,
+      .level1 = 0, .duration1 = bit ? 4 : 9,
+    };
+  }
+  symbols[24] = (rmt_symbol_word_t){
+    .level0 = 0, .duration0 = 400, .level1 = 0, .duration1 = 400,
+  };
+  const rmt_transmit_config_t config = {.loop_count = 0};
+  if (rmt_transmit(s_rgb_channel, s_rgb_encoder, symbols, sizeof(symbols), &config) != ESP_OK)
+    return;
+  /* The encoder reads the stack buffer asynchronously; wait before returning. */
+  if (rmt_tx_wait_all_done(s_rgb_channel, -1) == ESP_OK) {
+    s_rgb_cached = true;
+    s_rgb_color = color;
+  }
+}
+
+static void rgb_init(void) {
+  const rmt_tx_channel_config_t channel = {
+    .gpio_num = CAPSULE_RGB_GPIO,
+    .clk_src = RMT_CLK_SRC_DEFAULT,
+    .resolution_hz = 10000000,
+    .mem_block_symbols = 64,
+    .trans_queue_depth = 1,
+  };
+  const rmt_copy_encoder_config_t encoder = {0};
+  if (rmt_new_tx_channel(&channel, &s_rgb_channel) == ESP_OK &&
+      rmt_new_copy_encoder(&encoder, &s_rgb_encoder) == ESP_OK &&
+      rmt_enable(s_rgb_channel) == ESP_OK) {
+    s_rgb_ready = true;
+    board_capsule_rgb(0, 0, 0);
+    return;
+  }
+  if (s_rgb_encoder) rmt_del_encoder(s_rgb_encoder);
+  if (s_rgb_channel) rmt_del_channel(s_rgb_channel);
+  s_rgb_encoder = NULL;
+  s_rgb_channel = NULL;
+  ESP_LOGW(TAG, "RGB initialization failed");
+}
 
 bool board_capsule_init(void) {
   /* Preload the output latch before enabling the output to avoid a low pulse. */
@@ -56,6 +115,7 @@ bool board_capsule_init(void) {
   };
   s_buzzer_ready = ledc_timer_config(&timer) == ESP_OK &&
                    ledc_channel_config(&channel) == ESP_OK;
+  rgb_init();
   return s_buzzer_ready;
 }
 

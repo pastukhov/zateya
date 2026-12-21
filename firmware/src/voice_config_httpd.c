@@ -6,6 +6,10 @@
 #include "voice_diagnostics.h"
 
 #ifdef ESP_PLATFORM
+#ifdef VOICE_BOARD_CAPSULE
+#include "voice_ota.h"
+#include "voice_ota_release.h"
+#endif
 #include <stdio.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -168,6 +172,17 @@ static const char k_html[] =
   "<p class='muted' id='brightness-status' role='status'></p>\n"
   "</div>\n"
 #endif
+#ifdef VOICE_BOARD_CAPSULE
+  "<div class='card' id='capsule-button-control' hidden>\n"
+  "<b>Кнопка WAKE</b>\n"
+  "<label for='capsule-button-mode'>Режим записи</label>\n"
+  "<select id='capsule-button-mode'><option value='hold'>Удержание</option><option value='toggle'>Переключение</option></select>\n"
+  "<p class='muted'>Удержание — держите WAKE, пока говорите. Переключение — нажмите для начала и ещё раз для завершения.</p>\n"
+  "<p class='muted'>Красный — запись. Жёлтый пульсирует при отправке. Зелёный — обработано. Две оранжевые вспышки — сохранено без сети. Три красные — ошибка.</p>\n"
+  "<button type='button' id='capsule-button-save' onclick='saveCapsuleButton()'>Применить</button>\n"
+  "<p class='muted' id='capsule-button-status' role='status'></p>\n"
+  "</div>\n"
+#endif
   "<div class='card'>\n"
   "<b>Сброс настроек</b>\n"
   "<p class='muted'>Удалить все сети Wi-Fi, пароли, настройки сервера. Таймер сна вернётся к 30 секундам, яркость — к 100%, режим кнопки — к нажатию.</p>\n"
@@ -307,8 +322,10 @@ static const char k_html[] =
   "    const capsule=j.board==='capsule';\n"
   "    $('voice-controls').hidden=capsule;\n"
   "    $('capsule-info').hidden=!capsule;\n"
+  "    const capsuleControl=$('capsule-button-control');\n"
+  "    if(capsule&&capsuleControl&&['hold','toggle'].includes(j.capsule_button_mode)){capsuleControl.hidden=false;$('capsule-button-mode').value=j.capsule_button_mode;}\n"
   "    if(capsule)$('capsule-info').textContent=j.card_ready?\n"
-  "      'Удерживайте WAKE для записи. В очереди на microSD — '+j.pending+'.':\n"
+  "      'В очереди на microSD — '+j.pending+(j.blocked_count?' (из них с ошибкой — '+j.blocked_count+')':'')+'.':\n"
   "      'Для записи вставьте доступную карту microSD.';\n"
   "    if(capsule){\n"
   "      $('save-settings').disabled=$('reset-settings').disabled=!j.setup_mode;\n"
@@ -335,6 +352,16 @@ static const char k_html[] =
   "    brightnessEdited=false;status.textContent='Яркость сохранена.';\n"
   "  }catch(e){status.textContent='Не удалось сохранить яркость. Повторите попытку.';}\n"
   "  finally{button.disabled=false;}\n"
+  "}\n"
+  "async function saveCapsuleButton(){\n"
+  "  const control=$('capsule-button-control'),button=$('capsule-button-save');\n"
+  "  if(!control||control.hidden||button.disabled)return;\n"
+  "  const mode=$('capsule-button-mode').value,status=$('capsule-button-status');\n"
+  "  if(!['hold','toggle'].includes(mode))return;\n"
+  "  button.disabled=true;status.textContent='Сохраняю…';\n"
+  "  try{const response=await fetch('/config/capsule-button',{method:'POST',headers:{'X-Zateya-Setup':'1'},body:mode});\n"
+  "    if(!response.ok)throw Error();status.textContent='Режим сохранён.';\n"
+  "  }catch(e){status.textContent='Не удалось сохранить режим.';}finally{button.disabled=false;}\n"
   "}\n"
   "function buttonModeHint(){\n"
   "  $('button-mode-help').textContent=$('button-mode').value==='hold'\n"
@@ -501,11 +528,15 @@ static esp_err_t h_config_get(httpd_req_t *req) {
 #ifdef VOICE_BOARD_CAPSULE
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"setup_mode\":%s",
                           capsule_setup_mode() ? "true" : "false");
+  used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"ota_release\":%lu,\"boot_pending\":%s",
+                          (unsigned long)VOICE_OTA_RELEASE_SEQ, voice_ota_boot_pending() ? "true" : "false");
+  used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"capsule_button_mode\":\"%s\"",
+                          voice_settings_capsule_toggle() ? "toggle" : "hold");
 #endif
 #if BOARD_HAS_SD
   voice_offline_view_t queue = voice_offline_view((uint32_t)(esp_timer_get_time() / 1000ULL));
-  used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"card_ready\":%s,\"pending\":%u",
-                          queue.card_ready ? "true" : "false", queue.pending);
+  used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"card_ready\":%s,\"pending\":%u,\"blocked_count\":%u",
+                          queue.card_ready ? "true" : "false", queue.pending, queue.blocked_count);
 #endif
 #ifdef VOICE_BOARD_CORES3_LITE
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"brightness_level\":%u",
@@ -564,6 +595,34 @@ static esp_err_t h_brightness_post(httpd_req_t *req) {
   if (board_brightness_save(level) != ESP_OK) {
     httpd_resp_set_status(req, "500 Internal Server Error");
     return send_json(req, "{\"ok\":false,\"error\":\"brightness save failed\"}");
+  }
+  return send_json(req, "{\"ok\":true}");
+}
+#endif
+
+#ifdef VOICE_BOARD_CAPSULE
+static esp_err_t h_capsule_button_post(httpd_req_t *req) {
+  if (!allow_setup_write(req)) return ESP_OK;
+  char mode[7] = {0};
+  int len = req->content_len;
+  if (len != 4 && len != 6) {
+    httpd_resp_set_status(req, "400 Bad Request");
+    return send_json(req, "{\"ok\":false}");
+  }
+  int got = 0;
+  while (got < len) {
+    int n = httpd_req_recv(req, mode + got, len - got);
+    if (n <= 0) return ESP_FAIL;
+    got += n;
+  }
+  bool toggle = len == 6 && memcmp(mode, "toggle", 6) == 0;
+  if (!toggle && !(len == 4 && memcmp(mode, "hold", 4) == 0)) {
+    httpd_resp_set_status(req, "400 Bad Request");
+    return send_json(req, "{\"ok\":false}");
+  }
+  if (voice_settings_save_capsule_toggle(toggle) != ESP_OK) {
+    httpd_resp_set_status(req, "500 Internal Server Error");
+    return send_json(req, "{\"ok\":false}");
   }
   return send_json(req, "{\"ok\":true}");
 }
@@ -762,6 +821,12 @@ void voice_config_httpd_start(const voice_settings_t *settings) {
     .uri = "/config/brightness", .method = HTTP_POST, .handler = write_brightness,
   };
   httpd_register_uri_handler(s_server, &brightness);
+#endif
+#ifdef VOICE_BOARD_CAPSULE
+  static const httpd_uri_t capsule_button = {
+    .uri = "/config/capsule-button", .method = HTTP_POST, .handler = h_capsule_button_post,
+  };
+  httpd_register_uri_handler(s_server, &capsule_button);
 #endif
   httpd_register_uri_handler(s_server, &reset_cfg);
   httpd_register_uri_handler(s_server, &root); httpd_register_uri_handler(s_server, &get_cfg);

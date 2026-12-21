@@ -7,6 +7,10 @@ void capsule_recorder_init(capsule_recorder_t *recorder, bool pressed, uint32_t 
   };
 }
 
+void capsule_recorder_set_toggle(capsule_recorder_t *recorder, bool toggle) {
+  recorder->toggle = toggle;
+}
+
 capsule_action_t capsule_recorder_tick(capsule_recorder_t *recorder,
                                       bool pressed, bool failed, uint32_t now_ms) {
   if (pressed != recorder->raw_pressed) {
@@ -22,13 +26,17 @@ capsule_action_t capsule_recorder_tick(capsule_recorder_t *recorder,
       recorder->recording = false;
       return CAPSULE_ABORT;
     }
-    if (!recorder->stable_pressed ||
+    bool finish = recorder->recording_toggle
+        ? changed && recorder->stable_pressed
+        : !recorder->stable_pressed;
+    if (finish ||
         now_ms - recorder->started_at_ms >= CAPSULE_RECORD_MAX_MS) {
       recorder->recording = false;
       return CAPSULE_FINISH;
     }
   } else if (changed && recorder->stable_pressed) {
     recorder->recording = true;
+    recorder->recording_toggle = recorder->toggle;
     recorder->started_at_ms = now_ms;
     return CAPSULE_START;
   }

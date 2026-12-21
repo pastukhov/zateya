@@ -3,7 +3,15 @@
 
 #include "state_machine.h"
 #include "voice_offline.h"
+#include "capsule_recorder.h"
 #include "voice_offline_io.h"
+
+static void test_capsule_accidental_taps(void) {
+  TEST_ASSERT_FALSE(capsule_pcm_long_enough(1024));
+  TEST_ASSERT_FALSE(capsule_pcm_long_enough(2048));
+  TEST_ASSERT_FALSE(capsule_pcm_long_enough(5118));
+  TEST_ASSERT_TRUE(capsule_pcm_long_enough(5120));
+}
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -62,6 +70,7 @@ static void test_sleep_pause_requires_idle_queue_io(void) {
 
 int main(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_capsule_accidental_taps);
   RUN_TEST(test_only_confirmed_ready_status_can_unlink);
   RUN_TEST(test_retry_only_absent_or_unaccepted_upload);
   RUN_TEST(test_offline_finish_returns_directly_to_idle);

@@ -47,7 +47,9 @@ static _Atomic bool s_delivery_blocked;
 static _Atomic unsigned s_pending;
 static _Atomic uint32_t s_saved_at;
 static _Atomic bool s_saved;
-static unsigned s_blocked_count;
+static _Atomic unsigned s_blocked_count;
+static _Atomic unsigned s_confirmations;
+static _Atomic unsigned s_uploads;
 static char s_blocked[VOICE_OFFLINE_QUEUE_MAX_ENTRIES][VOICE_OFFLINE_QUEUE_ID_SIZE];
 
 static bool s_configured;
@@ -277,6 +279,18 @@ static bool take_candidate(const char *after_id, voice_offline_queue_entry_t *en
   if (!wait_lock(portMAX_DELAY)) return false;
   bool selected = s_ready && !s_writing && voice_offline_queue_pick(&s_queue, after_id, entry) &&
                   strcmp(s_foreground_id, entry->id) != 0;
+#ifdef VOICE_BOARD_CAPSULE
+  /* Continue past failed receipts so a fresh recording need not wait for
+   * another full retry cycle. Recheck failures when no fresh work remains. */
+  if (selected && s_blocked_count < s_queue.entry_count) {
+    for (unsigned n = 0; n < s_blocked_count; ++n) {
+      unsigned i = 0;
+      while (i < s_blocked_count && strcmp(s_blocked[i], entry->id)) ++i;
+      if (i == s_blocked_count) break;
+      voice_offline_queue_pick(&s_queue, entry->id, entry);
+    }
+  }
+#endif
   if (selected) s_delivery_active = true;
   xSemaphoreGive(s_lock);
   return selected;
@@ -290,12 +304,16 @@ static uint32_t deliver(const char *id) {
   voice_offline_action_t action = lookup(id);
   if (s_foreground_busy) return DELIVERY_POLL_MS;
   int posted = 0;
-  if (action == VOICE_OFFLINE_UPLOAD) posted = upload(id, false, NULL);
+  if (action == VOICE_OFFLINE_UPLOAD) {
+    ++s_uploads;
+    posted = upload(id, false, NULL);
+  }
   if (!wait_lock(portMAX_DELAY)) return DELIVERY_RETRY_MS;
   if (action == VOICE_OFFLINE_REMOVE) {
     if (voice_offline_queue_remove(&s_queue, id)) {
       set_delivery_blocked(id, false);
       refresh_count();
+      ++s_confirmations;
       ESP_LOGI(TAG, "server confirmed processing, %u queued", (unsigned)s_pending);
     } else {
       s_storage_error = true;
@@ -315,6 +333,9 @@ static void delivery_worker(void *arg) {
   char cursor[VOICE_OFFLINE_QUEUE_ID_SIZE] = "";
   uint32_t next_mount = 0;
   uint32_t next_delivery = 0;
+#ifdef VOICE_BOARD_CAPSULE
+  unsigned previous_pending = 0;
+#endif
   for (;;) {
     uint32_t now = clock_ms();
     if ((!s_foreground_busy || !s_ready) && (int32_t)(now - next_mount) >= 0) {
@@ -323,6 +344,10 @@ static void delivery_worker(void *arg) {
     }
     if (!s_foreground_busy && !s_sleep_locked) {
       voice_offline_queue_entry_t entry;
+#ifdef VOICE_BOARD_CAPSULE
+      if (s_pending > previous_pending) next_delivery = now;
+      previous_pending = s_pending;
+#endif
       if ((int32_t)(now - next_delivery) >= 0 && s_pending && delivery_available() &&
           take_candidate(cursor, &entry)) {
         memcpy(cursor, entry.id, sizeof(cursor));
@@ -330,6 +355,10 @@ static void delivery_worker(void *arg) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_delivery_active = false;
         xSemaphoreGive(s_lock);
+#ifdef VOICE_BOARD_CAPSULE
+        if (s_pending && s_pending == s_blocked_count) delay = 300000U;
+        else if (delay == DELIVERY_RETRY_MS && s_blocked_count) delay = DELIVERY_POLL_MS;
+#endif
         next_delivery = clock_ms() + delay;
       }
     }
@@ -356,7 +385,8 @@ voice_offline_view_t voice_offline_view(uint32_t now_ms) {
   return (voice_offline_view_t){
     .card_ready = s_ready, .just_saved = s_saved && now_ms - s_saved_at < 3200,
     .storage_error = s_storage_error, .delivery_blocked = s_delivery_blocked,
-    .pending = s_pending,
+    .pending = s_pending, .blocked_count = s_blocked_count,
+    .confirmations = s_confirmations, .uploads = s_uploads,
   };
 }
 void voice_offline_set_foreground_busy(bool busy) { s_foreground_busy = busy; }

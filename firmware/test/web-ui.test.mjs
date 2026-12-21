@@ -22,6 +22,7 @@ async function openSetupPage(config = {}, scan = {ok:true, networks:[{ssid:'Atit
   const elements = Object.fromEntries([...html.matchAll(/id='([^']+)'/g)].map(m=>[m[1],new Element()]));
   elements['wifi-editor'].hidden = true;
   if (elements['brightness-control']) elements['brightness-control'].hidden = true;
+  if (elements['capsule-button-control']) elements['capsule-button-control'].hidden = true;
   const requested = [], intervals = [];
   const context = {
     document: {getElementById:id=>elements[id],createElement:()=>new Element()},
@@ -385,4 +386,23 @@ test('Capsule setup session allows changes and warns that recording is suspended
   assert.equal(elements['voice-controls'].hidden, true);
   assert.match(elements['capsule-info'].textContent, /5 минут/);
   assert.match(elements['capsule-info'].textContent, /Запись отключена/);
+});
+
+test('Capsule button mode is separate from network credentials and setup reboot', async () => {
+  const page = await openSetupPage({board:'capsule', card_ready:true, pending:3, blocked_count:2, capsule_button_mode:'hold'});
+  assert.equal(page.elements['capsule-button-control'].hidden,false);
+  assert.equal(page.elements['capsule-button-mode'].value,'hold');
+  assert.match(page.elements['capsule-info'].textContent,/из них с ошибкой — 2/);
+  page.elements['capsule-button-mode'].value='toggle';
+  await page.context.saveCapsuleButton();
+  const post=page.requested.find(r=>r.options?.method==='POST');
+  assert.equal(post.path,'/config/capsule-button');
+  assert.equal(post.options.body,'toggle');
+  assert.equal(post.options.headers['X-Zateya-Setup'],'1');
+  assert.match(page.elements['capsule-button-status'].textContent,/Режим сохранён/);
+  assert.equal(page.elements['save-settings'].disabled,true);
+  const stick=await openSetupPage({board:'sticks3'});
+  assert.equal(stick.elements['capsule-button-control'].hidden,true);
+  await stick.context.saveCapsuleButton();
+  assert.equal(stick.requested.some(r=>r.options?.method==='POST'),false);
 });
