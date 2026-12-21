@@ -12,7 +12,7 @@ COMPOSE = Path(__file__).resolve().parents[1] / "docker-compose.yml"
 def test_worker_compose_is_isolated(tmp_path):
     result = subprocess.run(
         [
-            "docker", "compose", "--env-file", "/dev/null", "-p", "test-worker",
+            "docker", "compose", "--env-file", "/dev/null", "--profile", "alice", "--profile", "semantic", "-p", "test-worker",
             "-f", str(COMPOSE), "config", "--format", "json",
         ],
         env={
@@ -38,8 +38,21 @@ def test_worker_compose_is_isolated(tmp_path):
     assert worker["user"] == backend["user"] == "1234:2345"
     assert worker["cap_drop"] == ["ALL"]
     assert worker["security_opt"] == ["no-new-privileges:true"]
-    assert worker["environment"] == {"ZATEYA_INDEX_NAME": "obsidian"}
-    assert worker["tmpfs"] == ["/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777"]
+    assert worker["environment"] == {"TMPDIR": "/tmp", "ZATEYA_INDEX_NAME": "obsidian"}
+    for service_name in ("backend", "knowledge-worker", "knowledge-semantic", "alice-proxy"):
+        service = config["services"][service_name]
+        assert service["read_only"] is True
+        assert service["tmpfs"] == ["/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777"]
+        assert service["environment"]["TMPDIR"] == "/tmp"
+    semantic = config["services"]["knowledge-semantic"]
+    assert semantic["environment"] == {
+        "TMPDIR": "/tmp", "ZATEYA_INDEX_NAME": "obsidian", "ZATEYA_AUDIT_OPENAI_KEY": "",
+    }
+    proxy_environment = config["services"]["alice-proxy"]["environment"]
+    # Compose versions differ in whether the normalized form escapes $.
+    assert proxy_environment["NGINX_ENVSUBST_FILTER"] in ("^VOICE_BIND_PORT$", "^VOICE_BIND_PORT$$")
+    assert set(proxy_environment) == {"TMPDIR", "VOICE_BIND_PORT", "NGINX_ENVSUBST_FILTER"}
+    assert proxy_environment["VOICE_BIND_PORT"] == "8080"
     assert worker["restart"] == "unless-stopped"
     assert float(worker["cpus"]) == 0.5
     assert int(worker["mem_limit"]) == 512 * 1024 * 1024
