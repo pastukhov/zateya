@@ -96,6 +96,10 @@ from pathlib import Path
 from backend.src.voice_gateway.knowledge.semantic import run
 assert os.geteuid() != 0 and not os.access("/vault", os.W_OK)
 assert os.environ["ZATEYA_AUDIT_OPENAI_KEY"] == "synthetic"
+from backend.src.voice_gateway.knowledge.review_exchange import Exchange
+from backend.src.voice_gateway.knowledge.live_review import cycle
+assert Exchange.available() and not Exchange().rows()
+assert not os.path.ismount("/data/archive")
 assert run(Path("/vault"), Path("/data/index"), 5)["selected"] == 1
 '
 "${compose[@]}" exec -T knowledge-worker python -m backend.src.voice_gateway.knowledge.full_audit | python3 -c '

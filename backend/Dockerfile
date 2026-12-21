@@ -65,7 +65,7 @@ COPY --chown=app:app backend/ /app/backend/
 # Data mount targets: gateway archive and vault, separate offline index.
 # Pre-create and hand ownership to the non-root user so a bind mount or a
 # fresh named volume does not break archive writes.
-RUN mkdir -p /data/archive /data/obsidian /data/index \
+RUN mkdir -p /data/archive /data/obsidian /data/index /data/review \
     && chown -R app:app /data
 
 # Drop privileges: the server process runs as the non-root `app` user.
