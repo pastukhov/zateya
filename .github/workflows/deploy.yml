@@ -70,17 +70,34 @@ jobs:
           ((attempt < 30))
           docker rm -f zateya-publish-backend zateya-publish-alice
 
+          push_with_retry() {
+            local attempt output status
+            for attempt in 1 2 3; do
+              if output=$("$@" 2>&1); then
+                printf '%s\n' "$output"
+                return 0
+              else
+                status=$?
+              fi
+              printf '%s\n' "$output" >&2
+              if (( attempt == 3 )) || ! grep -Fxq 'unknown blob' <<< "$output"; then
+                return "$status"
+              fi
+              sleep 5
+            done
+          }
+
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u pastukhov --password-stdin
           unset GHCR_TOKEN
           for role in backend alice; do
             image=${!role}
-            docker push "$image:$GITHUB_SHA"
+            push_with_retry docker push "$image:$GITHUB_SHA"
             digest=$(docker image inspect --format '{{json .RepoDigests}}' "$image:$GITHUB_SHA" |
               /usr/bin/python3 -c 'import json, sys; print(next(v.split("@")[1] for v in json.load(sys.stdin) if v.startswith(sys.argv[1] + "@")))' "$image")
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
             cosign sign --yes "$image@$digest"
             docker tag "$image:$GITHUB_SHA" "$image:main"
-            docker push "$image:main"
+            push_with_retry docker push "$image:main"
             printf '%s_digest=%s\n' "$role" "$digest" >> "$GITHUB_OUTPUT"
           done
 
