@@ -16,7 +16,7 @@ jobs:
     if: >-
       github.event_name == 'push' && github.repository == 'pastukhov/zateya' &&
       github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
-      github.event.before == 'fc119e17b5aec8cd200618e33c89b620fa3726f9'
+      github.event.before == '727ccbf4fb9203c1a520150ff248abaa93202b4d'
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
@@ -26,7 +26,7 @@ jobs:
     if: >-
       github.event_name == 'push' && github.repository == 'pastukhov/zateya' &&
       github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
-      github.event.before == 'fc119e17b5aec8cd200618e33c89b620fa3726f9' &&
+      github.event.before == '727ccbf4fb9203c1a520150ff248abaa93202b4d' &&
       needs.required-ci.result == 'success'
     runs-on: ubuntu-24.04
     environment: zateya-production

@@ -23,7 +23,7 @@ _QUESTION = 'Найди противоречия в моих заметках'
 _SCOPE = 'notes'
 _MAX_PAIRS = 20
 _POOL_PAIRS = 100
-_BUDGET = Decimal('2')
+_BUDGET = Decimal('1.996518')
 _EXPIRES_AT = datetime(2026, 12, 31, tzinfo=timezone.utc)
 _RATES = {
     'gpt-5.4-mini': (Decimal('0.75'), Decimal('4.5')),
@@ -118,11 +118,13 @@ def _class_metrics(expected, predicted, selected, processed):
 def _model_report(dataset, candidates, comparison, elapsed_ms):
     pairs = {_pair_id(pair): pair for pair in candidates['candidates']}
     classifications = {}
+    evidence_ids = {}
     exact_pairs = set()
     for assessment in comparison['conflicts'] + comparison['assessments']:
         citations = assessment['citations']
         pair_id = _pair_id(citations)
         classifications[pair_id] = assessment['classification']
+        evidence_ids[pair_id] = [citation['evidence_id'] for citation in citations]
         excerpts = {page['path']: page['content'] for page in pairs[pair_id]}
         if (len(citations) == 2 and {citation['path'] for citation in citations} == set(excerpts)
                 and all(citation['quote'].strip() and citation['quote'] in excerpts[citation['path']]
@@ -155,7 +157,8 @@ def _model_report(dataset, candidates, comparison, elapsed_ms):
         exact_citation_pairs=len(exact_pairs), nonexact_citation_pairs=sorted(processed - exact_pairs),
         unverified_requests=comparison['requests'] - len(exact_pairs),
         classifications=[dict(pair=pair, classification=classifications[pair],
-                              exact_citations=pair in exact_pairs) for pair in sorted(processed)],
+                              evidence_ids=evidence_ids[pair], exact_citations=pair in exact_pairs)
+                         for pair in sorted(processed)],
         **result,
     )
 
@@ -203,7 +206,8 @@ def main(argv=None, *, transport=None):
         if args.budget_db is None or not args.budget_db.is_absolute():
             parser.error('--live requires an absolute --budget-db path')
         key = os.environ.get('ZATEYA_AUDIT_OPENAI_KEY')
-        configs = [OpenAIConfig(model, key, *rates, _BUDGET, _EXPIRES_AT, args.budget_db)
+        configs = [OpenAIConfig(model, key, *rates, _BUDGET, _EXPIRES_AT, args.budget_db,
+                                numbered_evidence=True)
                    for model, rates in _RATES.items()]
         try:
             for config in configs:

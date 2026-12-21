@@ -1,13 +1,15 @@
 """Offline Responses and budget integration tests on synthetic Markdown."""
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import json
 from multiprocessing import get_context
+from pathlib import Path
 
 import httpx
 import pytest
 
-from .audit import main
-from .audit_openai import compare_candidates  # exercise import before implementation
+from .audit import audit, main
+from .audit_openai import OpenAIConfig, _numbered_evidence, _result, compare_candidates
 
 
 @pytest.fixture
@@ -70,6 +72,8 @@ def test_opt_in_and_exact_grounded_citations(scenario, capsys):
         assert request_body['store'] is False
         assert request_body['service_tier'] == 'default'
         assert request_body['text']['format']['strict'] is True
+        assert request_body['text']['format']['schema']['properties']['citations']['type'] == 'array'
+        assert isinstance(json.loads(request_body['input'])['A'], str)
         assert request_body['max_output_tokens'] <= 1024
         assert not request_body.get('tools')
         assert 'metadata-secret' not in request.content.decode()
@@ -86,6 +90,7 @@ def test_opt_in_and_exact_grounded_citations(scenario, capsys):
     assert len(calls) == 1
     assert len(report['conflicts'][0]['citations']) == 2
     assert report['conflicts'][0]['citations'][0]['path'] == 'ideas/a.md'
+    assert 'evidence_id' not in report['conflicts'][0]['citations'][0]
     assert report['requests'] == 1
     assert report['budget']['spent_micro_usd'] == 300
     assert report['budget']['reserved_micro_usd'] == 0
@@ -97,6 +102,117 @@ def test_opt_in_and_exact_grounded_citations(scenario, capsys):
     again = run(args, capsys, handler)
     assert again['estimated_micro_usd'] == 300
     assert again['budget']['spent_micro_usd'] == 600
+
+
+def _numbered_run(scenario, handler):
+    vault, args = scenario
+    config = OpenAIConfig(
+        'test-model', 'unit-test-placeholder', Decimal('1'), Decimal('1'), Decimal('0.02'),
+        datetime.now(timezone.utc) + timedelta(days=1), Path(args[-1]), numbered_evidence=True,
+    )
+    return compare_candidates(vault, 'ideas', audit(vault, 'ideas'), config,
+                              transport=httpx.MockTransport(handler))
+
+
+def test_numbered_fragments_and_strict_schema(scenario):
+    vault, _ = scenario
+    excerpt_a = ('# Заголовок г. Твери.\r\n'
+                 '  В г. Твери выбрали  А. С. Пушкина, т. е. лекцию. Следующая  фраза!\t«Финал?»\n'
+                 '\nСтрока без знака\n')
+    excerpt_b = '# Заголовок\nВ г. Твери выбрали другой вариант.\nОткрытие утром.'
+    (vault / 'ideas/a.md').write_bytes(excerpt_a.encode())
+    (vault / 'ideas/b.md').write_bytes(excerpt_b.encode())
+    expected = {
+        'A': {'A1': '# Заголовок г. Твери.', 'A2': 'В г. Твери выбрали  А. С. Пушкина, т. е. лекцию.',
+              'A3': 'Следующая  фраза!', 'A4': '«Финал?»', 'A5': 'Строка без знака'},
+        'B': {'B1': '# Заголовок', 'B2': 'В г. Твери выбрали другой вариант.', 'B3': 'Открытие утром.'},
+    }
+
+    def handler(request):
+        body = json.loads(request.content)
+        assert json.loads(body['input']) == expected
+        assert body['text']['format']['strict'] is True
+        citations = body['text']['format']['schema']['properties']['citations']
+        assert citations == {
+            'type': 'object', 'additionalProperties': False, 'required': ['A', 'B'],
+            'properties': {ref: {'type': 'string', 'enum': list(fragments)} for ref, fragments in expected.items()},
+        }
+        assert 'ideas/a.md' not in request.content.decode()
+        return httpx.Response(200, json=reply(citations={'A': 'A2', 'B': 'B2'}))
+
+    report = _numbered_run(scenario, handler)
+    assert report['stop_reason'] is None
+    assert report['requests'] == 1
+    citations = report['conflicts'][0]['citations']
+    assert [citation['evidence_id'] for citation in citations] == ['A2', 'B2']
+    assert [citation['quote'] for citation in citations] == [expected['A']['A2'], expected['B']['B2']]
+    assert citations[0]['quote'] in excerpt_a and citations[1]['quote'] in excerpt_b
+    assert report['budget']['spent_micro_usd'] == 300
+    assert report['budget']['reserved_micro_usd'] == 0
+
+
+@pytest.mark.parametrize('citations', [
+    {'A': 'A999', 'B': 'B1'}, {'A': 'B1', 'B': 'A1'}, {'A': 'A1', 'B': 'A1'},
+    {'A': 'A1'}, {'A': 'A1', 'B': 'B1', 'C': 'C1'}, {'A': 1, 'B': 'B1'},
+    {'A': 'Project Astra has budget 8 rubles.', 'B': 'B1'},
+    [{'ref': 'A', 'quote': 'Project Astra has budget 8 rubles.'},
+     {'ref': 'B', 'quote': 'Project Astra has budget 12 rubles.'}],
+])
+def test_numbered_rejects_invalid_ids_without_retry(scenario, citations):
+    vault, _ = scenario
+    (vault / 'ideas/z.md').write_text('Project Astra budget is unknown.')
+    report = _numbered_run(scenario, lambda _: httpx.Response(200, json=reply(citations=citations)))
+    assert report['stop_reason'] == 'invalid_evidence_ids'
+    assert report['requests'] == 1
+    assert report['incomplete']
+    assert report['conflicts'] == []
+    assert report['budget']['spent_micro_usd'] == 300
+    assert report['budget']['reserved_micro_usd'] == 0
+
+
+@pytest.mark.parametrize('kind, reason', [
+    ('missing_citations', 'invalid_evidence_ids'),
+    ('duplicate_id', 'invalid_response_structure'),
+    ('refusal', 'response_refusal'),
+    ('classification', 'invalid_response_assessment'),
+    ('changed_source', 'changed_source'),
+])
+def test_numbered_distinguishes_safe_failures(scenario, kind, reason):
+    vault, _ = scenario
+
+    def handler(request):
+        answer = reply(citations={'A': 'A1', 'B': 'B1'})
+        content = answer['output'][0]['content']
+        if kind == 'missing_citations':
+            result = json.loads(content[0]['text'])
+            del result['citations']
+            content[0]['text'] = json.dumps(result)
+        if kind == 'duplicate_id':
+            content[0]['text'] = '{"classification":"conflict","reason":"private", "citations":{"A":"A1","A":"A1","B":"B1"}}'
+        if kind == 'refusal':
+            content[0] = {'type': 'refusal', 'refusal': 'private response'}
+        if kind == 'classification':
+            answer = reply(classification='private response', citations={'A': 'A1', 'B': 'B1'})
+        if kind == 'changed_source':
+            (vault / 'ideas/a.md').write_text('Changed')
+        return httpx.Response(200, json=answer)
+
+    report = _numbered_run(scenario, handler)
+    assert report['stop_reason'] == reason
+    assert report['requests'] == 1
+    assert report['budget']['spent_micro_usd'] == 300
+    assert report['conflicts'] == []
+    assert 'private' not in json.dumps(report)
+
+
+def test_numbered_still_checks_exact_excerpt_substrings(scenario):
+    vault, _ = scenario
+    pair = audit(vault, 'ideas')['candidates'][0]
+    evidence = _numbered_evidence(pair)
+    evidence['A']['A1'] = 'fabricated quote'
+    assessment, stop = _result(reply(citations={'A': 'A1', 'B': 'B1'}), pair, evidence)
+    assert assessment is None
+    assert stop == 'invalid_evidence_quote'
 
 
 @pytest.mark.parametrize('kind', ['invented_quote', 'wrong_ref', 'same_ref', 'replaced',
