@@ -110,6 +110,33 @@ services:
       start_period: 120s
     restart: unless-stopped
 
+  knowledge-semantic:
+    profiles: [semantic]
+    image: zateya-voice-gateway:latest
+    pull_policy: never
+    user: "${ZATEYA_UID:-1000}:${ZATEYA_GID:-1000}"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    environment:
+      ZATEYA_AUDIT_OPENAI_KEY: ${ZATEYA_AUDIT_OPENAI_KEY:-}
+      ZATEYA_INDEX_NAME: ${ZATEYA_INDEX_NAME:-obsidian}
+    cpus: 0.5
+    mem_limit: 512m
+    command: ["python", "-m", "backend.src.voice_gateway.knowledge.semantic"]
+    volumes:
+      - type: bind
+        source: ./data/obsidian
+        target: /vault
+        read_only: true
+        bind:
+          create_host_path: false
+      - knowledge-index:/data/index
+    restart: "no"
+
   alice-proxy:
     build:
       context: ./deploy

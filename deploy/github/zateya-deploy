@@ -35,6 +35,8 @@ SECRET_NAMES = frozenset({
     "LLM_API_KEY", "VOICE_DEVICE_TOKENS", "VOICE_API_KEY", "ALICE_SKILL_ID",
     "ALICE_ALLOWED_YANDEX_ID",
 })
+SEMANTIC_SECRET = "ZATEYA_AUDIT_OPENAI_KEY"
+SECRET_NAMES_WITH_SEMANTIC = SECRET_NAMES | {SEMANTIC_SECRET}
 TEMPLATE = Path("deploy/alice.nginx.conf.template")
 MOUNTED_TEMPLATE = "/etc/nginx/templates/default.conf.template"
 GIT = ("/usr/bin/git", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=true")
@@ -89,7 +91,7 @@ def decrypt_settings(run_id, sha, sequence, envelope):
             raise ValueError
         aad = f"zateya-secrets-v1 {run_id} {sha} {sequence}".encode("ascii")
         values = json.loads(AESGCM(key).decrypt(sealed[:12], sealed[12:], aad))
-        if not isinstance(values, dict) or values.keys() != SECRET_NAMES:
+        if not isinstance(values, dict) or values.keys() not in (SECRET_NAMES, SECRET_NAMES_WITH_SEMANTIC):
             raise ValueError
         if any(not isinstance(value, str) or "\0" in value or
                (not value and name != "VOICE_API_KEY") for name, value in values.items()):
@@ -185,11 +187,17 @@ def compose(env_path, *args, capture=False, timeout=60):
         raise ComposeError(f"Compose {args[0]} failed") from None
 
 
-def config(env_path):
+def config(env_path, *, semantic=False):
     try:
         model = json.loads(compose(env_path, "config", "--format", "json", capture=True))
         environment = model["services"]["backend"]["environment"]
         managed = {name: environment.pop(name) for name in SECRET_NAMES}
+        if semantic:
+            semantic_model = json.loads(compose(env_path, "--profile", "semantic",
+                                                "config", "--format", "json", capture=True))
+            semantic_service = semantic_model["services"]["knowledge-semantic"]
+            managed[SEMANTIC_SECRET] = semantic_service["environment"].pop(SEMANTIC_SECRET)
+            model["services"]["knowledge-semantic"] = semantic_service
     except (KeyError, TypeError, ValueError):
         raise DeploymentError("Compose configuration is missing production settings") from None
     return model, managed
@@ -256,10 +264,11 @@ def deploy(sha, values):
     update_checkout(sha)
     env_path = CHECKOUT / ".env"
     original = read_private(env_path, 1024 * 1024)
-    baseline, _ = config(env_path)
+    config_options = {"semantic": True} if SEMANTIC_SECRET in values else {}
+    baseline, _ = config(env_path, **config_options)
     candidate = stage_env(updated_env(original, values))
     try:
-        model, managed = config(candidate)
+        model, managed = config(candidate, **config_options)
         # Compose escapes literal dollar signs in its JSON serialization.
         if managed != {name: value.replace("$", "$$") for name, value in values.items()}:
             raise DeploymentError("Compose settings do not match the sealed values")

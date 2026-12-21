@@ -3,6 +3,7 @@
 import base64
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -11,6 +12,8 @@ import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / "deploy/github/zateya-deploy"
@@ -60,6 +63,28 @@ class DeliveryTest(unittest.TestCase):
         with patch.dict(self.deploy, read_private=lambda *_: base64.b64encode(bytes(32))):
             with self.assertRaises(self.deploy["DeploymentError"]):
                 decrypt(RUN, SHA, SEQ, envelope)
+
+    def test_semantic_secret_envelope_compatibility(self):
+        semantic_key = "ZATEYA_AUDIT_OPENAI_KEY"
+        extended = {**SETTINGS, semantic_key: 'synthetic-key'}
+        key = base64.b64decode(KEY)
+        aad = f"zateya-secrets-v1 {RUN} {SHA} {SEQ}".encode("ascii")
+
+        def seal(values):
+            nonce = os.urandom(12)
+            encrypted = AESGCM(key).encrypt(nonce, json.dumps(values).encode(), aad)
+            return base64.b64encode(nonce + encrypted).decode()
+
+        decrypt = self.deploy["decrypt_settings"]
+        with patch.dict(self.deploy, read_private=lambda *_: KEY.encode() + b"\n"):
+            for values in (SETTINGS, extended):
+                self.assertEqual(decrypt(RUN, SHA, SEQ, seal(values)), values)
+            for values in ({**extended, semantic_key: ""},
+                           {**extended, semantic_key: "a\0b"},
+                           {**extended, "UNEXPECTED": "extra"},
+                           {name: value for name, value in extended.items() if name != "LLM_API_KEY"}):
+                with self.assertRaises(self.deploy["DeploymentError"]):
+                    decrypt(RUN, SHA, SEQ, seal(values))
 
     def test_replay_after_new_attempt_and_new_sequence(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -158,6 +183,21 @@ class DeliveryTest(unittest.TestCase):
             env = {**self.deploy["COMMAND_ENV"], "HOME": str(Path.home())}
             with patch.dict(self.deploy, CHECKOUT=ROOT, COMMAND_ENV=env):
                 model, settings = self.deploy["config"](env_file)
+                semantic_key = "ZATEYA_AUDIT_OPENAI_KEY"
+                self.assertNotIn("knowledge-semantic", model["services"])
+                baseline, _ = self.deploy["config"](env_file, semantic=True)
+                extended_settings = {**SETTINGS, semantic_key: 'synthetic-$-audit'}
+                env_file.write_bytes(self.deploy["updated_env"](updated, extended_settings))
+                legacy_model, legacy_settings = self.deploy["config"](env_file)
+                self.assertEqual(legacy_model, model)
+                self.assertEqual(legacy_settings, settings)
+                semantic_model, managed = self.deploy["config"](env_file, semantic=True)
+                self.assertEqual(semantic_model, baseline)
+                self.assertEqual(managed, {key: value.replace("$", "$$") for key, value in extended_settings.items()})
+                semantic_service = semantic_model["services"].pop("knowledge-semantic")
+                self.assertNotIn(semantic_key, semantic_service["environment"])
+                self.assertEqual(semantic_model, model)
+                self.assertNotIn("synthetic-", json.dumps(semantic_model))
         self.assertEqual(settings, {key: value.replace("$", "$$") for key, value in SETTINGS.items()})
         self.assertIn("alice-proxy", model["services"])
         self.assertEqual(model["services"]["backend"]["environment"]["VOICE_BIND_PORT"], "9999")

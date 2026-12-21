@@ -11,6 +11,9 @@ export ZATEYA_INDEX_SMOKE_IMAGE="${ZATEYA_INDEX_SMOKE_IMAGE:-zateya-voice-gatewa
 cp "$root/docker-compose.yml" "$scratch/docker-compose.yml"
 cat > "$scratch/override.yml" <<'YAML'
 services:
+  knowledge-semantic:
+    image: ${ZATEYA_INDEX_SMOKE_IMAGE}
+    network_mode: none
   knowledge-worker:
     image: ${ZATEYA_INDEX_SMOKE_IMAGE}
 YAML
@@ -80,5 +83,19 @@ import json, sys
 report = json.load(sys.stdin)
 assert all(type(value) in (int, bool) for value in report.values())
 assert report["returned"] == report["eligible"] == 1, report
+'
+"${compose[@]}" exec -T knowledge-worker python -m backend.src.voice_gateway.knowledge.semantic | python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+assert report["mode"] == "local" and report["selected"] == 1, report
+assert set(report) == {"mode", "selected", "skipped", "pending", "truncated"}
+'
+ZATEYA_AUDIT_OPENAI_KEY=synthetic "${compose[@]}" --profile semantic run --rm --no-deps -T knowledge-semantic python -c '
+import os
+from pathlib import Path
+from backend.src.voice_gateway.knowledge.semantic import run
+assert os.geteuid() != 0 and not os.access("/vault", os.W_OK)
+assert os.environ["ZATEYA_AUDIT_OPENAI_KEY"] == "synthetic"
+assert run(Path("/vault"), Path("/data/index"), 5)["selected"] == 1
 '
 echo "Knowledge worker smoke passed"
