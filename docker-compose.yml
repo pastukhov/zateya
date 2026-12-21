@@ -79,15 +79,20 @@ services:
     restart: unless-stopped
 
   alice-proxy:
-    image: nginx:stable-alpine
+    build:
+      context: ./deploy
+      dockerfile: alice.Dockerfile
+    image: zateya-alice-proxy:latest
+    pull_policy: build
+    user: "101:101"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     profiles: [alice]
     ports:
       - "${ALICE_PROXY_BIND_HOST:-0.0.0.0}:${ALICE_PROXY_PORT:-7071}:8080"
     environment:
       VOICE_BIND_PORT: ${VOICE_BIND_PORT:-8080}
       NGINX_ENVSUBST_FILTER: ^VOICE_BIND_PORT$
-    volumes:
-      - ./deploy/alice.nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
     restart: unless-stopped
 
   firmware-builder:
