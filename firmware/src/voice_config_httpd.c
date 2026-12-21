@@ -15,6 +15,8 @@
 #ifdef VOICE_BOARD_CORES3_LITE
 #include "board_cores3_lite.h"
 #include "esp_sleep.h"
+#endif
+#if BOARD_HAS_SD
 #include "esp_timer.h"
 #include "voice_offline.h"
 #endif
@@ -119,10 +121,12 @@ static const char k_html[] =
   "</section>\n"
   "<section id='panel-server' role='tabpanel' aria-labelledby='tab-server' hidden>\n"
   "<label for='url'>Адрес голосового сервера</label>\n"
-  "<input id='url' placeholder='http://192.168.1.10:8080'>\n"
-  "<div class='muted' id='gateway-help'>Только базовый адрес, например http://192.168.1.10:8080</div>\n"
+  "<input id='url' placeholder='https://voice.example.org'>\n"
+  "<div class='muted' id='gateway-help'>Только базовый адрес, например https://voice.example.org</div>\n"
   "<label id='token-label'>Токен устройства (обязательно)</label>\n"
   "<input id='token' type='password' placeholder='Пусто — оставить сохранённый токен'>\n"
+  "<p class='muted' id='capsule-info' hidden></p>\n"
+  "<div id='voice-controls'>\n"
   "<label><input id='wake-enabled' type='checkbox' style='width:auto'> Активация словом «Затея» при внешнем питании</label>\n"
 #ifdef VOICE_BOARD_CORES3_LITE
   "<div hidden>\n"
@@ -143,6 +147,7 @@ static const char k_html[] =
   "<label for='sleep-seconds'>Переход в сон от батареи (секунды)</label>\n"
   "<input id='sleep-seconds' type='number' min='5' max='3600' step='1' value='30'>\n"
   "<div class='muted'>От 5 до 3600 секунд бездействия. При питании от USB автоматический сон отключён.</div>\n"
+  "</div>\n"
   "</section>\n"
   "<button id='save-settings' class='save' onclick='saveCfg()'>Сохранить и перезагрузить</button>\n"
   "<div class='muted' id='info'>\n"
@@ -299,6 +304,17 @@ static const char k_html[] =
   "    $('wake-enabled').checked=savedWake=j.wake_enabled??true;\n"
   "    $('wake-pause').value=String(j.wake_pause_seconds??3);\n"
   "    $('button-mode').value=j.button_mode==='hold'?'hold':'toggle';\n"
+  "    const capsule=j.board==='capsule';\n"
+  "    $('voice-controls').hidden=capsule;\n"
+  "    $('capsule-info').hidden=!capsule;\n"
+  "    if(capsule)$('capsule-info').textContent=j.card_ready?\n"
+  "      'Удерживайте WAKE для записи. В очереди на microSD — '+j.pending+'.':\n"
+  "      'Для записи вставьте доступную карту microSD.';\n"
+  "    if(capsule){\n"
+  "      $('save-settings').disabled=$('reset-settings').disabled=!j.setup_mode;\n"
+  "      if(j.setup_mode)$('capsule-info').textContent='Настройка на 5 минут. Запись отключена.';\n"
+  "      else $('capsule-info').textContent+=' Для настройки запустите без карты с зажатой WAKE и после низкого сигнала нажмите ещё раз.';\n"
+  "    }\n"
   "    buttonModeHint();\n"
   "    $('gateway-help').textContent='Только базовый адрес. При его замене заново введите токен. Пусто — оставить сохранённый адрес.';\n"
   "    $('ip').textContent=j.ip&&j.ip!=='0.0.0.0'?'· '+j.ip:'';\n"
@@ -447,6 +463,8 @@ static esp_err_t h_diagnostics_get(httpd_req_t *req) {
            (unsigned)display.backlight_on, (unsigned)display.usb_powered,
            display.sleeps, display.wakes, (unsigned)touch_wake);
   httpd_resp_set_hdr(req, "X-Zateya-Display", status);
+#endif
+#if BOARD_HAS_SD
   char queue[16];
   voice_offline_view_t offline = voice_offline_view((uint32_t)(esp_timer_get_time() / 1000ULL));
   if (offline.card_ready) {
@@ -458,6 +476,13 @@ static esp_err_t h_diagnostics_get(httpd_req_t *req) {
   free(body);
   return err;
 }
+
+#ifdef VOICE_BOARD_CAPSULE
+static bool capsule_setup_mode(void) {
+  wifi_mode_t mode = WIFI_MODE_NULL;
+  return esp_wifi_get_mode(&mode) == ESP_OK && mode == WIFI_MODE_APSTA;
+}
+#endif
 
 static esp_err_t h_config_get(httpd_req_t *req) {
   if (!allow_setup_client(req)) return ESP_OK;
@@ -472,6 +497,16 @@ static esp_err_t h_config_get(httpd_req_t *req) {
   char body[4096];
   if (!voice_config_public_status(s_settings, voice_settings_wake_enabled(), body, sizeof(body))) return ESP_FAIL;
   size_t used = strlen(body) - 1; // Extend the allowlisted metadata object.
+  used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"board\":\"%s\"", BOARD_NAME);
+#ifdef VOICE_BOARD_CAPSULE
+  used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"setup_mode\":%s",
+                          capsule_setup_mode() ? "true" : "false");
+#endif
+#if BOARD_HAS_SD
+  voice_offline_view_t queue = voice_offline_view((uint32_t)(esp_timer_get_time() / 1000ULL));
+  used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"card_ready\":%s,\"pending\":%u",
+                          queue.card_ready ? "true" : "false", queue.pending);
+#endif
 #ifdef VOICE_BOARD_CORES3_LITE
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"brightness_level\":%u",
                           (unsigned)board_brightness_saved());
@@ -594,6 +629,16 @@ static esp_err_t settings_write(httpd_req_t *req, esp_err_t (*handler)(httpd_req
 static esp_err_t write_brightness(httpd_req_t *req) { return settings_write(req, h_brightness_post); }
 static esp_err_t write_config(httpd_req_t *req) { return settings_write(req, h_config_post); }
 static esp_err_t reset_config(httpd_req_t *req) { return settings_write(req, h_config_reset); }
+#elif defined(VOICE_BOARD_CAPSULE)
+static esp_err_t capsule_write(httpd_req_t *req, esp_err_t (*handler)(httpd_req_t *)) {
+  if (!capsule_setup_mode()) {
+    httpd_resp_set_status(req, "403 Forbidden");
+    return send_json(req, "{\"ok\":false,\"error\":\"manual setup required\"}");
+  }
+  return handler(req);
+}
+static esp_err_t write_config(httpd_req_t *req) { return capsule_write(req, h_config_post); }
+static esp_err_t reset_config(httpd_req_t *req) { return capsule_write(req, h_config_reset); }
 #else
 #define write_config h_config_post
 #define reset_config h_config_reset

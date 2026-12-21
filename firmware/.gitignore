@@ -4,3 +4,4 @@
 .venv/
 sdkconfig.esp32dev
 sdkconfig.cores3-lite
+sdkconfig.capsule

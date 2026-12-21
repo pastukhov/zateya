@@ -2,9 +2,8 @@
 #include "voice_offline.h"
 #include "board_profile.h"
 
-#if BOARD_TOUCH_INPUT
+#if BOARD_HAS_SD
 #include "board.h"
-#include "board_cores3_lite.h"
 #include "voice_gateway_health.h"
 #include "voice_offline_io.h"
 #include "voice_offline_queue.h"
@@ -36,6 +35,7 @@ static SemaphoreHandle_t s_lock;
 static voice_offline_queue_t s_queue;
 static bool s_mounted;
 static bool s_writing;
+static bool s_delivery_active;
 static atomic_bool s_sleep_locked;
 static unsigned s_readers;
 static char s_recording_id[VOICE_OFFLINE_QUEUE_ID_SIZE];
@@ -70,7 +70,7 @@ static bool wait_lock(TickType_t timeout) {
 bool voice_offline_sleep_lock(void) {
   if (!wait_lock(0)) return false;
   bool locked = voice_offline_io_pause(&s_sleep_locked, s_writing, s_readers,
-                                       s_foreground_id[0] != '\0');
+                                       s_foreground_id[0] != '\0' || s_delivery_active);
   /* Leave the mutex available. Workers must reject new operations without
    * blocking while Wi-Fi and the remaining peripherals shut down. */
   xSemaphoreGive(s_lock);
@@ -104,16 +104,16 @@ static bool refresh_mount(void) {
     xSemaphoreGive(s_lock);
     return s_ready;
   }
-  if (s_mounted && !board_cores3_lite_sd_present()) {
+  if (s_mounted && !board_sd_present()) {
     s_ready = false;
     s_storage_error = s_pending > 0;
-    if (!board_cores3_lite_sd_unmount(SD_PATH)) {
+    if (!board_sd_unmount(SD_PATH)) {
       xSemaphoreGive(s_lock);
       return false;
     }
     s_mounted = false;
   }
-  bool mounted_now = !s_mounted && board_cores3_lite_sd_mount(SD_PATH);
+  bool mounted_now = !s_mounted && board_sd_mount(SD_PATH);
   s_mounted |= mounted_now;
   if (s_mounted && !s_ready) {
     if (voice_offline_queue_init(&s_queue, QUEUE_PATH)) {
@@ -277,6 +277,7 @@ static bool take_candidate(const char *after_id, voice_offline_queue_entry_t *en
   if (!wait_lock(portMAX_DELAY)) return false;
   bool selected = s_ready && !s_writing && voice_offline_queue_pick(&s_queue, after_id, entry) &&
                   strcmp(s_foreground_id, entry->id) != 0;
+  if (selected) s_delivery_active = true;
   xSemaphoreGive(s_lock);
   return selected;
 }
@@ -326,6 +327,9 @@ static void delivery_worker(void *arg) {
           take_candidate(cursor, &entry)) {
         memcpy(cursor, entry.id, sizeof(cursor));
         uint32_t delay = deliver(entry.id);
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_delivery_active = false;
+        xSemaphoreGive(s_lock);
         next_delivery = clock_ms() + delay;
       }
     }

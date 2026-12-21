@@ -13,6 +13,7 @@
 
 - [Быстрый старт и обзор](../README.md)
 - [Подключение Wi-Fi, gateway и прошивка StickS3](flash-sticks3.md)
+- [Настройка и проверка M5Stack Capsule](flash-capsule.md)
 - [Сохранённые Wi-Fi сети и подключение по QR](wifi-profiles-sticks3.md)
 - [HTTPS и защита устройства](device-security.md)
 - [LLM Wiki, Ramble your idea, then build и Git-синхронизация](voice-knowledge.md)
