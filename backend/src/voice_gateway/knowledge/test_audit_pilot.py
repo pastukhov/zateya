@@ -93,13 +93,13 @@ def test_live_uses_reranking_independent_of_ground_truth(scenario, tmp_path, cap
 
     def handler(request):
         body = json.loads(request.content)
-        excerpts = json.loads(body['input'])
+        excerpts = _numbered_input(body)
         calls.append(excerpts)
         return _response(excerpts, 'consistent')
 
     assert audit_pilot.main(args, transport=httpx.MockTransport(handler)) == 0
     report = json.loads(capsys.readouterr().out)
-    assert calls == [{'A': notes['c.md'], 'B': notes['d.md']}] * 2
+    assert calls == [{'A': {'A1': notes['c.md']}, 'B': {'B1': notes['d.md']}}] * 2
     for metrics in report['datasets']['example']['models'].values():
         assert metrics['conflicts']['selection_misses'] == [['a.md', 'b.md']]
         assert metrics['requests'] == 1
@@ -111,7 +111,8 @@ def scenario(tmp_path, monkeypatch):
     datasets = {}
     for name in ('one', 'two', 'control'):
         files = ['a.md', 'b.md'] if name == 'control' else ['a.md', 'b.md', 'c.md', 'd.md']
-        notes = {filename: f'Общий проект {name}, идентификатор {filename}.' for filename in files}
+        notes = {filename: f'Общий проект {name}, идентификатор {filename.removesuffix(".md")}.\nВторая запись.'
+                 for filename in files}
         conflicts = () if name == 'control' else (('a.md', 'b.md'),)
         changed = () if name == 'control' else (('c.md', 'd.md'),)
         datasets[name] = dict(notes=notes, conflicts=conflicts, changed=changed,
@@ -123,10 +124,25 @@ def scenario(tmp_path, monkeypatch):
     return datasets, db, ['--live', '--budget-db', str(db)]
 
 
-def _response(excerpts, classification, *, invalid_quote=False):
-    citations = [{'ref': ref, 'quote': content} for ref, content in excerpts.items()]
-    if invalid_quote:
-        citations[0]['quote'] = 'Unverifiable quote from model'
+def _numbered_input(body):
+    excerpts = json.loads(body['input'])
+    assert list(excerpts) == ['A', 'B']
+    fmt = body['text']['format']
+    assert fmt['type'] == 'json_schema' and fmt['strict'] is True
+    schema = fmt['schema']['properties']['citations']
+    assert schema['type'] == 'object' and schema['additionalProperties'] is False
+    assert set(schema['required']) == {'A', 'B'}
+    for ref, phrases in excerpts.items():
+        assert phrases
+        assert list(phrases) == [f'{ref}{number}' for number in range(1, len(phrases) + 1)]
+        assert schema['properties'][ref] == {'type': 'string', 'enum': list(phrases)}
+    return excerpts
+
+
+def _response(excerpts, classification, *, invalid_id=False):
+    citations = {ref: next(reversed(phrases)) for ref, phrases in excerpts.items()}
+    if invalid_id:
+        citations['A'] = 'Unverifiable evidence ID from model'
     result = dict(classification=classification, reason='Private model response', citations=citations)
     return httpx.Response(200, json=dict(
         status='completed', usage=dict(input_tokens=100, output_tokens=20, total_tokens=120),
@@ -138,7 +154,7 @@ def _response(excerpts, classification, *, invalid_quote=False):
 def test_live_models_receive_same_pairs_and_share_budget(scenario, capsys):
     datasets, db, args = scenario
     inputs = {model: [] for model in ('gpt-5.4-mini', 'gpt-5.4')}
-    known = {content: (name, filename) for name, fixture in datasets.items()
+    known = {content.splitlines()[0]: (name, filename) for name, fixture in datasets.items()
              for filename, content in fixture['notes'].items()}
 
     def handler(request):
@@ -147,8 +163,8 @@ def test_live_models_receive_same_pairs_and_share_budget(scenario, capsys):
         assert body['store'] is False
         model = body.pop('model')
         inputs[model].append(body)
-        excerpts = json.loads(body['input'])
-        names, filenames = zip(*(known[content] for content in excerpts.values()))
+        excerpts = _numbered_input(body)
+        names, filenames = zip(*(known[next(iter(phrases.values()))] for phrases in excerpts.values()))
         assert len(set(names)) == 1
         pair = tuple(sorted(filenames))
         fixture = datasets[names[0]]
@@ -176,6 +192,8 @@ def test_live_models_receive_same_pairs_and_share_budget(scenario, capsys):
             assert model['status'] == 'complete'
             assert model['exact_citation_pairs'] == model['processed_pairs'] == model['requests']
             assert model['nonexact_citation_pairs'] == model['unprocessed_pairs'] == []
+            assert all(item['evidence_ids'] == ['A2', 'B2'] and item['exact_citations']
+                       for item in model['classifications'])
             assert model['input_tokens'] == model['requests'] * 100
             assert model['output_tokens'] == model['requests'] * 20
             assert model['changed']['false_positives'] == []
@@ -193,11 +211,12 @@ def test_live_models_receive_same_pairs_and_share_budget(scenario, capsys):
             assert full['conflicts']['false_positives'] == []
     assert report['budget']['spent_micro_usd'] == 13 * (165 + 550)
     assert report['budget']['reserved_micro_usd'] == 0
-    assert report['budget']['limit_micro_usd'] == 2_000_000
+    assert report['budget']['limit_micro_usd'] == 1_996_518
     assert db.is_file()
     assert 'unit-pilot-key' not in captured.out
     assert 'Private model response' not in captured.out
     assert 'Общий проект' not in captured.out
+    assert 'Вторая запись' not in captured.out
     assert str(db) not in captured.out
 
 
@@ -206,7 +225,7 @@ def test_selection_misses_distinguished_from_model_misses(scenario, capsys, monk
     _, _, args = scenario
 
     def handler(request):
-        return _response(json.loads(json.loads(request.content)['input']), 'consistent')
+        return _response(_numbered_input(json.loads(request.content)), 'consistent')
 
     assert audit_pilot.main(args, transport=httpx.MockTransport(handler)) == 0
     report = json.loads(capsys.readouterr().out)
@@ -220,7 +239,7 @@ def test_selection_misses_distinguished_from_model_misses(scenario, capsys, monk
             assert metrics['scope_incomplete']
 
 
-@pytest.mark.parametrize('kind', ['timeout', 'invalid_quote'])
+@pytest.mark.parametrize('kind', ['timeout', 'invalid_id'])
 def test_stop_after_first_failure(scenario, capsys, kind):
     _, _, args = scenario
     calls = []
@@ -230,7 +249,7 @@ def test_stop_after_first_failure(scenario, capsys, kind):
         calls.append(body)
         if kind == 'timeout':
             raise httpx.ReadTimeout('Private server error')
-        return _response(json.loads(body['input']), 'consistent', invalid_quote=True)
+        return _response(_numbered_input(body), 'consistent', invalid_id=True)
 
     assert audit_pilot.main(args, transport=httpx.MockTransport(handler)) == 1
     captured = capsys.readouterr()
@@ -251,26 +270,26 @@ def test_stop_after_first_failure(scenario, capsys, kind):
         assert report['budget']['reserved_micro_usd'] > 0
         assert report['budget']['spent_micro_usd'] == 0
     else:
-        assert first['stop_reason'] == 'invalid_response'
+        assert first['stop_reason'] == 'invalid_evidence_ids'
         assert report['budget']['reserved_micro_usd'] == 0
         assert report['budget']['spent_micro_usd'] == 165
-    for text in ('Private server error', 'Private model response', 'Unverifiable quote from model'):
+    for text in ('Private server error', 'Private model response', 'Unverifiable evidence ID from model'):
         assert text not in captured.out
 
 
 def test_shared_budget_blocks_later_model(scenario, capsys, tmp_path):
     _, db, args = scenario
     # Leave enough for the mini model, but less than the full model's reserve.
-    with Budget(tmp_path / 'other-vault', db, 2_000_000, audit_pilot._EXPIRES_AT) as budget:
-        reservation, stop = budget.reserve(1_986_000)
+    with Budget(tmp_path / 'other-vault', db, 1_996_518, audit_pilot._EXPIRES_AT) as budget:
+        reservation, stop = budget.reserve(1_982_518)
         assert stop is None
-        budget.settle(reservation, 1_986_000)
+        budget.settle(reservation, 1_982_518)
     models = []
 
     def handler(request):
         body = json.loads(request.content)
         models.append(body['model'])
-        return _response(json.loads(body['input']), 'consistent')
+        return _response(_numbered_input(body), 'consistent')
 
     assert audit_pilot.main(args, transport=httpx.MockTransport(handler)) == 1
     report = json.loads(capsys.readouterr().out)
@@ -278,7 +297,7 @@ def test_shared_budget_blocks_later_model(scenario, capsys, tmp_path):
     assert first['gpt-5.4-mini']['status'] == 'complete'
     assert first['gpt-5.4']['stop_reason'] == 'budget_exhausted'
     assert models == ['gpt-5.4-mini'] * 6
-    assert report['budget']['spent_micro_usd'] == 1_986_000 + 6 * 165
+    assert report['budget']['spent_micro_usd'] == 1_982_518 + 6 * 165
     assert report['budget']['reserved_micro_usd'] == 0
     assert report['datasets']['two']['models']['gpt-5.4-mini']['status'] == 'not_run'
 
