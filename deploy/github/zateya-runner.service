@@ -8,7 +8,12 @@ User=zateya-runner
 Group=zateya-runner
 WorkingDirectory=/var/lib/zateya-runner
 Environment=HOME=/var/lib/zateya-runner
-ExecStart=/var/lib/zateya-runner/runsvc.sh
+Type=exec
+NotifyAccess=main
+WatchdogSignal=SIGTERM
+StateDirectory=zateya-runner-recovery
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/zateya-runner-watchdog.py --run
 Restart=always
 RestartSec=10
 TimeoutStopSec=90

@@ -72,34 +72,46 @@ Compose останавливает сервисы. После запуска п�
 
 ## Восстановление связи с GitHub Actions
 
-При зависании канала получения заданий процесс может оставаться живым.
-Для отдельной службы наблюдения нужны Linux с cgroup v2, Python 3.11+
-и штатный layout runner в /var/lib/zateya-runner. Проверка выполняется
-от zateya-runner без sudo, ключей, сетевых запросов и доступа к Docker.
+Единственный юнит раннера — zateya-runner.service. Главный процесс
+runner-watchdog.py от пользователя zateya-runner запускает штатный runsvc.sh
+и возвращает его код выхода. Только главный процесс может отправить
+[WATCHDOG=trigger](https://man7.org/linux/man-pages/man3/sd_notify.3.html).
+Он удаляет NOTIFY_SOCKET из окружения потомков. При срабатывании systemd
+завершает группу через SIGTERM и запускает юнит заново через 10 секунд.
+Периодического WatchdogSec нет. Если зависнет сам наблюдатель, по отсутствию
+сигналов systemd его не перезапустит. Нужны Linux с cgroup v2 и Python 3.11+.
 
-Служба ищет в последнем Runner_*.log четыре пары сообщений о таймауте
-GitHubActionsService и BrokerServer с интервалами 100–120 секунд.
-Последняя пара должна быть не старше восьми секунд. Для нового слушателя действует пауза 370 секунд, чтобы исключить ошибки предыдущего процесса. При открытом сетевом
-сокете слушателя, другом процессе в группе (включая Runner.Worker),
-неизвестной структуре процессов или ошибке чтения восстановление пропускается.
-Перед SIGINT проверка повторяется. Сигнал направляется только Runner.Listener
-через pidfd. Перезапуск обеспечивает штатный runsvc или Restart=always.
-Между попытками проходит минимум 30 минут. Проверки снижают риск гонки
-при начале задания, но атомарной блокировки выдачи заданий у наблюдателя нет.
+Проверка ищет четыре пары таймаутов GitHubActionsService и BrokerServer
+в последнем Runner_*.log с интервалами 100–120 секунд. Последняя пара
+должна быть не старше восьми секунд. Слушателю должно быть хотя бы 370 секунд.
+При наличии Runner.Worker, сетевого сокета слушателя, неизвестного процесса
+или ошибки чтения проверка пропускает перезапуск. Непосредственно перед
+уведомлением она проверяет условия повторно. Атомарной блокировки выдачи
+задания нет. Пауза между попытками составляет 30 минут.
 
-Установка администратором после штатной поставки из main на домашнем сервере:
+После автоматической поставки и завершения заданий GitHub Actions
+администратор один раз обновляет файлы на сервере. Сохраните старый
+юнит для отката. На этом сервере отдельную службу восстановления
+не устанавливали.
 
 ```bash
 cd /opt/zateya/deploy/github &&
-sudo install -D -o root -g root -m 0644 runner-recovery.py /usr/local/libexec/zateya-runner-recovery.py &&
-sudo install -o root -g root -m 0644 zateya-runner-recovery.service /etc/systemd/system/ &&
+sudo systemd-analyze verify ./zateya-runner.service &&
+sudo cp -n /etc/systemd/system/zateya-runner.service /etc/systemd/system/zateya-runner.service.before-watchdog &&
+sudo install -D -o root -g root -m 0644 runner-watchdog.py /usr/local/libexec/zateya-runner-watchdog.py &&
+sudo install -o root -g root -m 0644 zateya-runner.service /etc/systemd/system/ &&
 sudo systemctl daemon-reload &&
-sudo -u zateya-runner /usr/bin/python3 -I /usr/local/libexec/zateya-runner-recovery.py --check &&
-sudo systemctl enable --now zateya-runner-recovery.service
+sudo systemctl restart zateya-runner.service
 ```
 
-Проверка без отправки сигнала доступна через --check. После обновления
-runner сверить формат журнала и пути процессов. Для просмотра событий
-использовать `journalctl -u zateya-runner-recovery.service`.
-Отключение через `sudo systemctl disable --now zateya-runner-recovery.service`
-оставляет раннер и контейнеры Затеи запущенными.
+Диагностика без отправки сигнала и просмотр событий:
+
+```bash
+sudo -u zateya-runner python3 -I /usr/local/libexec/zateya-runner-watchdog.py --check
+journalctl -u zateya-runner.service -n 30
+```
+
+При открытом соединении отсутствие свободного слушателя в выводе нормально.
+Для отката восстановите файл из копии .before-watchdog, выполните
+`sudo systemctl daemon-reload` и перезапустите zateya-runner.service.
+Поставка контейнеров и права sudo остаются прежними.
