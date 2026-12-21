@@ -182,18 +182,22 @@ class AliceStore:
                               *, finish: bool = False) -> AliceReply | None:
         """Freeze one response per event, using only that event's own job."""
         with self._connect(WEBHOOK_BUSY_TIMEOUT_MS) as db:
+            # Poll a consistent read snapshot without competing with the worker's writer.
+            db.execute("BEGIN")
+            saved, job = self._webhook_reply_state(db, event)
+            db.execute("COMMIT")
+            if saved:
+                return AliceReply(**json.loads(saved["reply_json"]))
+            if job and job["status"] in ("queued", "running") and not finish:
+                return None
+
+            # A different request or worker may have changed the state since the read.
             db.execute("BEGIN IMMEDIATE")
             try:
-                saved = db.execute("SELECT reply_json FROM webhook_replies WHERE key=?",
-                                   (event.key(),)).fetchone()
+                saved, job = self._webhook_reply_state(db, event)
                 if saved:
                     db.execute("COMMIT")
                     return AliceReply(**json.loads(saved["reply_json"]))
-                job = db.execute(
-                    "SELECT status, reply FROM jobs WHERE owner=? AND "
-                    "json_extract(request_json, '$.request.request_id')=?",
-                    (event.owner, f"alice:{event.session_id}:{event.message_id}"),
-                ).fetchone()
                 reply = fallback
                 if job and job["status"] in ("queued", "running") and not finish:
                     db.execute("COMMIT")
@@ -214,6 +218,20 @@ class AliceStore:
             except Exception:
                 db.execute("ROLLBACK")
                 raise
+
+    @staticmethod
+    def _webhook_reply_state(db: sqlite3.Connection,
+                             event: AliceEvent) -> tuple[sqlite3.Row | None, sqlite3.Row | None]:
+        saved = db.execute("SELECT reply_json FROM webhook_replies WHERE key=?",
+                           (event.key(),)).fetchone()
+        if saved:
+            return saved, None
+        job = db.execute(
+            "SELECT status, reply FROM jobs WHERE owner=? AND "
+            "json_extract(request_json, '$.request.request_id')=?",
+            (event.owner, f"alice:{event.session_id}:{event.message_id}"),
+        ).fetchone()
+        return None, job
 
     def _apply_event(self, db: sqlite3.Connection, event: AliceEvent) -> AliceReply | None:
         """Apply the dialogue transition; None keeps the caller's reply."""

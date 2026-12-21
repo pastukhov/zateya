@@ -208,3 +208,57 @@ def test_webhook_result_is_specific_to_event_and_survives_reopen(tmp_path, statu
     reply = store.resolve_webhook_reply(event, fallback)
     assert expected in reply.text
     assert make_store(tmp_path).resolve_webhook_reply(event, fallback) == reply
+
+
+def test_webhook_poll_and_replay_can_read_while_writer_is_busy(tmp_path):
+    import sqlite3
+
+    store = make_store(tmp_path)
+    event = make_event()
+    fallback = AliceReply(text="Приняла")
+    store.accept(event, fallback)
+    saved_event = make_event(2)
+    store.accept(saved_event, fallback)
+    saved = store.resolve_webhook_reply(saved_event, fallback, finish=True)
+
+    with sqlite3.connect(store.database, isolation_level=None) as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+        try:
+            assert store.resolve_webhook_reply(event, fallback) is None
+            assert store.resolve_webhook_reply(saved_event, AliceReply(text="другой")) == saved
+            assert store.resolve_webhook_reply(saved_event, AliceReply(text="другой"), finish=True) == saved
+            # This event still needs to freeze a reply when the polling deadline expires.
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                store.resolve_webhook_reply(event, fallback, finish=True)
+        finally:
+            blocker.execute("ROLLBACK")
+    assert store.resolve_webhook_reply(event, fallback, finish=True) == fallback
+
+
+def test_webhook_rechecks_saved_reply_before_freezing(tmp_path, monkeypatch):
+    import sqlite3
+
+    store = make_store(tmp_path)
+    event = make_event()
+    fallback = AliceReply(text="Приняла")
+    store.accept(event, fallback)
+    job = store.claim_next()
+    store.complete(job.job_id, TextTurnResult("Готово", None, None, "test", None))
+    competing = AliceReply(text="Ответ другого запроса")
+    original = store._webhook_reply_state
+    calls = []
+
+    def competing_write(db, event):
+        state = original(db, event)
+        calls.append(state)
+        if len(calls) == 1:
+            with sqlite3.connect(store.database) as writer:
+                writer.execute("INSERT INTO webhook_replies(key, reply_json) VALUES (?, ?)",
+                               (event.key(), json.dumps(
+                                   {"text": competing.text, "tts": competing.tts,
+                                    "end_session": competing.end_session, "extra": competing.extra})))
+        return state
+
+    monkeypatch.setattr(store, "_webhook_reply_state", competing_write)
+    assert store.resolve_webhook_reply(event, fallback) == competing
+    assert len(calls) == 2
