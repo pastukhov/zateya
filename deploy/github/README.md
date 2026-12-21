@@ -1,110 +1,70 @@
-# Поставка Затеи из GitHub Actions
+# Поставка Затеи
 
-При push в `main` [workflow](../../.github/workflows/deploy.yml) повторно
-выполняет Gateway tests для нового SHA на GitHub-hosted машине. Следующий
-job запускается только после успешного CI и только для первой попытки.
-При сбое исправьте причину через PR. Ручной поставки и повторного запуска нет.
+При push в main [GitHub Actions](../../.github/workflows/deploy.yml)
+проверяет точный SHA, собирает и тестирует два образа linux/amd64, публикует
+их в GHCR и подписывает через Cosign и GitHub OIDC. Только job публикации
+получает packages:write и id-token:write. Подпись попадает в публичный
+журнал прозрачности Sigstore.
 
-## Образы и подписи
+| Образ | Потребители |
+| --- | --- |
+| ghcr.io/pastukhov/zateya/backend | backend, knowledge-worker, knowledge-semantic |
+| ghcr.io/pastukhov/zateya/alice-proxy | alice-proxy |
 
-После CI отдельный job на GitHub собирает и запускает два образа linux/amd64.
-Только он получает права публикации пакетов и выпуска OIDC-токена.
-Реестр GHCR, теги — полный SHA коммита и main.
+## Права и данные
 
-| Образ в GHCR | Локальное имя после проверки | Потребители |
-| --- | --- | --- |
-| ghcr.io/pastukhov/zateya/backend | zateya-voice-gateway:latest | backend, knowledge-worker, knowledge-semantic |
-| ghcr.io/pastukhov/zateya/alice-proxy | zateya-alice-proxy:latest | alice-proxy |
+Ограничьте GitHub environment zateya-production веткой main. Храните там
+LLM_API_KEY, VOICE_DEVICE_TOKENS, VOICE_API_KEY, ALICE_SKILL_ID,
+ALICE_ALLOWED_YANDEX_ID, ZATEYA_AUDIT_OPENAI_KEY и ZATEYA_DELIVERY_KEY.
+Пустым может быть VOICE_API_KEY. Последний ключ совпадает с существующим
+/etc/zateya-delivery.key (32 байта в Base64, root, 0600).
 
-Cosign 2.6.2 подписывает digest каждого образа через GitHub OIDC. Подпись
-публично регистрируется в журнале прозрачности Sigstore. Долгоживущий ключ
-подписи и PAT не требуются. Пакеты должны разрешать доступ репозиторию
-pastukhov/zateya. Workflow не меняет их видимость.
+GitHub-hosted job шифрует настройки, номер выпуска, SHA и digest через
+AES-GCM. Self-hosted runner получает шифротекст и временный GITHUB_TOKEN
+с packages:read. Он записывает запрос в заранее созданный файл inbox,
+выполняет единственную разрешённую команду sudo и сверяет номер и SHA
+в квитанции released. Раннер не входит в группы sudo и docker. Не используйте
+его для PR и сторонних задач.
 
-На сервере нужен /usr/bin/cosign версии 2.6.2 и доступ к GHCR, GitHub
-и Sigstore. Job использует временный GITHUB_TOKEN с packages:read.
-Проверяются issuer, путь deploy.yml, main и SHA в сертификате для каждого
-digest. Загрузка идёт по фиксированному тегу main для точных правил sudoers.
-Оба RepoDigests должны совпасть с подписанными значениями из job публикации.
-При смене тега проверка завершается ошибкой. Только после этого workflow
-меняет локальные имена и сверяет ID. Compose запускает локальные образы
-с pull_policy never. Для миграции уже должны существовать оба локальных
-образа latest. Чистая установка с пустым хранилищем Docker не предусмотрена.
+[Юнит](../zateya.service) содержит код поставки в StandardInputText.
+Он очищает inbox после чтения, проверяет подлинность пакета и номер относительно
+accepted, сверяет main, сертификат GitHub для deploy.yml и SHA. Загрузка
+идёт по digest. Временная авторизация GHCR живёт в /run только при загрузке.
+Compose получает ссылки на образы и настройки из /opt/zateya/.env (root, 0600).
+Не публикуйте вывод compose config или docker inspect. Ключ OpenAI передаётся
+только разовому knowledge-semantic. Платного запуска при поставке нет.
 
-## Граница доверия
+## Разовый переход на существующем сервере
 
-Выделенный self-hosted runner с меткой `zateya-deploy` работает от пользователя
-`zateya-runner`. Он получает открытые значения секретов на время шага
-поставки и может менять содержимое двух файлов настроек. Компрометация
-раннера создаёт риск раскрытия ключей и подмены авторизации. Не запускайте
-здесь проверки PR, код внешних участников и другие задачи. Ограничьте запись
-в main и защитите workflow обязательными проверками. В публичном репозитории
-требуйте одобрения запусков от внешних участников. Метка сама по себе
-не ограничивает доступ к runner.
+Нужны чистая ветка main в /opt/zateya, существующие каталоги data и Obsidian,
+.env, действующий счётчик /var/lib/zateya-delivery/accepted и настроенный runner
+с меткой zateya-deploy. Каталог /var/lib/zateya-delivery принадлежит root,
+запрещайте запись в него другим пользователям. На сервере используются
+Docker Compose v2, Cosign 2.6.2, git, Python 3 с cryptography и systemd 259.
+Для ранее установленного сервиса выполните из проверенной ревизии
 
-Окружение GitHub `zateya-production` разрешает поставку только из ветки
-`main`. Источник значений — secrets этого окружения.
-
-| Контейнер | Файл на сервере | Имена |
-| --- | --- | --- |
-| backend | /etc/zateya/backend.json | LLM_API_KEY, VOICE_DEVICE_TOKENS, VOICE_API_KEY, ALICE_SKILL_ID, ALICE_ALLOWED_YANDEX_ID |
-| knowledge-semantic | /etc/zateya/semantic.json | ZATEYA_AUDIT_OPENAI_KEY |
-
-Пустое значение разрешено только для VOICE_API_KEY. Ротация вступает в силу
-при следующей поставке. Ключ шифрования старой поставки больше не используется.
-Файлы имеют права 0440 и владельца root с группой 1000. Каталог доступен
-только root. У каждого из двух сервисов свой файл по адресу `/run/zateya.json`
-только для чтения. Процесс в контейнере проверяет набор полей и передаёт их
-приложению. Фоновый worker и Alice proxy эти файлы не получают.
-
-## Установка администратором
-
-Ожидается root-owned checkout `/opt/zateya` на main без локальных правок
-и с настроенными `.env` (root, 0600), data и zateya.service. Группа
-контейнеров должна быть 1000. Для другой группы перед установкой согласованно
-измените workflow и sudoers. Оставьте `COMPOSE_PROFILES=alice` для прокси.
-Не переопределяйте COMPOSE_FILE. Ссылка docker-compose.override.yml
-создаётся на первой поставке и указывает на версионируемый production.yml.
-
-Зарегистрируйте отдельный runner в /var/lib/zateya-runner. Используйте
-учётную запись без доступа к docker, sudo и записи в checkout. Для нового
-раннера установите zateya-runner.service из этого каталога, выполните
-daemon-reload и включите сервис. При переходе дождитесь окончания старых
-поставок. Из проверенной версии репозитория выполните
-
-```sh
+```bash
 sudo visudo -cf deploy/github/workflow.sudoers &&
-sudo install -d -o root -g root -m 0700 /etc/zateya /etc/zateya/registry &&
+sudo systemd-analyze verify deploy/zateya.service &&
+sudo install -o zateya-runner -g zateya-runner -m 0600 /dev/null /var/lib/zateya-delivery/inbox &&
+sudo install -o root -g root -m 0644 deploy/zateya.service /etc/systemd/system/zateya.service &&
 sudo install -o root -g root -m 0440 deploy/github/workflow.sudoers /etc/sudoers.d/zateya-runner &&
-sudo systemctl restart zateya-runner
+sudo systemctl daemon-reload &&
+sudo systemctl restart zateya-runner.service
 ```
 
-Проверьте `sudo -l -U zateya-runner`. Допускаются только конкретные
-аргументы команд из workflow.sudoers. Не выдавайте доступ к произвольному
-shell, docker или git. Новые поля для существующих файлов потребуют
-изменения workflow, проверки полей и тестов в Git. Изменения привилегированных
-команд требуют проверки и переустановки sudoers администратором.
+Проверьте sudo -l -U zateya-runner. Допустима только команда
+`/usr/bin/systemctl restart zateya.service`. Старый zateya-apply больше
+не используется. Обновления юнита требуют установки администратором.
 
-## Выпуск и восстановление
+## Эксплуатация
 
-Workflow получает main из фиксированного URL, сверяет SHA и проверяет образы
-из GHCR. Только затем обновляет checkout fast-forward. Настройки передаются
-по stdin и заменяются через rename. Затем workflow перезапускает zateya.service,
-обновляет включённый прокси и проверяет готовность backend и прокси.
-Платный анализ при поставке не запускается.
-
-При первой неудачной активации workflow убирает созданную ссылку, возвращая
-исходный режим с .env. В последующих поставках сохраняет предыдущие файлы
-в .previous и восстанавливает их при ошибке активации. Две замены по отдельности
-атомарны. При потере питания между ними возможен смешанный набор версий.
-При ошибке активации workflow возвращает оба тега latest из previous
-и повторяет запуск. Checkout и файлы Compose остаются на новом SHA.
-Это не гарантирует совместимость старых образов с новой конфигурацией.
-Проверка подписей выполняется самим workflow. Скомпрометированный runner
-или администратор Docker может переключить локальные теги в обход этой проверки. Проверяйте статус GitHub Actions
-и `systemctl status zateya.service`, не публикуйте содержимое файлов.
-
-После проверки первой поставки администратор может удалить неиспользуемый
-/usr/local/libexec/zateya-apply. Старые значения в .env перекрываются в
-production.yml. Их очистку, вывод из обращения ключа старой поставки и удаление
-старых секретов выполните отдельно после проверки восстановления.
+Юнит oneshot с RemainAfterExit. Состояние active (exited) нормально.
+Обычный старт без запроса использует локальные образы. При перезапуске
+с запросом ExecStop оставляет текущий стек до проверки. При обычной остановке
+Compose останавливает сервисы. После запуска проверяется готовность шлюза
+и активного Alice proxy. При ошибке активации юнит возвращает старый .env
+и запускает прежние образы, если они сохранены локально. Checkout не откатывается.
+При неудачной поставке квитанция не обновляется, даже если восстановление
+прошло успешно. Для диагностики используйте journalctl -u zateya.service.
+Следующий выпуск проходит через PR и обязательный CI. Ручных поставок нет.

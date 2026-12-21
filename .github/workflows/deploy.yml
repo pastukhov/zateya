@@ -84,22 +84,34 @@ jobs:
             printf '%s_digest=%s\n' "$role" "$digest" >> "$GITHUB_OUTPUT"
           done
 
-  deploy:
+  seal:
     needs: [required-ci, publish]
     if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && needs.required-ci.result == 'success' && needs.publish.result == 'success'
-    permissions:
-      packages: read
-    runs-on: [self-hosted, linux, zateya-deploy]
+    runs-on: ubuntu-24.04
     environment: zateya-production
-    timeout-minutes: 25
+    timeout-minutes: 5
+    outputs:
+      envelope: ${{ steps.seal.outputs.envelope }}
     steps:
-      - name: Fetch and deploy the requested revision
-        shell: bash
+      - name: Ensure system AES-GCM library is available
+        run: |
+          if ! /usr/bin/python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM' 2>/dev/null; then
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            if [[ ! -f "$ubuntu_sources" ]]; then
+              ubuntu_sources=/etc/apt/sources.list
+            fi
+            apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${apt_options[@]}" -q update
+            sudo apt-get "${apt_options[@]}" install -y --no-install-recommends python3-cryptography
+          fi
+      - name: Seal production release
+        id: seal
         env:
           DEPLOY_SHA: ${{ github.sha }}
+          DEPLOY_SEQUENCE: ${{ github.run_number }}
           BACKEND_DIGEST: ${{ needs.publish.outputs.backend_digest }}
           ALICE_DIGEST: ${{ needs.publish.outputs.alice_digest }}
-          GHCR_TOKEN: ${{ github.token }}
+          ZATEYA_DELIVERY_KEY: ${{ secrets.ZATEYA_DELIVERY_KEY }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           VOICE_DEVICE_TOKENS: ${{ secrets.VOICE_DEVICE_TOKENS }}
           VOICE_API_KEY: ${{ secrets.VOICE_API_KEY }}
@@ -107,170 +119,84 @@ jobs:
           ALICE_ALLOWED_YANDEX_ID: ${{ secrets.ALICE_ALLOWED_YANDEX_ID }}
           ZATEYA_AUDIT_OPENAI_KEY: ${{ secrets.ZATEYA_AUDIT_OPENAI_KEY }}
         run: |
-          set -euo pipefail
-          cd /opt/zateya
-          git_root=(sudo -n /usr/bin/git -C /opt/zateya -c core.hooksPath=/dev/null)
-          compose=(sudo -n /usr/bin/docker compose --project-directory /opt/zateya -p zateya --env-file /opt/zateya/.env)
-          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$("${git_root[@]}" symbolic-ref --quiet HEAD)" == refs/heads/main ]]
-          changes=$("${git_root[@]}" status --porcelain --untracked-files=no)
-          [[ -z "$changes" ]]
-          "${git_root[@]}" -c fetch.fsckObjects=true fetch --no-tags --no-auto-maintenance --no-recurse-submodules https://github.com/pastukhov/zateya.git refs/heads/main
-          [[ "$("${git_root[@]}" rev-parse FETCH_HEAD)" == "$DEPLOY_SHA" ]]
-          [[ "$BACKEND_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          [[ "$ALICE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-
-          registry=(sudo -n /usr/bin/docker --config /etc/zateya/registry)
-          docker_root=(sudo -n /usr/bin/docker)
-          backend=ghcr.io/pastukhov/zateya/backend
-          alice=ghcr.io/pastukhov/zateya/alice-proxy
-          active_backend=zateya-voice-gateway:latest
-          active_alice=zateya-alice-proxy:latest
-          # Refuse to switch either service without a known rollback image.
-          "${docker_root[@]}" image inspect --format '{{.Id}}' "$active_backend" >/dev/null
-          "${docker_root[@]}" image inspect --format '{{.Id}}' "$active_alice" >/dev/null
-
-          DOCKER_CONFIG=$(mktemp -d)
-          export DOCKER_CONFIG
-          cleanup_registry() {
-            local failed=0
-            "${registry[@]}" logout ghcr.io >/dev/null 2>&1 || failed=1
-            rm -rf -- "$DOCKER_CONFIG" || failed=1
-            return "$failed"
-          }
-          trap cleanup_registry EXIT
-          trap 'exit 1' INT TERM HUP
           /usr/bin/python3 - <<'PY'
           import base64
           import json
           import os
-          from pathlib import Path
+          import re
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-          auth = base64.b64encode(("pastukhov:" + os.environ["GHCR_TOKEN"]).encode()).decode()
-          path = Path(os.environ["DOCKER_CONFIG"]) / "config.json"
-          fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-          with os.fdopen(fd, "w") as stream:
-              json.dump({"auths": {"ghcr.io": {"auth": auth}}}, stream)
+          try:
+              sha = os.environ["DEPLOY_SHA"]
+              sequence = int(os.environ["DEPLOY_SEQUENCE"])
+              backend_digest = os.environ["BACKEND_DIGEST"]
+              alice_digest = os.environ["ALICE_DIGEST"]
+              key = base64.b64decode(os.environ["ZATEYA_DELIVERY_KEY"].removesuffix("\n"),
+                                     validate=True)
+              groups = {
+                  "backend": ("LLM_API_KEY", "VOICE_DEVICE_TOKENS", "VOICE_API_KEY",
+                              "ALICE_SKILL_ID", "ALICE_ALLOWED_YANDEX_ID"),
+                  "semantic": ("ZATEYA_AUDIT_OPENAI_KEY",),
+              }
+              payload = {
+                  "sha": sha, "sequence": sequence,
+                  "backend_digest": backend_digest, "alice_digest": alice_digest,
+              }
+              if (len(key) != 32 or sequence < 1 or
+                  not re.fullmatch(r"[0-9a-f]{40}", sha) or
+                  any(not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+                      for digest in (backend_digest, alice_digest))):
+                  raise ValueError
+              for role, names in groups.items():
+                  values = {name: os.environ[name] for name in names}
+                  if any("\0" in value or (not value and name != "VOICE_API_KEY")
+                         for name, value in values.items()):
+                      raise ValueError
+                  payload[role] = values
+              nonce = os.urandom(12)
+              ciphertext = AESGCM(key).encrypt(nonce, json.dumps(payload).encode(),
+                                               b"zateya-release-v2")
+              envelope = base64.b64encode(nonce + ciphertext).decode("ascii")
+              if len(envelope) > 65536:
+                  raise ValueError
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  out.write(f"envelope={envelope}\n")
+          except (OSError, KeyError, ValueError):
+              raise SystemExit("Unable to seal production release. Check environment settings.")
           PY
-          identity=https://github.com/pastukhov/zateya/.github/workflows/deploy.yml@refs/heads/main
-          for role in backend alice; do
-            digest_var="${role^^}_DIGEST"
-            /usr/bin/cosign verify --certificate-identity "$identity" \
-              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-              --certificate-github-workflow-sha "$DEPLOY_SHA" "${!role}@${!digest_var}" >/dev/null
-          done
-          printf '%s' "$GHCR_TOKEN" | "${registry[@]}" login ghcr.io -u pastukhov --password-stdin
-          unset GHCR_TOKEN
-          for role in backend alice; do
-            "${registry[@]}" pull "${!role}:main"
-          done
-          # Capture the verified image IDs, so retagging can be checked as well.
-          verify_pull() {
-            local image=$1 digest=$2
-            "${docker_root[@]}" image inspect --format '{{json .RepoDigests}} {{.Id}}' "$image:main" |
-              /usr/bin/python3 -c 'import json, re, sys; digests, ident = sys.stdin.read().strip().rsplit(" ", 1); sys.exit(1) if sys.argv[1] not in json.loads(digests) or not re.fullmatch(r"sha256:[0-9a-f]{64}", ident) else print(ident)' "$image@$digest"
-          }
-          backend_id=$(verify_pull "$backend" "$BACKEND_DIGEST")
-          alice_id=$(verify_pull "$alice" "$ALICE_DIGEST")
-          cleanup_registry
-          trap - EXIT INT TERM HUP
-          unset DOCKER_CONFIG
 
-          # Validate before creating either staged file. Never print the settings.
-          /usr/bin/python3 - <<'PY'
-          import json
-          import os
-          import subprocess
-
-          groups = {
-              "backend": ("LLM_API_KEY", "VOICE_DEVICE_TOKENS", "VOICE_API_KEY",
-                          "ALICE_SKILL_ID", "ALICE_ALLOWED_YANDEX_ID"),
-              "semantic": ("ZATEYA_AUDIT_OPENAI_KEY",),
-          }
-          payloads = {}
-          for group, names in groups.items():
-              values = {name: os.environ[name] for name in names}
-              if any("\0" in value or (not value and name != "VOICE_API_KEY")
-                     for name, value in values.items()):
-                  raise SystemExit("Required production settings are invalid or missing.")
-              payloads[group] = json.dumps(values).encode("utf-8")
-          for group, payload in payloads.items():
-              subprocess.run(
-                  ["/usr/bin/sudo", "-n", "/usr/bin/install", "-o", "root",
-                   "-g", "1000", "-m", "0440", "/dev/stdin", f"/etc/zateya/{group}.next"],
-                  input=payload, check=True,
-              )
-          PY
-          unset LLM_API_KEY VOICE_DEVICE_TOKENS VOICE_API_KEY ALICE_SKILL_ID ALICE_ALLOWED_YANDEX_ID ZATEYA_AUDIT_OPENAI_KEY
-
-          "${git_root[@]}" merge --ff-only --no-overwrite-ignore FETCH_HEAD
-          [[ "$("${git_root[@]}" rev-parse HEAD)" == "$DEPLOY_SHA" ]]
-          "${compose[@]}" config --quiet
-
-          reconcile() {
-            local services
-            services=$("${compose[@]}" config --services) || return 1
-            sudo -n /usr/bin/systemctl restart zateya.service || return 1
-            if grep -qx alice-proxy <<<"$services"; then
-              "${compose[@]}" up -d --no-deps --force-recreate --no-build alice-proxy || return 1
-            fi
-            for ((attempt=0; attempt<60; attempt++)); do
-              if "${compose[@]}" exec -T backend python -m backend.src.voice_gateway.delivery health >/dev/null 2>&1; then
-                if ! grep -qx alice-proxy <<<"$services" ||
-                    "${compose[@]}" exec -T alice-proxy wget -q -O /dev/null -T 3 http://127.0.0.1:8080/health/ready >/dev/null 2>&1; then
-                  return 0
-                fi
-              fi
-              sleep 3
-            done
-            echo "Production readiness check failed." >&2
-            return 1
-          }
-
-          override=/opt/zateya/docker-compose.override.yml
-          initial=true
-          if [[ -L "$override" ]]; then
-            [[ "$(readlink "$override")" == deploy/github/production.yml ]]
-            initial=false
-            sudo -n /usr/bin/cp -p /etc/zateya/backend.json /etc/zateya/backend.previous
-            sudo -n /usr/bin/cp -p /etc/zateya/semantic.json /etc/zateya/semantic.previous
-          elif [[ -e "$override" ]]; then
-            echo "Unexpected production override." >&2
+  restart:
+    needs: [required-ci, publish, seal]
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && needs.required-ci.result == 'success' && needs.publish.result == 'success' && needs.seal.result == 'success'
+    permissions:
+      packages: read
+    runs-on: [self-hosted, linux, zateya-deploy]
+    timeout-minutes: 25
+    steps:
+      - name: Submit the release and restart the gateway
+        shell: bash
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+          DEPLOY_SEQUENCE: ${{ github.run_number }}
+          ENVELOPE: ${{ needs.seal.outputs.envelope }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+              [[ ! "$DEPLOY_SEQUENCE" =~ ^[1-9][0-9]*$ ]] ||
+              [[ ! "$ENVELOPE" =~ ^[A-Za-z0-9+/]+=*$ ]] ||
+              ((${#ENVELOPE} > 65536)) ||
+              [[ ! "$GHCR_TOKEN" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+            echo "Production release request is missing or invalid." >&2
             exit 1
           fi
-          "${docker_root[@]}" image tag "$active_backend" zateya-voice-gateway:previous
-          "${docker_root[@]}" image tag "$active_alice" zateya-alice-proxy:previous
-          rollback() {
-            trap - EXIT INT TERM HUP
-            echo "Deployment failed. Restoring previous production images and settings." >&2
-            local failed=0
-            "${docker_root[@]}" image tag zateya-voice-gateway:previous "$active_backend" || failed=1
-            "${docker_root[@]}" image tag zateya-alice-proxy:previous "$active_alice" || failed=1
-            if [[ "$initial" == true ]]; then
-              if [[ -L "$override" ]]; then
-                sudo -n /usr/bin/unlink /opt/zateya/docker-compose.override.yml || failed=1
-              fi
-            else
-              sudo -n /usr/bin/mv /etc/zateya/backend.previous /etc/zateya/backend.json || failed=1
-              sudo -n /usr/bin/mv /etc/zateya/semantic.previous /etc/zateya/semantic.json || failed=1
-            fi
-            if ((failed)) || ! reconcile; then
-              echo "Production recovery failed." >&2
-            fi
+          inbox=/var/lib/zateya-delivery/inbox
+          [[ -f "$inbox" && ! -L "$inbox" ]]
+          printf '%s\n%s\n' "$ENVELOPE" "$GHCR_TOKEN" > "$inbox"
+          unset ENVELOPE GHCR_TOKEN
+          sudo -n /usr/bin/systemctl restart zateya.service
+          if [[ "$(/usr/bin/cat /var/lib/zateya-delivery/released)" != "$DEPLOY_SEQUENCE $DEPLOY_SHA" ]]; then
+            echo "Production release receipt does not match this workflow." >&2
             exit 1
-          }
-          trap rollback EXIT
-          trap 'exit 1' INT TERM HUP
-          "${docker_root[@]}" image tag "$backend:main" "$active_backend"
-          "${docker_root[@]}" image tag "$alice:main" "$active_alice"
-          [[ "$("${docker_root[@]}" image inspect --format '{{.Id}}' "$active_backend")" == "$backend_id" ]]
-          [[ "$("${docker_root[@]}" image inspect --format '{{.Id}}' "$active_alice")" == "$alice_id" ]]
-          sudo -n /usr/bin/mv /etc/zateya/backend.next /etc/zateya/backend.json
-          sudo -n /usr/bin/mv /etc/zateya/semantic.next /etc/zateya/semantic.json
-          if [[ "$initial" == true ]]; then
-            sudo -n /usr/bin/ln -s deploy/github/production.yml /opt/zateya/docker-compose.override.yml
           fi
-          "${compose[@]}" config --quiet
-          reconcile
-          trap - EXIT INT TERM HUP
           echo "Deployed $DEPLOY_SHA"
