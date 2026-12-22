@@ -71,7 +71,7 @@ async def run(models):
 
         report["recorder"] = await attempt(spoken)
         if audio:
-            report["realtime"] = await attempt(lambda: run_realtime(audio))
+            report["realtime"] = await attempt(lambda: run_realtime(audio, retrieval=True))
         else:
             report["realtime"] = {"error": "NoSyntheticAudio"}
         report["failed_stages"] = [k for k, v in report.items() if isinstance(v, dict) and "error" in v]

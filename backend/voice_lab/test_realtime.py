@@ -67,3 +67,20 @@ def test_no_success_when_second_response_is_silent(monkeypatch):
     from websockets.exceptions import ConnectionClosedError
     with pytest.raises((ConnectionClosedError, RuntimeError)):
         asyncio.run(run_realtime(bytes(4800)))
+
+
+def test_duplex_with_synthetic_decision():
+    pytest.importorskip("websockets")
+    report = asyncio.run(run_realtime(bytes(9600), retrieval=True))
+    assert report["interrupted"] and report["duplex"]
+    assert report["completed_responses"] == 1
+    assert report["spent_micro_usd"] == 0
+    evidence = report["retrieval"]
+    assert evidence["citation_verified"]
+    assert any(item["path"] == "Встреча.md" and item["quote"] == "Решили провести встречу в пятницу."
+               for item in evidence["citations"])
+
+
+def test_live_cannot_enable_synthetic_retrieval():
+    with pytest.raises(ValueError, match="only in the emulator"):
+        asyncio.run(run_realtime(bytes(9600), live=True, retrieval=True))
