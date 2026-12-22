@@ -18,12 +18,15 @@ static void test_runtime_scale_and_clamp(void) {
 }
 
 static void test_linear_gain_and_mute(void) {
-  const int16_t input[] = {-10000, 0, 10000};
+  const int16_t input[] = {-5000, 0, 5000};
   int16_t output[3];
   voice_volume_apply(input, output, 3, 0);
   for (size_t i = 0; i < 3; ++i) TEST_ASSERT_EQUAL_INT16(0, output[i]);
+  voice_volume_apply(input, output, 3, 25);
+  TEST_ASSERT_INT16_WITHIN(1, 3741, output[2]);
+  TEST_ASSERT_EQUAL_INT16(-output[2], output[0]);
   voice_volume_apply(input, output, 3, 50);
-  TEST_ASSERT_INT16_WITHIN(2, 7481, output[2]);
+  TEST_ASSERT_INT16_WITHIN(1, 7481, output[2]);
   TEST_ASSERT_EQUAL_INT16(-output[2], output[0]);
   voice_volume_apply(input, output, 3, 100);
   TEST_ASSERT_INT16_WITHIN(2, 14962, output[2]);
@@ -47,11 +50,12 @@ static void test_unaligned_source_preserved(void) {
 }
 
 static void test_soft_knee_is_monotone(void) {
-  int16_t previous = 0;
-  for (int32_t sample = 0; sample <= INT16_MAX; ++sample) {
+  int16_t previous = INT16_MIN;
+  for (int32_t sample = INT16_MIN; sample <= INT16_MAX; ++sample) {
     int16_t input = sample, output;
     voice_volume_apply(&input, &output, 1, 100);
     TEST_ASSERT_TRUE(output >= previous);
+    TEST_ASSERT_TRUE(output > INT16_MIN);
     TEST_ASSERT_TRUE(output < INT16_MAX);
     previous = output;
   }
