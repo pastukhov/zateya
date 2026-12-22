@@ -1,5 +1,6 @@
 #if defined(ESP_PLATFORM) && defined(VOICE_BOARD_CORES3_LITE)
 #include "voice_audio_test.h"
+#include "board.h"
 #include "voice_realtime.h"
 #include "voice_speaker.h"
 #include "audio_realtime.h"
@@ -26,7 +27,7 @@ static atomic_bool network_active, sender_active, sender_cancelled, sent_end;
 static TaskHandle_t sender_handle;
 static StaticTask_t sender_control;
 static StackType_t *sender_stack;
-static uint32_t phase_start;
+static uint32_t phase_start, initial_disconnects;
 static const char *speaker_error;
 
 typedef struct {
@@ -102,6 +103,8 @@ bool audio_test_speaker_tick(uint32_t now) {
     }
     uint32_t end = clock_ms();
     portENTER_CRITICAL(&stats_lock);
+    if (local_timing.written && end - local_timing.last_write > stats.local_max_gap_ms)
+      stats.local_gap_frame = stats.local + 1;
     record_write(&local_timing, begin, end, &stats.local_max_gap_ms,
                  &stats.local_gap_ms, &stats.local_gaps);
     ++stats.local;
@@ -125,6 +128,8 @@ bool audio_test_speaker_tick(uint32_t now) {
   uint32_t end = clock_ms();
   voice_realtime_played(voice_realtime_clear_generation());
   portENTER_CRITICAL(&stats_lock);
+  if (network_timing.written && end - network_timing.last_write > stats.max_gap_ms)
+    stats.dma_gap_frame = stats.returned + 1;
   record_write(&network_timing, begin, end, &stats.max_gap_ms,
                &stats.network_gap_ms, &stats.network_gaps);
   if (mismatch) ++stats.mismatches;
@@ -140,6 +145,7 @@ static void sender_task(void *arg) {
   const TickType_t period = pdMS_TO_TICKS(FRAME_MS);
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    uint32_t last_enqueue = 0;
     TickType_t next = xTaskGetTickCount();
     while (!atomic_load(&sender_cancelled)) {
       audio_test_stats_t snapshot = audio_test_stats();
@@ -152,8 +158,18 @@ static void sender_task(void *arg) {
         }
         memcpy(sender_pcm, reference + snapshot.sent * FRAME_BYTES, FRAME_BYTES);
         if (voice_realtime_send(sender_pcm, VOICE_REALTIME_SAMPLES, false)) {
+          uint32_t now = clock_ms();
           portENTER_CRITICAL(&stats_lock);
+          if (stats.sent && now - last_enqueue > stats.enqueue_gap_ms) {
+            stats.enqueue_gap_ms = now - last_enqueue;
+            stats.enqueue_gap_frame = stats.sent + 1;
+          }
+          last_enqueue = now;
           ++stats.sent;
+          portEXIT_CRITICAL(&stats_lock);
+        } else {
+          portENTER_CRITICAL(&stats_lock);
+          ++stats.enqueue_retries;
           portEXIT_CRITICAL(&stats_lock);
         }
       } else if (state != VOICE_REALTIME_CONNECTING) {
@@ -191,10 +207,18 @@ static audio_test_phase_t finish(const char *result, audio_test_phase_t phase, u
   stop_sender();
   atomic_store(&network_active, false);
   if (audio_open) voice_speaker_stop();
+  board_wifi_stats_t wifi = board_wifi_stats();
+  portENTER_CRITICAL(&stats_lock);
+  stats.end_rssi = wifi.rssi;
+  stats.end_channel = wifi.channel;
+  stats.wifi_drops = wifi.disconnects - initial_disconnects;
+  if (stats.wifi_drops) stats.wifi_reason = wifi.last_reason;
+  portEXIT_CRITICAL(&stats_lock);
   if (network_started) {
-    unsigned rebuffers = voice_realtime_diagnostics().rx_rebuffers;
+    voice_realtime_diagnostics_t diag = voice_realtime_diagnostics();
     portENTER_CRITICAL(&stats_lock);
-    stats.rebuffers = rebuffers;
+    stats.rebuffers = diag.rx_rebuffers;
+    stats.link_error = voice_realtime_error_name(diag.error);
     portEXIT_CRITICAL(&stats_lock);
     voice_realtime_stop();
     network_started = false;
@@ -206,9 +230,12 @@ static audio_test_phase_t finish(const char *result, audio_test_phase_t phase, u
 }
 
 void audio_test_begin(void) {
+  board_wifi_stats_t wifi = board_wifi_stats();
+  initial_disconnects = wifi.disconnects;
   size_t size = (uintptr_t)reference_end - (uintptr_t)reference;
   portENTER_CRITICAL(&stats_lock);
   stats = (audio_test_stats_t){.frames = size / FRAME_BYTES, .phase = AUDIO_TEST_LOCAL,
+                               .start_rssi = wifi.rssi, .start_channel = wifi.channel,
                                .result = "local"};
   speaker_error = NULL;
   local_timing = (write_timing_t){0};
@@ -255,9 +282,28 @@ audio_test_phase_t audio_test_tick(const voice_settings_t *settings, uint32_t no
   }
   if (now - phase_start >= 32000) return finish("timeout", AUDIO_TEST_ERROR, now);
   if (!network_started) {
+    portENTER_CRITICAL(&stats_lock);
+    stats.wait_ms = now - phase_start;
+    portEXIT_CRITICAL(&stats_lock);
+    if (!online) {
+      bool has_ip = board_ip_ready();
+      if (now - phase_start >= 20000)
+        return finish(has_ip ? "tls_timeout" : "wifi_timeout", AUDIO_TEST_ERROR, now);
+      return set_phase(AUDIO_TEST_NETWORK, has_ip ? "wait_tls" : "wait_wifi");
+    }
     if (voice_realtime_running()) return snapshot.phase;
-    if (!online || !voice_realtime_test_start(settings))
+    if (!voice_realtime_test_start(settings)) {
+      const char *error = voice_realtime_error_name(voice_realtime_diagnostics().error);
+      portENTER_CRITICAL(&stats_lock);
+      stats.link_error = error;
+      portEXIT_CRITICAL(&stats_lock);
       return finish("unavailable", AUDIO_TEST_ERROR, now);
+    }
+    phase_start = now;
+    portENTER_CRITICAL(&stats_lock);
+    stats.link_started = true;
+    stats.result = "connecting";
+    portEXIT_CRITICAL(&stats_lock);
     network_started = true;
     atomic_store(&network_active, true);
     if (!start_sender()) return finish("sender_task", AUDIO_TEST_ERROR, now);

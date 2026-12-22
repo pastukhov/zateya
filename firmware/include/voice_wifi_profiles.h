@@ -6,6 +6,7 @@
 
 #define VOICE_WIFI_PROFILE_COUNT 5
 #define VOICE_WIFI_ATTEMPT_MS 12000U
+#define VOICE_WIFI_DHCP_WAIT_MS 30000U
 
 typedef struct {
   char ssid[33];
@@ -36,5 +37,11 @@ void voice_wifi_selector_init(voice_wifi_selector_t *selector);
 int voice_wifi_selector_tick(voice_wifi_selector_t *selector,
     const voice_wifi_profile_t profiles[VOICE_WIFI_PROFILE_COUNT],
     bool connected, uint32_t now_ms);
+/* Association alone is not network readiness, but DHCP needs its own
+ * bounded window before abandoning an otherwise healthy Wi-Fi link. */
+bool voice_wifi_waiting_for_dhcp(bool associated, uint32_t associated_ms, uint32_t now_ms);
+int voice_wifi_selector_tick_link(voice_wifi_selector_t *selector,
+    const voice_wifi_profile_t profiles[VOICE_WIFI_PROFILE_COUNT], bool connected,
+    bool associated, uint32_t associated_ms, uint32_t now_ms);
 
 #endif

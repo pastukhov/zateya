@@ -5,6 +5,7 @@ import logging
 import os
 from pathlib import Path
 import threading
+from time import monotonic_ns
 
 import httpx
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -16,6 +17,7 @@ from .realtime_bridge import bridge
 from .server_wake import WakeDetector
 
 logger = logging.getLogger(__name__)
+audio_test_logger = logging.getLogger("uvicorn.error.realtime")
 MODEL = 'gpt-realtime-2.1'
 STANDBY_SECONDS = 300
 KEEPALIVE_SECONDS = 30
@@ -123,31 +125,81 @@ async def standby(ws):
 
 async def audio_test(ws):
     """Echo synthetic PCM on the local server with bounded duration and volume."""
-    frames = 0
+    frames = sent_frames = 0
     ended = False
-    async with asyncio.timeout(AUDIO_TEST_SECONDS):
-        await ws.send_text("ready")
-        await ws.send_text("speaking")
-        while True:
-            event = await ws.receive()
-            if event["type"] == "websocket.disconnect":
-                raise WebSocketDisconnect(event.get("code", 1000))
-            pcm = event.get("bytes")
-            command = event.get("text") or ""
-            if command == "done":
-                return
-            if command.startswith("played:"):
-                value = command.removeprefix("played:")
-                if value.isascii() and value.isdecimal() and len(value) <= 8:
+    outcome = "error"
+    last_received = last_sent = None
+    receive_max = send_interval_max = send_duration_max = (0, 0)
+    try:
+        async with asyncio.timeout(AUDIO_TEST_SECONDS):
+            await ws.send_text("ready")
+            await ws.send_text("speaking")
+            while True:
+                event = await ws.receive()
+                received = monotonic_ns()
+                if event["type"] == "websocket.disconnect":
+                    raise WebSocketDisconnect(event.get("code", 1000))
+                pcm = event.get("bytes")
+                command = event.get("text") or ""
+                if command == "done":
+                    outcome = "done"
+                    return
+                if command.startswith("played:"):
+                    value = command.removeprefix("played:")
+                    if value.isascii() and value.isdecimal() and len(value) <= 8:
+                        continue
+                if command == "end" and not ended:
+                    ended = True
+                    await ws.send_text("listening")
                     continue
-            if command == "end" and not ended:
-                ended = True
-                await ws.send_text("listening")
-                continue
-            if ended or pcm is None or len(pcm) != AUDIO_TEST_FRAME_BYTES or frames >= AUDIO_TEST_FRAMES:
-                raise ValueError("Invalid audio test packet")
-            frames += 1
-            await ws.send_bytes(pcm)
+                if ended or pcm is None or len(pcm) != AUDIO_TEST_FRAME_BYTES or frames >= AUDIO_TEST_FRAMES:
+                    raise ValueError("Invalid audio test packet")
+                frames += 1
+                if last_received is not None:
+                    interval = received - last_received
+                    if receive_max[1] == 0 or interval > receive_max[0]:
+                        receive_max = (interval, frames)
+                last_received = received
+                started = monotonic_ns()
+                try:
+                    await ws.send_bytes(pcm)
+                finally:
+                    # Measure a stalled or failed send as well as a successful one.
+                    finished = monotonic_ns()
+                    duration = finished - started
+                    if send_duration_max[1] == 0 or duration > send_duration_max[0]:
+                        send_duration_max = (duration, frames)
+                sent_frames += 1
+                if last_sent is not None:
+                    interval = finished - last_sent
+                    if send_interval_max[1] == 0 or interval > send_interval_max[0]:
+                        send_interval_max = (interval, frames)
+                last_sent = finished
+    except WebSocketDisconnect:
+        outcome = "peer_disconnected"
+        raise
+    except TimeoutError:
+        outcome = "timeout"
+        raise
+    except ValueError:
+        outcome = "protocol_error"
+        raise
+    except asyncio.CancelledError:
+        outcome = "cancelled"
+        raise
+    finally:
+        # A gap is attributed to its later frame, with zero used when no
+        # interval was measured. Clock values and payloads stay local.
+        audio_test_logger.info(
+            "Audio test ended outcome=%s ended=%s received_frames=%d sent_frames=%d "
+            "receive_interval_max_ms=%.3f receive_interval_max_frame=%d "
+            "send_interval_max_ms=%.3f send_interval_max_frame=%d "
+            "send_duration_max_ms=%.3f send_duration_max_frame=%d",
+            outcome, ended, frames, sent_frames,
+            receive_max[0] / 1_000_000, receive_max[1],
+            send_interval_max[0] / 1_000_000, send_interval_max[1],
+            send_duration_max[0] / 1_000_000, send_duration_max[1],
+        )
 
 
 def create_app(key, review_loop=None):
@@ -187,8 +239,7 @@ def create_app(key, review_loop=None):
             await audio_test(ws)
         except WebSocketDisconnect:
             return
-        except Exception as exc:
-            logger.warning("Audio test stopped (%s)", type(exc).__name__)
+        except Exception:
             await finish(ws, "error", 1011)
             return
         await finish(ws, "done", 1000)

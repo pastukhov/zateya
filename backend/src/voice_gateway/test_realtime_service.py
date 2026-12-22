@@ -88,6 +88,96 @@ def test_audio_test_echo_and_drain_without_provider_or_budget(stubs, monkeypatch
     assert not opened
 
 
+def test_audio_test_timing_summary_uses_frame_numbers(monkeypatch):
+    import asyncio
+
+    now_ms = 0
+    pcm = bytes(960)
+    events = iter([
+        (0, {"type": "websocket.receive", "bytes": pcm}),
+        (10, {"type": "websocket.receive", "text": "played:1"}),
+        (20, {"type": "websocket.receive", "bytes": pcm}),
+        (90, {"type": "websocket.receive", "bytes": pcm}),
+        (500, {"type": "websocket.receive", "text": "end"}),
+        (900, {"type": "websocket.receive", "text": "done"}),
+    ])
+    delays = iter([1, 35, 2])
+
+    async def receive():
+        nonlocal now_ms
+        now_ms, event = next(events)
+        return event
+
+    async def send_bytes(frame):
+        nonlocal now_ms
+        assert frame == pcm
+        now_ms += next(delays)
+
+    socket = Mock(receive=receive, send_bytes=send_bytes, send_text=AsyncMock())
+    metric_logger = Mock()
+    monkeypatch.setattr(service, "audio_test_logger", metric_logger)
+    monkeypatch.setattr(service, "monotonic_ns", lambda: now_ms * 1_000_000)
+    asyncio.run(service.audio_test(socket))
+    metric_logger.info.assert_called_once()
+    fmt, *values = metric_logger.info.call_args.args
+    assert fmt % tuple(values) == (
+        "Audio test ended outcome=done ended=True received_frames=3 sent_frames=3 "
+        "receive_interval_max_ms=70.000 receive_interval_max_frame=3 "
+        "send_interval_max_ms=54.000 send_interval_max_frame=2 "
+        "send_duration_max_ms=35.000 send_duration_max_frame=2"
+    )
+
+
+@pytest.mark.parametrize("disconnect", [True, False])
+def test_audio_test_timing_summary_on_disconnect_or_failed_send(monkeypatch, disconnect):
+    import asyncio
+
+    now_ms = 0
+    pcm = bytes(960)
+    second_event = ({"type": "websocket.disconnect", "code": 1006} if disconnect
+                    else {"type": "websocket.receive", "bytes": pcm})
+    events = iter([
+        (0, {"type": "websocket.receive", "bytes": pcm}),
+        (100, second_event),
+    ])
+
+    async def receive():
+        nonlocal now_ms
+        now_ms, event = next(events)
+        return event
+
+    async def send_bytes(frame):
+        nonlocal now_ms
+        if now_ms == 0:
+            now_ms = 3
+            return
+        now_ms += 120
+        raise TimeoutError
+
+    socket = Mock(receive=receive, send_bytes=send_bytes, send_text=AsyncMock())
+    metric_logger = Mock()
+    monkeypatch.setattr(service, "audio_test_logger", metric_logger)
+    monkeypatch.setattr(service, "monotonic_ns", lambda: now_ms * 1_000_000)
+    with pytest.raises(WebSocketDisconnect if disconnect else TimeoutError):
+        asyncio.run(service.audio_test(socket))
+    metric_logger.info.assert_called_once()
+    fmt, *values = metric_logger.info.call_args.args
+    if disconnect:
+        assert fmt % tuple(values) == (
+            "Audio test ended outcome=peer_disconnected ended=False received_frames=1 sent_frames=1 "
+            "receive_interval_max_ms=0.000 receive_interval_max_frame=0 "
+            "send_interval_max_ms=0.000 send_interval_max_frame=0 "
+            "send_duration_max_ms=3.000 send_duration_max_frame=1"
+        )
+    else:
+        assert fmt % tuple(values) == (
+            "Audio test ended outcome=timeout ended=False received_frames=2 sent_frames=1 "
+            "receive_interval_max_ms=100.000 receive_interval_max_frame=2 "
+            "send_interval_max_ms=0.000 send_interval_max_frame=0 "
+            "send_duration_max_ms=120.000 send_duration_max_frame=2"
+        )
+
+
 def test_audio_test_allowed_while_realtime_standby(stubs, monkeypatch):
     _, opened = stubs
     detector = Mock(feed=Mock(return_value=False))

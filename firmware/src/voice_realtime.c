@@ -34,6 +34,7 @@ static StaticQueue_t tx_control, rx_control;
 static uint8_t *queue_storage;
 /* Shared only by the single TLS worker. Keep the 8 KiB stack free for TLS. */
 static voice_ws_tx_t *out;
+static voice_test_link_t *test_link;
 _Static_assert(FRAME_BYTES == VOICE_WS_MAX_PAYLOAD, "PCM frame size mismatch");
 static StaticTask_t worker_control;
 static StackType_t worker_stack[WORKER_STACK_BYTES / sizeof(StackType_t)];
@@ -61,6 +62,7 @@ static char host[192], headers[352];
 static int port;
 static portMUX_TYPE diag_lock = portMUX_INITIALIZER_UNLOCKED;
 static voice_realtime_diagnostics_t diag;
+static voice_test_link_stats_t test_link_snapshot;
 static int64_t diag_start_us;
 static bool diag_finished;
 
@@ -123,6 +125,13 @@ voice_realtime_diagnostics_t voice_realtime_diagnostics(void) {
     result.elapsed_ms = (esp_timer_get_time() - diag_start_us) / 1000;
   portEXIT_CRITICAL(&diag_lock);
   return result;
+}
+
+voice_test_link_stats_t voice_realtime_test_stats(void) {
+  portENTER_CRITICAL(&diag_lock);
+  voice_test_link_stats_t snapshot = test_link_snapshot;
+  portEXIT_CRITICAL(&diag_lock);
+  return snapshot;
 }
 
 voice_realtime_state_t voice_realtime_state(void) {
@@ -337,6 +346,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
     int available = esp_transport_poll_read(ws, tx_waiting ? 2 : 10);
     if (available < 0) return failed(VOICE_REALTIME_ERR_POLL, available);
     if (available > 0) {
+      const int64_t read_start = testing ? esp_timer_get_time() : 0;
       int count = esp_transport_read(ws, frame, FRAME_BYTES, 1000);
       if (count < 0) return failed(VOICE_REALTIME_ERR_RX_READ, count);
       int opcode = esp_transport_ws_get_read_opcode(ws);
@@ -387,6 +397,20 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
       } else if (opcode == WS_TRANSPORT_OPCODES_BINARY) {
         if (!active() || offset != FRAME_BYTES)
           return failed(VOICE_REALTIME_ERR_RX_FORMAT, (int)offset);
+        if (testing) {
+          const int64_t received = esp_timer_get_time();
+          voice_test_link_rx(test_link, (uint32_t)(received / 1000));
+          // The same worker sends and receives. A partial WebSocket frame can
+          // stall both directions even when the playback task is on time.
+          unsigned read_ms = (unsigned)((received - read_start) / 1000);
+          if (read_ms > test_link->stats.read_ms) {
+            test_link->stats.read_ms = read_ms;
+            test_link->stats.read_frame = test_link->rx_count;
+          }
+          portENTER_CRITICAL(&diag_lock);
+          test_link_snapshot = test_link->stats;
+          portEXIT_CRITICAL(&diag_lock);
+        }
         if (xQueueSend(rx, frame, 0) != pdTRUE)
           return failed(VOICE_REALTIME_ERR_RX_QUEUE, uxQueueMessagesWaiting(rx));
         playback_dirty = true;
@@ -482,8 +506,11 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
         ready_deadline = esp_timer_get_time() + 15000000;
       }
       if (outgoing_opcode == WS_TRANSPORT_OPCODES_BINARY) {
-        atomic_store(&last_tx_ms, (uint32_t)(esp_timer_get_time() / 1000));
+        uint32_t completed_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        atomic_store(&last_tx_ms, completed_ms);
+        if (testing) voice_test_link_tx(test_link, completed_ms);
         portENTER_CRITICAL(&diag_lock);
+        if (testing) test_link_snapshot = test_link->stats;
         diag.tx_frames++;
         if (outgoing_muted) diag.muted_frames++;
         portEXIT_CRITICAL(&diag_lock);
@@ -569,6 +596,7 @@ static bool start_session(const voice_settings_t *settings, bool automatic, bool
   if (atomic_load(&running)) return false;
   portENTER_CRITICAL(&diag_lock);
   memset(&diag, 0, sizeof(diag));
+  if (testing) test_link_snapshot = (voice_test_link_stats_t){0};
   diag_start_us = esp_timer_get_time();
   diag_finished = false;
   portEXIT_CRITICAL(&diag_lock);
@@ -604,7 +632,7 @@ static bool start_session(const voice_settings_t *settings, bool automatic, bool
   if (!queue_storage) {
     const size_t tx_bytes = (TX_FRAMES + 3) * sizeof(tx_frame_t);
     const size_t rx_bytes = RX_FRAMES * FRAME_BYTES;
-    queue_storage = heap_caps_malloc(tx_bytes + rx_bytes + sizeof(*out),
+    queue_storage = heap_caps_malloc(tx_bytes + rx_bytes + sizeof(*out) + sizeof(*test_link),
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!queue_storage) {
       diag_finish();
@@ -617,6 +645,7 @@ static bool start_session(const voice_settings_t *settings, bool automatic, bool
     discarded_frame = frames + TX_FRAMES + 1;
     worker_frame = frames + TX_FRAMES + 2;
     out = (voice_ws_tx_t *)(queue_storage + tx_bytes + rx_bytes);
+    test_link = (voice_test_link_t *)((uint8_t *)out + sizeof(*out));
   }
   if (!tx || !rx) { diag_finish(); return failed(VOICE_REALTIME_ERR_QUEUE_ALLOC, 0); }
   if (!worker_task) {
@@ -630,6 +659,7 @@ static bool start_session(const voice_settings_t *settings, bool automatic, bool
   xQueueReset(tx);
   clear_audio();
   automatic_session = automatic;
+  if (testing) voice_test_link_reset(test_link);
   atomic_store(&test_session, testing);
   atomic_store(&test_end_requested, false);
   atomic_store(&has_dma_write, false);

@@ -60,6 +60,37 @@ static char s_setup_ssid[33];
 static TaskHandle_t s_wifi_manager_task;
 static esp_netif_t *s_wifi_sta_netif;
 static esp_netif_t *s_wifi_ap_netif;
+#ifdef VOICE_BOARD_CORES3_LITE
+static portMUX_TYPE s_wifi_stats_lock = portMUX_INITIALIZER_UNLOCKED;
+static board_wifi_stats_t s_wifi_stats = {.rssi = -127};
+static bool s_wifi_associated;
+static uint32_t s_wifi_associated_ms, s_wifi_attempt_ms;
+
+static bool wifi_link_snapshot(uint32_t *associated_ms) {
+  portENTER_CRITICAL(&s_wifi_stats_lock);
+  const bool associated = s_wifi_associated;
+  *associated_ms = s_wifi_associated_ms;
+  portEXIT_CRITICAL(&s_wifi_stats_lock);
+  return associated;
+}
+
+board_wifi_stats_t board_wifi_stats(void) {
+  portENTER_CRITICAL(&s_wifi_stats_lock);
+  board_wifi_stats_t stats = s_wifi_stats;
+  const bool associated = s_wifi_associated;
+  portEXIT_CRITICAL(&s_wifi_stats_lock);
+  wifi_ap_record_t ap;
+  if (associated && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+    stats.rssi = ap.rssi;
+    stats.channel = ap.primary;
+  }
+  return stats;
+}
+#else
+board_wifi_stats_t board_wifi_stats(void) {
+  return (board_wifi_stats_t){.rssi = -127};
+}
+#endif
 #if BOARD_HAS_DISPLAY
 static bool s_frame_valid;
 static char s_screen_device_id[16];
@@ -85,14 +116,49 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
     ESP_LOGI(TAG, "Wi-Fi STA started");
   } else if (base == WIFI_EVENT && event_id == WIFI_EVENT_STA_CONNECTED) {
     /* Connection is usable only after DHCP reports an IP. */
+#ifdef VOICE_BOARD_CORES3_LITE
+    const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000ULL);
+    portENTER_CRITICAL(&s_wifi_stats_lock);
+    s_wifi_associated = true;
+    s_wifi_associated_ms = now;
+    portEXIT_CRITICAL(&s_wifi_stats_lock);
+#endif
   } else if (base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
     s_wifi_connected = false;
+#ifdef VOICE_BOARD_CORES3_LITE
+    const wifi_event_sta_disconnected_t *event = event_data;
+    const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000ULL);
+    portENTER_CRITICAL(&s_wifi_stats_lock);
+    s_wifi_associated = false;
+    s_wifi_stats.disconnects++;
+    s_wifi_stats.last_reason = event ? event->reason : 0;
+    s_wifi_stats.last_disconnect_ms = now;
+    portEXIT_CRITICAL(&s_wifi_stats_lock);
+#endif
     ESP_LOGW(TAG, "Wi-Fi disconnected");
   } else if (base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
     const ip_event_got_ip_t *event = (const ip_event_got_ip_t *)event_data;
+#ifdef VOICE_BOARD_CORES3_LITE
+    const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000ULL);
+    portENTER_CRITICAL(&s_wifi_stats_lock);
+    if (!s_wifi_connected && s_wifi_stats.attempts)
+      s_wifi_stats.connect_ms = now - s_wifi_attempt_ms;
+    portEXIT_CRITICAL(&s_wifi_stats_lock);
+#endif
     s_wifi_connected = true;
     voice_diag_mark_ready(VOICE_DIAG_WIFI_READY, (uint32_t)(esp_timer_get_time() / 1000));
     ESP_LOGI(TAG, "Wi-Fi got IP: " IPSTR, IP2STR(&event->ip_info.ip));
+#ifdef VOICE_BOARD_CORES3_LITE
+  } else if (base == IP_EVENT && event_id == IP_EVENT_STA_LOST_IP) {
+    s_wifi_connected = false;
+    const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000ULL);
+    portENTER_CRITICAL(&s_wifi_stats_lock);
+    if (s_wifi_associated) {
+      s_wifi_associated_ms = now;
+      s_wifi_attempt_ms = now;
+    }
+    portEXIT_CRITICAL(&s_wifi_stats_lock);
+#endif
   }
 }
 
@@ -109,6 +175,14 @@ static void wifi_manager(void *arg) {
     }
 #endif
     uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
+#ifdef VOICE_BOARD_CORES3_LITE
+    uint32_t associated_ms;
+    bool associated = wifi_link_snapshot(&associated_ms);
+    const bool waiting_dhcp = !s_wifi_connected &&
+        voice_wifi_waiting_for_dhcp(associated, associated_ms, now_ms);
+#else
+    const bool waiting_dhcp = false;
+#endif
     voice_wifi_setup_set_connected(&s_wifi_setup, s_wifi_connected, now_ms);
     if (!s_manual_setup && voice_wifi_setup_should_stop_ap(&s_wifi_setup)) {
       esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
@@ -119,7 +193,7 @@ static void wifi_manager(void *arg) {
         ESP_LOGE(TAG, "Failed to stop setup AP: %s", esp_err_to_name(err));
       }
     } else if ((s_manual_setup && !s_wifi_setup.ap_active) ||
-               (BOARD_AUTO_SETUP_AP && voice_wifi_setup_should_start_ap(&s_wifi_setup, now_ms))) {
+               (BOARD_AUTO_SETUP_AP && !waiting_dhcp && voice_wifi_setup_should_start_ap(&s_wifi_setup, now_ms))) {
       esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
       if (err == ESP_OK) {
         voice_wifi_setup_set_ap_active(&s_wifi_setup, true);
@@ -131,14 +205,35 @@ static void wifi_manager(void *arg) {
     }
     /* A scan owns the radio briefly; do not interrupt it with connect(). */
     if (!voice_config_httpd_wifi_scanning()) {
+#ifdef VOICE_BOARD_CORES3_LITE
+      const bool had_attempt = s_wifi_selector.current >= 0;
+      associated = wifi_link_snapshot(&associated_ms);
+      now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
+      int profile = voice_wifi_selector_tick_link(&s_wifi_selector, s_wifi_profiles,
+          s_wifi_connected, associated, associated_ms, now_ms);
+#else
       int profile = voice_wifi_selector_tick(&s_wifi_selector, s_wifi_profiles,
                                              s_wifi_connected, now_ms);
+#endif
       if (profile >= 0) {
+#ifdef VOICE_BOARD_CORES3_LITE
+        if (had_attempt) (void)esp_wifi_disconnect();
+        portENTER_CRITICAL(&s_wifi_stats_lock);
+        s_wifi_associated = false;
+        s_wifi_stats.attempts++;
+        s_wifi_attempt_ms = now_ms;
+        portEXIT_CRITICAL(&s_wifi_stats_lock);
+#else
         (void)esp_wifi_disconnect();
+#endif
         wifi_config_t sta = {0};
         memcpy(sta.sta.ssid, s_wifi_profiles[profile].ssid, strlen(s_wifi_profiles[profile].ssid));
         memcpy(sta.sta.password, s_wifi_profiles[profile].password, strlen(s_wifi_profiles[profile].password));
         sta.sta.threshold.authmode = s_wifi_profiles[profile].password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+#ifdef VOICE_BOARD_CORES3_LITE
+        sta.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+        sta.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+#endif
         esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &sta);
         if (err == ESP_OK) err = esp_wifi_connect();
         ESP_LOGI(TAG, "Wi-Fi profile %d: connection attempt (%s)", profile + 1, esp_err_to_name(err));
@@ -242,6 +337,10 @@ static bool wifi_init_once(bool need_sta, bool need_ap) {
                                    &wifi_event_handler, NULL) != ESP_OK) {
       return false;
     }
+#ifdef VOICE_BOARD_CORES3_LITE
+    if (esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP,
+                                   &wifi_event_handler, NULL) != ESP_OK) return false;
+#endif
     s_wifi_handlers_registered = true;
   }
   return true;

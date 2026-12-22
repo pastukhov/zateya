@@ -43,6 +43,40 @@ static void test_connected_network_is_sticky_then_retried_before_rotation(void) 
   TEST_ASSERT_EQUAL(-1, tick(false, 1011999));
   TEST_ASSERT_EQUAL(4, tick(false, 1012000));
 }
+static void test_association_gets_independent_bounded_dhcp_window(void) {
+  TEST_ASSERT_EQUAL(0, voice_wifi_selector_tick_link(&selector, settings.wifi,
+      false, false, 0, 0));
+  /* AP association near the end of the scan/association timeout still
+   * receives a full DHCP window. */
+  TEST_ASSERT_EQUAL(-1, voice_wifi_selector_tick_link(&selector, settings.wifi,
+      false, true, 11000, 12000));
+  TEST_ASSERT_EQUAL(-1, voice_wifi_selector_tick_link(&selector, settings.wifi,
+      false, true, 11000, 40999));
+  TEST_ASSERT_EQUAL(2, voice_wifi_selector_tick_link(&selector, settings.wifi,
+      false, true, 11000, 41000));
+  TEST_ASSERT_EQUAL(-1, voice_wifi_selector_tick_link(&selector, settings.wifi,
+      false, false, 0, 41001));
+}
+
+static void test_dhcp_recovery_does_not_disconnect_or_extend_unboundedly(void) {
+  TEST_ASSERT_EQUAL(0, voice_wifi_selector_tick_link(&selector, settings.wifi,
+      false, false, 0, 0));
+  TEST_ASSERT_EQUAL(-1, voice_wifi_selector_tick_link(&selector, settings.wifi,
+      true, true, 1000, 2000));
+  TEST_ASSERT_EQUAL(-1, voice_wifi_selector_tick_link(&selector, settings.wifi,
+      false, true, 50000, 60000));
+  TEST_ASSERT_EQUAL(-1, voice_wifi_selector_tick_link(&selector, settings.wifi,
+      true, true, 50000, 70000));
+  TEST_ASSERT_EQUAL(-1, voice_wifi_selector_tick_link(&selector, settings.wifi,
+      false, true, 80000, 109999));
+  TEST_ASSERT_EQUAL(0, voice_wifi_selector_tick_link(&selector, settings.wifi,
+      false, true, 80000, 110000));
+  TEST_ASSERT_EQUAL(-1, voice_wifi_selector_tick_link(&selector, settings.wifi,
+      false, false, 0, 110001));
+  TEST_ASSERT_TRUE(voice_wifi_waiting_for_dhcp(true, UINT32_MAX - 100, 100));
+  TEST_ASSERT_FALSE(voice_wifi_waiting_for_dhcp(true, UINT32_MAX - 100, 30000));
+}
+
 static void test_wraparound_and_no_profiles(void) {
   TEST_ASSERT_EQUAL(0, tick(false, UINT32_MAX - 1000));
   TEST_ASSERT_EQUAL(-1, tick(false, 1000));
@@ -118,6 +152,8 @@ int main(void) {
   RUN_TEST(test_factory_reset_clears_all_credentials_and_restores_defaults);
   RUN_TEST(test_rotation_skips_empty_slots_and_bounds_attempts);
   RUN_TEST(test_connected_network_is_sticky_then_retried_before_rotation);
+  RUN_TEST(test_association_gets_independent_bounded_dhcp_window);
+  RUN_TEST(test_dhcp_recovery_does_not_disconnect_or_extend_unboundedly);
   RUN_TEST(test_wraparound_and_no_profiles);
   RUN_TEST(test_blank_password_preserves_only_same_network);
   RUN_TEST(test_delete_network_and_explicit_open);

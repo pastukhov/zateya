@@ -59,6 +59,18 @@ int voice_wifi_selector_tick(voice_wifi_selector_t *s,
   return -1;
 }
 
+bool voice_wifi_waiting_for_dhcp(bool associated, uint32_t associated_ms, uint32_t now_ms) {
+  return associated && (int32_t)(now_ms - associated_ms) < (int32_t)VOICE_WIFI_DHCP_WAIT_MS;
+}
+
+int voice_wifi_selector_tick_link(voice_wifi_selector_t *s,
+    const voice_wifi_profile_t profiles[VOICE_WIFI_PROFILE_COUNT], bool connected,
+    bool associated, uint32_t associated_ms, uint32_t now_ms) {
+  if (!connected && voice_wifi_waiting_for_dhcp(associated, associated_ms, now_ms))
+    return -1;
+  return voice_wifi_selector_tick(s, profiles, connected, now_ms);
+}
+
 bool voice_wifi_portal_tick(voice_wifi_portal_t *p, bool key_down, bool busy, uint32_t now_ms) {
   if (p->active && (uint32_t)(now_ms - p->opened_ms) >= 300000U) p->active = false;
   if (!key_down || busy) {
