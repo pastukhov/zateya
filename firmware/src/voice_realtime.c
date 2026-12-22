@@ -41,6 +41,7 @@ static TaskHandle_t worker_task;
 static atomic_int state;
 static atomic_bool running, cancelled;
 static bool automatic_session;
+static atomic_bool test_session, test_end_requested;
 static atomic_uint generation, last_tx_ms, last_dma_ms;
 static atomic_bool has_dma_write;
 typedef struct {
@@ -181,6 +182,7 @@ static size_t input_samples(void) {
 }
 
 bool voice_realtime_mic_muted(void) {
+  if (atomic_load(&test_session)) return false;
   voice_realtime_state_t current = voice_realtime_state();
   bool duplex = current == VOICE_REALTIME_LISTENING || current == VOICE_REALTIME_SPEAKING;
   bool has_written = atomic_load(&has_dma_write);
@@ -195,12 +197,16 @@ bool voice_realtime_send(const int16_t *pcm, size_t samples, bool captured_muted
     return false;
   /* A capture tick can race the wake/ready boundary. Its sample count remains
    * authoritative, and the worker also checks this tag before transmission. */
-  if (samples != input_samples()) return true;
+  bool testing = atomic_load(&test_session);
+  if (testing && (samples != VOICE_REALTIME_SAMPLES || atomic_load(&test_end_requested)))
+    return false;
+  if (samples != input_samples()) return !testing;
   queued_frame->samples = samples;
   memcpy(queued_frame->pcm, pcm, samples * sizeof(int16_t));
-  queued_frame->muted = voice_mic_control_frame(queued_frame->pcm, samples,
+  queued_frame->muted = !testing && voice_mic_control_frame(queued_frame->pcm, samples,
       samples == VOICE_REALTIME_SAMPLES, captured_muted, voice_realtime_mic_muted());
   if (xQueueSend(tx, queued_frame, 0) != pdTRUE) {
+    if (testing) return false;
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     if ((uint32_t)(now - atomic_load(&last_tx_ms)) >= TX_STALL_MS)
       return failed(VOICE_REALTIME_ERR_TX_QUEUE, uxQueueMessagesWaiting(tx));
@@ -311,6 +317,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
   size_t pong_length = 0;
   bool pong_pending = false, clear_pending = false;
   bool standby_seen = false;
+  bool testing = atomic_load(&test_session), test_end_sent = false;
   bool paused_pending = false, paused_sent = false, sending_paused = false;
   unsigned clear_position = 0, last_report = 0;
   int64_t next_report = 0, last_progress = 0;
@@ -325,7 +332,8 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
 
     /* Consume incoming data first, even when a write is stalled. */
     bool tx_waiting = voice_ws_tx_pending(out) || uxQueueMessagesWaiting(tx) ||
-                      paused_pending || clear_pending || pong_pending;
+                      paused_pending || clear_pending || pong_pending ||
+                      (testing && atomic_load(&test_end_requested) && !test_end_sent);
     int available = esp_transport_poll_read(ws, tx_waiting ? 2 : 10);
     if (available < 0) return failed(VOICE_REALTIME_ERR_POLL, available);
     if (available > 0) {
@@ -417,7 +425,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
         outgoing_opcode = WS_TRANSPORT_OPCODES_PONG;
         prepared = begin_frame(out, outgoing_opcode, pong, pong_length);
         pong_pending = false;
-      } else if (active() && position != last_report && position > 0 &&
+      } else if (!testing && active() && position != last_report && position > 0 &&
                  esp_timer_get_time() >= next_report) {
         int size = snprintf(frame, sizeof(frame), "played:%u", position);
         outgoing_opcode = WS_TRANSPORT_OPCODES_TEXT;
@@ -427,12 +435,17 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
       } else if (input_samples() && xQueueReceive(tx, worker_frame, 0) == pdTRUE) {
         /* A tardy producer can enqueue a pre-wake frame after either reset. */
         if (worker_frame->samples != input_samples()) continue;
-        outgoing_muted = voice_mic_control_frame(worker_frame->pcm, worker_frame->samples,
+        outgoing_muted = !testing && voice_mic_control_frame(worker_frame->pcm, worker_frame->samples,
             worker_frame->samples == VOICE_REALTIME_SAMPLES,
             worker_frame->muted, voice_realtime_mic_muted());
         outgoing_opcode = WS_TRANSPORT_OPCODES_BINARY;
         prepared = begin_frame(out, outgoing_opcode, worker_frame->pcm,
                                worker_frame->samples * sizeof(int16_t));
+      } else if (testing && active() && atomic_load(&test_end_requested) && !test_end_sent &&
+                 uxQueueMessagesWaiting(tx) == 0) {
+        outgoing_opcode = WS_TRANSPORT_OPCODES_TEXT;
+        prepared = begin_frame(out, outgoing_opcode, "end", 3);
+        test_end_sent = prepared;
       }
       if (!prepared) continue;
       last_progress = esp_timer_get_time();
@@ -493,7 +506,7 @@ static void run_session(void) {
     /* ESP-IDF's upgrade error log can include request headers. */
     esp_log_level_set("transport_ws", ESP_LOG_NONE);
     esp_transport_ws_config_t config = {
-      .ws_path = "/api/voice/realtime",
+      .ws_path = atomic_load(&test_session) ? "/api/voice/audio-test" : "/api/voice/realtime",
       .headers = headers,
       .propagate_control_frames = true,
     };
@@ -539,6 +552,8 @@ static void run_session(void) {
   clear_audio();
   xQueueReset(tx);
   diag_finish();
+  atomic_store(&test_end_requested, false);
+  atomic_store(&test_session, false);
   atomic_store(&running, false);
 }
 
@@ -550,7 +565,7 @@ static void worker(void *arg) {
   }
 }
 
-bool voice_realtime_start(const voice_settings_t *settings, bool automatic) {
+static bool start_session(const voice_settings_t *settings, bool automatic, bool testing) {
   if (atomic_load(&running)) return false;
   portENTER_CRITICAL(&diag_lock);
   memset(&diag, 0, sizeof(diag));
@@ -615,6 +630,8 @@ bool voice_realtime_start(const voice_settings_t *settings, bool automatic) {
   xQueueReset(tx);
   clear_audio();
   automatic_session = automatic;
+  atomic_store(&test_session, testing);
+  atomic_store(&test_end_requested, false);
   atomic_store(&has_dma_write, false);
   snprintf(headers, sizeof(headers), "Authorization: Bearer %s\r\nX-Device-Id: %s\r\n%s",
            settings->device_token, settings->device_id, automatic ? "X-Zateya-Wake: 1\r\n" : "");
@@ -624,6 +641,19 @@ bool voice_realtime_start(const voice_settings_t *settings, bool automatic) {
   reset_playback(false);
   xTaskNotifyGive(worker_task);
   return true;
+}
+
+bool voice_realtime_start(const voice_settings_t *settings, bool automatic) {
+  return start_session(settings, automatic, false);
+}
+
+bool voice_realtime_test_start(const voice_settings_t *settings) {
+  return start_session(settings, false, true);
+}
+
+void voice_realtime_test_end(void) {
+  if (atomic_load(&test_session) && atomic_load(&running))
+    atomic_store(&test_end_requested, true);
 }
 
 void voice_realtime_stop(void) {

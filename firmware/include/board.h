@@ -10,6 +10,8 @@
 void board_ui_init(void);
 #ifdef VOICE_BOARD_CORES3_LITE
 bool board_ui_realtime_tap(void);
+bool board_ui_realtime_stop_tap(void);
+bool board_ui_audio_test_tap(void);
 void board_ui_realtime_status(int status, bool available, bool automatic);
 bool board_ui_realtime_touched(void);
 bool board_ui_realtime_eligible(void);

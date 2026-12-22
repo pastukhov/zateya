@@ -75,7 +75,7 @@ server {
         proxy_send_timeout 3s;
     }
     # The semantic worker verifies credentials with backend before accepting.
-    location = /api/voice/realtime {
+    location ~ "^/api/voice/(realtime|audio-test)$" {
         if ($request_method != GET) { return 405; }
         if ($http_upgrade !~* "^websocket$") { return 426; }
         if ($args != "") { return 400; }

@@ -116,7 +116,7 @@ static void realtime_requires_explicit_tap_and_stops_on_tap(void) {
   TEST_ASSERT_FALSE(ui.shade);
   context.realtime_active = true;
   touch(&ui, 1, 160, 195, 300, context);
-  TEST_ASSERT_EQUAL(RECORDER_UI_REALTIME, touch(&ui, 0, 0, 0, 380, context));
+  TEST_ASSERT_EQUAL(RECORDER_UI_REALTIME_STOP, touch(&ui, 0, 0, 0, 380, context));
 }
 
 static void realtime_stop_contact_cannot_reopen_closed_session(void) {
@@ -130,21 +130,83 @@ static void realtime_stop_contact_cannot_reopen_closed_session(void) {
   TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 180, context));
 }
 
-static void powered_standby_touch_stops_without_dictation_and_shade_opens(void) {
+static void realtime_stop_requires_complete_tap_inside_button(void) {
   recorder_ui_t ui;
   recorder_ui_init(&ui);
   recorder_touch_context_t context = core;
   context.realtime_active = true;
-  context.realtime_automatic = true;
-  touch(&ui, 1, RECORDER_CORE_ICON_X, RECORDER_CORE_ICON_Y, 100, context);
-  context.realtime_active = false;
+
+  touch(&ui, 1, 160, 112, 100, context);
   TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 150, context));
+
+  touch(&ui, 1, 160, 195, 200, context);
+  touch(&ui, 1, 160, 220, 220, context);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 250, context));
+
+  touch(&ui, 1, 160, 195, 300, context);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 800, context));
+
+  touch(&ui, 1, 160, 195, 900, context);
+  touch(&ui, 2, 160, 195, 925, context);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 950, context));
+
+  touch(&ui, 1, 160, 12, 1000, context);
+  touch(&ui, 1, 160, 65, 1050, context);
+  TEST_ASSERT_FALSE(ui.shade);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 1100, context));
+
+  touch(&ui, 1, 160, 195, 1200, context);
+  TEST_ASSERT_EQUAL(RECORDER_UI_REALTIME_STOP, touch(&ui, 0, 0, 0, 1270, context));
+}
+
+static void powered_standby_keeps_listening_and_shade_actions_are_explicit(void) {
+  recorder_ui_t ui;
+  recorder_ui_init(&ui);
+  recorder_touch_context_t context = core;
   context.realtime_active = true;
+  context.realtime_standby = true;
+  context.realtime_available = true;
+  context.audio_test_available = true;
+  context.settings_allowed = false;
+
+  touch(&ui, 1, RECORDER_CORE_ICON_X, RECORDER_CORE_ICON_Y, 100, context);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 150, context));
   touch(&ui, 1, 160, 12, 200, context);
-  context.realtime_active = false;
   touch(&ui, 1, 160, 65, 250, context);
   TEST_ASSERT_TRUE(ui.shade);
   TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 300, context));
+
+  touch(&ui, 1, 60, 209, 400, context);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 450, context));
+  TEST_ASSERT_TRUE(ui.shade);
+
+  touch(&ui, 1, 50, 180, 500, context);
+  TEST_ASSERT_EQUAL(RECORDER_UI_WAKE_TOGGLE, touch(&ui, 0, 0, 0, 550, context));
+  TEST_ASSERT_TRUE(ui.shade);
+
+  touch(&ui, 1, 160, 209, 600, context);
+  TEST_ASSERT_EQUAL(RECORDER_UI_AUDIO_TEST, touch(&ui, 0, 0, 0, 650, context));
+  TEST_ASSERT_FALSE(ui.shade);
+
+  ui.shade = true;
+  touch(&ui, 1, 260, 209, 700, context);
+  TEST_ASSERT_EQUAL(RECORDER_UI_REALTIME, touch(&ui, 0, 0, 0, 750, context));
+  TEST_ASSERT_FALSE(ui.shade);
+}
+
+static void audio_test_is_available_without_network(void) {
+  recorder_ui_t ui;
+  recorder_ui_init(&ui);
+  recorder_touch_context_t context = core;
+  context.audio_test_available = true;
+  context.realtime_available = false;
+  ui.shade = true;
+  touch(&ui, 1, 260, 209, 100, context);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 150, context));
+  TEST_ASSERT_TRUE(ui.shade);
+  touch(&ui, 1, 160, 209, 200, context);
+  TEST_ASSERT_EQUAL(RECORDER_UI_AUDIO_TEST, touch(&ui, 0, 0, 0, 250, context));
+  TEST_ASSERT_FALSE(ui.shade);
 }
 
 static void powered_dialog_touch_latches_until_power_changes(void) {
@@ -329,7 +391,9 @@ int main(void) {
   RUN_TEST(core_shade_swallows_contact_and_wifi_requires_explicit_tap);
   RUN_TEST(realtime_requires_explicit_tap_and_stops_on_tap);
   RUN_TEST(realtime_stop_contact_cannot_reopen_closed_session);
-  RUN_TEST(powered_standby_touch_stops_without_dictation_and_shade_opens);
+  RUN_TEST(realtime_stop_requires_complete_tap_inside_button);
+  RUN_TEST(powered_standby_keeps_listening_and_shade_actions_are_explicit);
+  RUN_TEST(audio_test_is_available_without_network);
   RUN_TEST(powered_dialog_touch_latches_until_power_changes);
   RUN_TEST(powered_dialog_completion_and_failure_release_service_window);
   RUN_TEST(core_slider_previews_then_saves_one_level);
