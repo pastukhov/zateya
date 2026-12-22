@@ -8,6 +8,7 @@ from collections import deque
 
 from starlette.websockets import WebSocketDisconnect
 
+from .echo_filter import EchoFilter
 from .knowledge.retrieval import VaultRetrieval
 
 logger = logging.getLogger("uvicorn.error.realtime")
@@ -15,6 +16,9 @@ logger = logging.getLogger("uvicorn.error.realtime")
 MAX_OUTPUT_TOKENS = 1024
 RESERVATION = 128000 * 32 + MAX_OUTPUT_TOKENS * 64
 FRAME_BYTES = 960
+FRAME_SECONDS = 0.020
+# Includes a short device playback buffer and delay before VAD reports speech.
+PLAYOUT_TAIL_SECONDS = 0.200
 MAX_BACKLOG_BYTES = 48_000 * 60  # At most one minute of server-side audio.
 PCM_FORMAT = {"type": "audio/pcm", "rate": 24000}
 
@@ -79,7 +83,11 @@ async def bridge(device, provider, budget, vault):
 
     stage = "session_created"
     outcome = "error"
+    echo = EchoFilter()
     input_frames = output_frames = 0
+    speech_started_during_playback = 0
+    playout_until = 0.0
+    sending_pcm = False
     reservation = None
     response_id = None
     interrupted = False
@@ -127,9 +135,13 @@ async def bridge(device, provider, budget, vault):
         wake_sender.set()
 
     async def send_audio():
-        nonlocal queued_bytes, last_activity, output_frames
+        nonlocal queued_bytes, last_activity, output_frames, playout_until, sending_pcm
+        next_frame_at = 0.0
         while True:
             await wake_sender.wait()
+            remaining = next_frame_at - time.monotonic()
+            if remaining > 0:
+                await asyncio.sleep(remaining)
             async with device_send_lock:
                 if not outgoing:
                     wake_sender.clear()
@@ -139,17 +151,36 @@ async def bridge(device, provider, budget, vault):
                     await device.send_text(frame)
                 else:
                     queued_bytes -= len(frame)
-                    await device.send_bytes(frame)
+                    started = time.monotonic()
+                    sending_pcm = True
+                    try:
+                        await device.send_bytes(frame)
+                    finally:
+                        sending_pcm = False
+                    finished = time.monotonic()
+                    echo.reference(frame)
                     output_frames += 1
-                    last_activity = time.monotonic()
-            # Never catch up by bursting frames after a stalled device send.
-            await asyncio.sleep(0.020)
+                    last_activity = finished
+                    playout_until = finished + PLAYOUT_TAIL_SECONDS
+                    # Measure the frame period from the start of the send,
+                    # so normal transport latency is part of the 20 ms period.
+                    if started - next_frame_at < 0.005:
+                        # Small scheduling jitter must not accumulate into
+                        # an ever-growing playback delay.
+                        next_frame_at += FRAME_SECONDS
+                    else:
+                        next_frame_at = started + FRAME_SECONDS
+                    if finished >= next_frame_at:
+                        # A stalled send has missed its slot. Resume on a new
+                        # clock boundary instead of emitting a catch-up burst.
+                        next_frame_at = finished + FRAME_SECONDS
 
     def discard_audio():
-        nonlocal queued_bytes
+        nonlocal queued_bytes, playout_until
         outgoing.clear()
         partial.clear()
         queued_bytes = 0
+        playout_until = 0.0
 
 
     async def create_response(*, tools_allowed=True):
@@ -218,7 +249,7 @@ async def bridge(device, provider, budget, vault):
                         raise RealtimeBridgeError("Invalid PCM packet")
                     if budget.expired():
                         raise RealtimeBridgeError("Realtime budget expired")
-                    await send("input_audio_buffer.append", audio=base64.b64encode(pcm).decode("ascii"))
+                    await send("input_audio_buffer.append", audio=base64.b64encode(echo.filter(pcm)).decode("ascii"))
                     input_frames += 1
                 elif command.startswith("played:"):
                     value = command.removeprefix("played:")
@@ -245,12 +276,15 @@ async def bridge(device, provider, budget, vault):
             if kind == "error":
                 raise RealtimeBridgeError("Realtime provider rejected an event")
             if kind == "input_audio_buffer.speech_started":
+                if sending_pcm or time.monotonic() < playout_until:
+                    speech_started_during_playback += 1
                 pending_turn = False
                 last_activity = time.monotonic()
                 speech_active = True
                 stage = "speech_started"
                 discard_audio()
                 await device_text("clear")
+                playout_until = 0.0
                 interrupted = True
                 if audio_item and clear_report is None:
                     clear_report = asyncio.create_task(asyncio.sleep(0.25))
@@ -375,6 +409,8 @@ async def bridge(device, provider, budget, vault):
         if provider_task is not None:
             provider_task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        logger.info("Realtime bridge ended outcome=%s stage=%s input_frames=%d output_frames=%d",
-                    outcome, stage, input_frames, output_frames)
+        logger.info("Realtime bridge ended outcome=%s stage=%s input_frames=%d output_frames=%d "
+                    "speech_started_during_playback=%d echo_suppressed=%d",
+                    outcome, stage, input_frames, output_frames,
+                    speech_started_during_playback, echo.suppressed)
         # Without a verified response completion the full reservation stays charged.

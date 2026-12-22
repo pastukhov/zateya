@@ -24,3 +24,6 @@ websockets==15.0.1
 
 # Local Russian wake detection, loaded only by the Realtime service.
 vosk==0.3.45
+
+# Delay-tolerant matching of speaker reference to microphone PCM.
+numpy==2.5.5

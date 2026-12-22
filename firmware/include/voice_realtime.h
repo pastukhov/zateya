@@ -60,6 +60,8 @@ typedef struct {
   uint32_t tx_frames;
   uint32_t tx_dropped;
   uint32_t rx_frames;
+  uint32_t rx_rebuffers;
+  uint32_t clears;
   uint32_t played_frames;
   uint32_t ready_ms;
   uint32_t elapsed_ms;

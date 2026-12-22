@@ -47,6 +47,8 @@ static bool make_codecs(i2c_master_bus_handle_t bus, board_audio_codecs_t *codec
 
 static const char *TAG = "audio_cores3_lite";
 static const int SPEECH_VOLUME = 95;
+#define AUDIO_DMA_SAMPLES 160
+#define AUDIO_DMA_DESCRIPTORS 12
 static board_audio_codecs_t s_codecs;
 static const audio_codec_data_if_t *s_data;
 static i2s_chan_handle_t s_tx;
@@ -84,8 +86,8 @@ esp_err_t audio_capture_init(const audio_capture_config_t *config) {
     if (err != ESP_OK) goto fail;
 
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(BOARD_I2S_PORT, I2S_ROLE_MASTER);
-    chan_cfg.dma_desc_num = 8;
-    chan_cfg.dma_frame_num = 512;
+    chan_cfg.dma_desc_num = AUDIO_DMA_DESCRIPTORS;
+    chan_cfg.dma_frame_num = AUDIO_DMA_SAMPLES;
     chan_cfg.auto_clear_after_cb = true;
     err = i2s_new_channel(&chan_cfg, &s_tx, &s_rx);
     if (err != ESP_OK) goto fail;
@@ -309,8 +311,8 @@ void audio_realtime_clear(void) {
     if (!s_duplex) return;
     /* Mute the queued DMA contents before restarting the transmitter. */
     if (i2s_channel_disable(s_tx) != ESP_OK) return;
-    static const int16_t silence[512] = {0};
-    for (unsigned i = 0; i < 16; ++i) {
+    static const int16_t silence[AUDIO_DMA_SAMPLES] = {0};
+    for (unsigned i = 0; i < AUDIO_DMA_DESCRIPTORS; ++i) {
         size_t loaded = 0;
         if (i2s_channel_preload_data(s_tx, silence, sizeof(silence), &loaded) != ESP_OK ||
             loaded != sizeof(silence)) break;
