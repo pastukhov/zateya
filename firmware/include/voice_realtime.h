@@ -20,3 +20,49 @@ bool voice_realtime_send(const int16_t *pcm);
 bool voice_realtime_receive(int16_t *pcm);
 uint32_t voice_realtime_clear_generation(void);
 void voice_realtime_played(uint32_t generation);
+
+typedef enum {
+  VOICE_REALTIME_ERR_NONE,
+  VOICE_REALTIME_ERR_TLS_CLOCK,
+  VOICE_REALTIME_ERR_SETTINGS,
+  VOICE_REALTIME_ERR_QUEUE_ALLOC,
+  VOICE_REALTIME_ERR_TASK_CREATE,
+  VOICE_REALTIME_ERR_TRANSPORT_ALLOC,
+  VOICE_REALTIME_ERR_TRANSPORT_CONFIG,
+  VOICE_REALTIME_ERR_CONNECT,
+  VOICE_REALTIME_ERR_UPGRADE,
+  VOICE_REALTIME_ERR_READY_TIMEOUT,
+  VOICE_REALTIME_ERR_TX_QUEUE,
+  VOICE_REALTIME_ERR_TX_WRITE,
+  VOICE_REALTIME_ERR_POLL,
+  VOICE_REALTIME_ERR_RX_READ,
+  VOICE_REALTIME_ERR_RX_PARTIAL,
+  VOICE_REALTIME_ERR_RX_FORMAT,
+  VOICE_REALTIME_ERR_RX_QUEUE,
+  VOICE_REALTIME_ERR_PEER_CLOSE,
+  VOICE_REALTIME_ERR_SERVER,
+  VOICE_REALTIME_ERR_PONG,
+  VOICE_REALTIME_ERR_PLAYED_REPORT,
+  VOICE_REALTIME_ERR_AUDIO_START,
+  VOICE_REALTIME_ERR_AUDIO_SEND,
+  VOICE_REALTIME_ERR_AUDIO_WRITE
+} voice_realtime_error_t;
+
+/* Session-local counters retained until the next start. No user content. */
+typedef struct {
+  voice_realtime_error_t error;
+  int detail;
+  int upgrade_status;
+  uint32_t tx_queued;
+  uint32_t tx_frames;
+  uint32_t tx_dropped;
+  uint32_t rx_frames;
+  uint32_t played_frames;
+  uint32_t ready_ms;
+  uint32_t elapsed_ms;
+  bool ready;
+} voice_realtime_diagnostics_t;
+
+void voice_realtime_note_error(voice_realtime_error_t error, int detail);
+voice_realtime_diagnostics_t voice_realtime_diagnostics(void);
+const char *voice_realtime_error_name(voice_realtime_error_t error);

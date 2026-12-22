@@ -1515,8 +1515,12 @@ static bool realtime_tick(void) {
         status == VOICE_REALTIME_IDLE || failed;
     if (!stop && (status == VOICE_REALTIME_LISTENING || status == VOICE_REALTIME_SPEAKING)) {
       if (!realtime_audio) {
-        realtime_audio = audio_realtime_start() == ESP_OK;
-        if (!realtime_audio) failed = stop = true;
+        esp_err_t started = audio_realtime_start();
+        realtime_audio = started == ESP_OK;
+        if (!realtime_audio) {
+          voice_realtime_note_error(VOICE_REALTIME_ERR_AUDIO_START, started);
+          failed = stop = true;
+        }
       }
       if (realtime_audio) {
         uint32_t generation = voice_realtime_clear_generation();
@@ -1526,15 +1530,22 @@ static bool realtime_tick(void) {
         }
         if (voice_realtime_receive(realtime_output)) {
           realtime_progress = true;
-          if (audio_realtime_write(realtime_output, 480) == ESP_OK)
+          esp_err_t written = audio_realtime_write(realtime_output, 480);
+          if (written == ESP_OK) {
             voice_realtime_played(realtime_generation);
-          else failed = stop = true;
+          } else {
+            voice_realtime_note_error(VOICE_REALTIME_ERR_AUDIO_WRITE, written);
+            failed = stop = true;
+          }
         }
         realtime_used += audio_capture_read((uint8_t *)realtime_input + realtime_used,
             sizeof(realtime_input) - realtime_used, 0);
         if (realtime_used == sizeof(realtime_input)) {
           realtime_progress = true;
-          if (!voice_realtime_send(realtime_input)) failed = stop = true;
+          if (!voice_realtime_send(realtime_input)) {
+            voice_realtime_note_error(VOICE_REALTIME_ERR_AUDIO_SEND, 0);
+            failed = stop = true;
+          }
           realtime_used = 0;
         }
       }
