@@ -8,6 +8,8 @@ from pathlib import Path
 import secrets
 import sqlite3
 import time
+import tempfile
+from types import SimpleNamespace
 
 MODEL = 'gpt-realtime-2.1'
 RATE = 24000
@@ -42,9 +44,34 @@ def _shared_budget(path):
     return Budget(path.parent / 'unused-vault', path, 100_000_000, None)
 
 
+def _synthetic_retrieval(question):
+    """Retrieve cited evidence from a temporary, exclusively synthetic corpus."""
+    from backend.src.voice_gateway.answers import resolve_citation
+    from backend.src.voice_gateway.knowledge.retrieval import VaultRetrieval
+
+    with tempfile.TemporaryDirectory(prefix="realtime-fixture-") as directory:
+        vault = Path(directory)
+        (vault / "Встреча.md").write_text(
+            "# Встреча\n\nРешили провести встречу в пятницу.\n", encoding="utf-8")
+        (vault / "Черновик.md").write_text(
+            "# Черновик\n\nПредлагали встречу в четверг.\n", encoding="utf-8")
+        context = VaultRetrieval(vault).search(question)
+        citations = []
+        for page in context["retrieved_pages"]:
+            for citation in page["quotes"]:
+                resolved = resolve_citation(SimpleNamespace(ref=citation["id"]), context)
+                if resolved is None or resolved[1] not in (vault / resolved[0]["path"]).read_text(encoding="utf-8"):
+                    raise RuntimeError("Invalid synthetic citation")
+                citations.append({"path": page["path"], "ref": citation["id"], "quote": resolved[1]})
+        return {"question": question, "citations": citations, "citation_verified": bool(citations)}
+
+
 class Emulator:
     """Provider-shaped event stream. Echoes fixture bytes, never performs speech inference."""
-    def __init__(self):
+    def __init__(self, retrieval=False):
+        self.retrieval = retrieval
+        self.tool_output = None
+        self.pending_pcm = None
         self.events = asyncio.Queue()
         self.buffer = bytearray()
         self.producer = None
@@ -55,10 +82,31 @@ class Emulator:
         kind = event['type']
         if kind == 'input_audio_buffer.append':
             self.buffer.extend(base64.b64decode(event['audio']))
+        elif kind == 'conversation.item.create':
+            item = event["item"]
+            if item["type"] != "function_call_output" or item["call_id"] != "fixture-search":
+                raise ValueError("Unexpected tool output")
+            self.tool_output = json.loads(item["output"])
         elif kind == 'response.create':
+            if self.pending_pcm is not None:
+                if not self.tool_output or not self.tool_output["citation_verified"]:
+                    raise RuntimeError("Missing validated tool output")
+                self.producer = asyncio.create_task(self._respond(self.pending_pcm))
+                self.pending_pcm = None
+                return
             self.turn += 1
-            self.producer = asyncio.create_task(self._respond(bytes(self.buffer)))
+            pcm = bytes(self.buffer)
             self.buffer.clear()
+            if self.retrieval and self.turn == 2:
+                self.pending_pcm = pcm
+                await self.events.put({
+                    "type": "response.function_call_arguments.done",
+                    "name": "search_vault",
+                    "call_id": "fixture-search",
+                    "arguments": json.dumps({"question": "Когда встреча?"}),
+                })
+                return
+            self.producer = asyncio.create_task(self._respond(pcm))
         elif kind == 'response.cancel':
             self.producer.cancel()
             await asyncio.gather(self.producer, return_exceptions=True)
@@ -86,9 +134,9 @@ class Emulator:
 
 
 @asynccontextmanager
-async def _provider(live, api_key, connect):
+async def _provider(live, api_key, connect, retrieval=False):
     if not live:
-        emulator = Emulator()
+        emulator = Emulator(retrieval)
         try:
             yield emulator
         finally:
@@ -177,6 +225,17 @@ async def _bridge(ws, provider, fixture, report):
             kind = event['type']
             if kind == 'error':
                 raise RuntimeError('Realtime provider error')
+            if kind == 'response.function_call_arguments.done' and isinstance(provider, Emulator) and provider.retrieval:
+                if event["name"] != "search_vault" or turns != 2 or "retrieval" in report:
+                    raise RuntimeError("Unexpected synthetic function call")
+                arguments = json.loads(event["arguments"])
+                evidence = await asyncio.to_thread(_synthetic_retrieval, arguments["question"])
+                report["retrieval"] = evidence
+                await send("conversation.item.create", item={
+                    "type": "function_call_output", "call_id": event["call_id"],
+                    "output": json.dumps(evidence, ensure_ascii=False),
+                })
+                await send("response.create", response={"output_modalities": ["audio"]})
             if kind == 'response.output_audio.delta':
                 if cancelled:
                     continue
@@ -236,9 +295,11 @@ async def _virtual_client(ws, pcm):
 
 
 async def run_realtime(pcm: bytes, *, live=False, api_key=None, ledger_path=None,
-                       synthetic_pcm=False):
+                       synthetic_pcm=False, retrieval=False):
     """Run isolated loopback duplex test; live requires approved synthetic fixtures and ledger."""
     _pcm(pcm)
+    if live and retrieval:
+        raise ValueError("Synthetic retrieval is available only in the emulator")
     if live and (not api_key or not synthetic_pcm):
         raise ValueError('Live requires an explicit key and synthetic PCM confirmation')
     budget_context = _shared_budget(ledger_path) if live else nullcontext()
@@ -264,7 +325,7 @@ async def run_realtime(pcm: bytes, *, live=False, api_key=None, ledger_path=None
                 return
             claimed = True
             try:
-                async with _provider(live, api_key, connect) as provider:
+                async with _provider(live, api_key, connect, retrieval) as provider:
                     # Reserve once, after handshake but before the first billable audio.
                     if budget:
                         reservation, stop = budget.reserve(RESERVATION)
@@ -284,6 +345,8 @@ async def run_realtime(pcm: bytes, *, live=False, api_key=None, ledger_path=None
                     await _virtual_client(ws, pcm)
                 if await outcome:
                     raise RuntimeError('Realtime session failed')
+        if retrieval and not report.get('retrieval', {}).get('citation_verified'):
+            raise RuntimeError("Synthetic retrieval did not complete")
         report['elapsed_ms'] = round((time.monotonic() - started) * 1000)
         usage = report.pop('_usage')
         if budget:

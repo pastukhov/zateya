@@ -6,6 +6,7 @@ O_NOFOLLOW. Retrieval is lexical evidence selection, never an intent classifier.
 from __future__ import annotations
 
 import hashlib
+from difflib import get_close_matches
 from itertools import islice
 import os
 import re
@@ -47,10 +48,12 @@ class VaultRetrieval:
         self.max_results,self.max_context_chars=max_results,max_context_chars
         self.max_scan_seconds=max_scan_seconds
 
-    def search(self,question,prior=None):
+    def search(self,question,prior=None,*,expanded=False):
         start=time.monotonic(); query=set(terms(question)); old=set(terms((prior or {}).get('question','')))
-        prior_paths=set((prior or {}).get('paths',[])[:8]); candidates=[]
-        scanned=0;total=0;entries=0;truncated=False;skipped=0;documents={}
+        prior_paths=set((prior or {}).get('paths',[])[:8])
+        statuses = {}
+        by_name = {}
+        scanned=0;total=0;entries=0;truncated=False;skipped=0;documents={};headlines={};bodies={};categories={}
         for folder,dirs,files,descriptor in os.fwalk(self.vault,follow_symlinks=False):
             entries+=len(dirs)
             if entries>20000 or time.monotonic()-start>self.max_scan_seconds:
@@ -83,8 +86,15 @@ class VaultRetrieval:
                 title=Path(name).stem;aliases=[]
                 if text.startswith('---\n') and '\n---\n' in text[:8192]:
                     try:
-                        meta=yaml.safe_load(text[4:].split('\n---\n',1)[0])
+                        frontmatter=text[4:].split('\n---\n',1)[0]
+                        frontmatter=frontmatter.replace('<!-- site-private:start -->','').replace('<!-- site-private:end -->','')
+                        meta=yaml.safe_load(frontmatter)
                         if isinstance(meta,dict):
+                            if isinstance(meta.get('status'), str):
+                                statuses[relative] = meta['status'].casefold()
+                            category=meta.get('category',[])
+                            if isinstance(category,str):category=[category]
+                            if isinstance(category,list):categories[relative]=[x for x in category[:20] if isinstance(x,str)]
                             if isinstance(meta.get('title'),str):title=meta['title'][:200]
                             values=meta.get('aliases',[])
                             if isinstance(values,str):values=[values]
@@ -94,47 +104,118 @@ class VaultRetrieval:
                     heading=re.search(r'(?m)^# ([^\n]+)',text)
                     if heading:title=heading[1][:200]
                 headline=set(terms(title+' '+Path(name).stem+' '+' '.join(aliases)))
-                body=set(terms(text)); direct=12*len(query & headline)+2*len(query & body)
-                score=direct+.35*len(old & body)+(2 if relative in prior_paths else 0)
-                record=(score,direct,relative,title,text,hashlib.sha256(raw).hexdigest())
+                body=set(terms(text))
+                record=(0,0,relative,title,text,hashlib.sha256(raw).hexdigest())
+                by_name.setdefault(name, []).append(relative)
                 documents[relative]=record
-                if score:candidates.append(record)
+                headlines[relative]=headline; bodies[relative]=body
             if truncated and (scanned>=self.max_files or entries>20000 or total>=self.max_total_bytes or time.monotonic()-start>self.max_scan_seconds):break
-        # One-hop topic references only to files already safely scanned. They
-        # remain read-only and rank below direct current-question matches.
-        included={item[2] for item in candidates};neighbors=0
-        for item in sorted(candidates,key=lambda p:(-p[1],p[2]))[:3]:
-            if not item[1]:continue
-            for match in islice(re.finditer(r"\[\[([^]\n]+)\]\]",item[4]),20):
-                target=match[1].split('|',1)[0].split('#',1)[0]
-                if not target or Path(target).is_absolute() or '..' in Path(target).parts:continue
-                target=target if target.endswith('.md') else target+'.md'
-                paths=[target,(Path(item[2]).parent/target).as_posix()]
-                selected=next((path for path in paths if path in documents),None)
-                if selected is None:
-                    matches=[path for path in documents if Path(path).name==Path(target).name]
-                    selected=matches[0] if len(matches)==1 else None
-                if selected and selected not in included and neighbors<4:
-                    record=documents[selected]
-                    candidates.append((.5,0,*record[2:]));included.add(selected);neighbors+=1
+        # Correct only unrecognized words to unambiguous nearby indexed terms.
+        vocabulary=set().union(*headlines.values()) if headlines else set()
+        for word in sorted(query-vocabulary)[:24]:
+            if time.monotonic()-start>self.max_scan_seconds:break
+            if not 5<=len(word)<=40:continue
+            matches=get_close_matches(word, sorted(v for v in vocabulary if abs(len(v)-len(word))<=2 and v[0]==word[0])[:5000], n=2, cutoff=.77 if expanded else .82)
+            if len(matches)==1:
+                query.add(matches[0])
+        decision_question=bool(re.search(r'заплан|решил|выбр|последовательност|порядок|порядке|принят|решени|окончательн|основн',question.casefold()))
+        # Explicit follow-up about a decision borrows the previous search terms.
+        contextual=bool(old and (re.search(r'\b(них|там|этот|этой|него|последовательности|порядке)\b',question.casefold())))
+        wanted=query | (old if contextual else set())
+        candidates=[]
+        for path,record in documents.items():
+            direct=12*len(query & headlines[path])+2*len(query & bodies[path])
+            score=direct+(.35 if not contextual else 3)*len(old & bodies[path])
+            if path in prior_paths:score+=2
+            if not score:
+                continue
+            if decision_question and direct:
+                status = statuses.get(path)
+                if status in ('approved', 'confirmed', 'accepted', 'final'):
+                    score += 8
+                elif status in ('draft', 'superseded', 'archived'):
+                    score *= .75
+                elif re.search(r'(?im)^#{1,6} (?:принятое решение|окончательн|утвержд)', record[4]):
+                    score += 4
+            candidates.append((score,direct,*record[2:]))
+        # Resolve references against the safely scanned corpus only.
+        def resolve(source,target):
+            if target.startswith('[[') and target.endswith(']]'):
+                target = target[2:-2]
+            target=target.strip().split('|',1)[0].split('#',1)[0]
+            if not target or Path(target).is_absolute() or '..' in Path(target).parts:return None
+            if not target.endswith('.md'):target+='.md'
+            paths=[target,(Path(source).parent/target).as_posix()]
+            selected=next((path for path in paths if path in documents),None)
+            if selected:return selected
+            matches = by_name.get(Path(target).name, [])
+            if '/' in target:
+                matches = [path for path in matches if path.endswith('/' + target)]
+            return matches[0] if len(matches)==1 else None
+        related={};neighbors=0
+        votes = {}
+        for score,direct,path,title,content,sha in sorted(candidates,key=lambda p:(-p[0],p[2]))[:(24 if expanded else 8)]:
+            if not direct and not contextual:continue
+            targets = {resolve(path, name) for name in categories.get(path, [])}
+            for target in targets:
+                if target and target!=path:
+                    votes[target] = votes.get(target, 0) + 1
+                    boost=score+4 if decision_question else score*.7
+                    related[target]=max(related.get(target,0),boost)
+            for match in islice(re.finditer(r"\[\[([^]\n]+)\]\]",content),20):
+                target=resolve(path,match[1])
+                if target and target!=path and target not in related and neighbors<4:
+                    related[target]=.5;neighbors+=1
+        by_path={item[2]:item for item in candidates}
+        for path,score in related.items():
+            record=by_path.get(path,documents[path])
+            # Multiple independent drafts pointing to the same decision page
+            # outweigh incidental title matches in unrelated notes.
+            if decision_question and votes.get(path, 0) >= 2 and re.search(
+                r'(?im)^#{1,6} (?:основн|окончательн|принят|утвержд)', record[4]
+            ):
+                score += min(votes[path], 4) * 3
+            by_path[path]=(max(record[0],score),*record[1:])
+        candidates=list(by_path.values())
         pages=[];budget=self.max_context_chars;quote_budget=6000
-        for score,direct,path,title,text,sha in sorted(candidates,key=lambda p:(-p[0],p[2])):
+        ranked_pages=sorted(candidates,key=lambda p:(-p[0],p[2]))
+        if expanded and len(ranked_pages)>self.max_results:
+            leaders=min(3,self.max_results)
+            ranked_pages=ranked_pages[:leaders]+ranked_pages[self.max_results:]+ranked_pages[leaders:self.max_results]
+        for score,direct,path,title,text,sha in ranked_pages:
             if len(pages)>=self.max_results or budget<=0:
                 truncated=True;break
-            wanted=query if direct else old
-            windows=[(len(wanted & set(terms(text[i:i+1600]))),i,text[i:i+1600]) for i in range(0,len(text),1360)]
+            def relevance(passage):
+                score=len(wanted & set(terms(passage)))
+                if decision_question and re.search(r'(?im)^#{1,6} (?:основн|окончательн|принят|подтвержд|итог)',passage):
+                    score+=45
+                if decision_question and '→' in passage:score+=5
+                if decision_question and re.search(r'(?m)^\*\*[^\n]*→[^\n]*\*\*$',passage):score+=60
+                return score
+            windows=[(relevance(text[i:i+1600]),i,text[i:i+1600]) for i in range(0,len(text),1360)]
+            windows.extend((relevance(match[0][:1600]),match.start(),match[0][:1600]) for match in re.finditer(r'(?ms)^#{1,6} [^\n]+\n.*?(?=^#{1,6} |\Z)',text))
             ranked=sorted(windows,key=lambda item:(-item[0],item[1]))
             best=ranked[0][0]
-            chosen=sorted([item for item in ranked if item[0]==best][:2 if best else 1],key=lambda item:item[1])
+            chosen=[]
+            for item in ranked:
+                if not expanded and item[0]!=best:break
+                if any(item[1]<other[1]+len(other[2]) and other[1]<item[1]+len(item[2]) for other in chosen):continue
+                chosen.append(item)
+                if len(chosen)>=(2 if best else 1):break
+            chosen.sort(key=lambda item:item[1])
             content='\n…\n'.join(w[2] for w in chosen)[:min(budget,3400)]
             if len(content)<len(text):truncated=True
             snippets=[]
             for section in content.split('\n…\n'):
-                for match in re.finditer(r'[^.!?\n]+(?:[.!?]|$)',section):
+                for match in re.finditer(r'[^.!?\n]+(?:[.!?]|(?=\n)|$)',section):
                     sentence=match[0].strip()
                     for offset in range(0,len(sentence),500):
                         snippet=sentence[offset:offset+500]
-                        if snippet:snippets.append((len(wanted & set(terms(snippet))),snippet))
+                        if snippet:
+                            preceding=section[:match.start()]
+                            headings=re.findall(r'(?m)^#{1,6} ([^\n]+)',preceding)
+                            authoritative=bool(headings and re.match(r'(?i)основн|окончательн|принят|подтвержд|итог',headings[-1]))
+                            snippets.append((relevance(snippet)+(20 if decision_question and authoritative else 0),snippet))
             candidates_quotes=[]
             for _,snippet in sorted(snippets,key=lambda item:-item[0]):
                 if len(candidates_quotes)>=4 or quote_budget<len(snippet):break
