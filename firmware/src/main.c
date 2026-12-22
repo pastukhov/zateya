@@ -65,6 +65,7 @@
 #include "voice_realtime.h"
 #include "audio_realtime.h"
 #include "voice_audio_test.h"
+#include "voice_speaker.h"
 #include "voice_powered_dialog.h"
 #endif
 #include <stdbool.h>
@@ -1502,14 +1503,15 @@ typedef enum {
 static bool realtime_active, realtime_automatic, realtime_progress;
 static realtime_audio_mode_t realtime_audio;
 static voice_powered_dialog_t powered_dialog;
-static uint32_t realtime_generation;
-static int16_t realtime_input[480], realtime_output[480];
+static int16_t realtime_input[480];
 static size_t realtime_used;
 static bool realtime_capture_muted;
 
 static void realtime_audio_stop(void) {
-  if (realtime_audio == REALTIME_AUDIO_DUPLEX) audio_realtime_stop();
-  else if (realtime_audio == REALTIME_AUDIO_STANDBY) audio_capture_stop();
+  if (realtime_audio == REALTIME_AUDIO_DUPLEX) {
+    voice_speaker_stop();
+    audio_realtime_stop();
+  } else if (realtime_audio == REALTIME_AUDIO_STANDBY) audio_capture_stop();
   realtime_audio = REALTIME_AUDIO_OFF;
   realtime_used = 0;
   realtime_capture_muted = false;
@@ -1525,29 +1527,19 @@ static bool realtime_audio_set(realtime_audio_mode_t mode) {
     voice_realtime_note_error(VOICE_REALTIME_ERR_AUDIO_START, started);
     return false;
   }
+  if (mode == REALTIME_AUDIO_DUPLEX && !voice_speaker_start(false)) {
+    audio_realtime_stop();
+    voice_realtime_note_error(VOICE_REALTIME_ERR_AUDIO_START, ESP_ERR_NO_MEM);
+    return false;
+  }
   realtime_audio = mode;
   return true;
 }
 
 static bool realtime_audio_tick(void) {
   if (realtime_audio == REALTIME_AUDIO_OFF) return true;
-  if (realtime_audio == REALTIME_AUDIO_DUPLEX) {
-    uint32_t generation = voice_realtime_clear_generation();
-    if (generation != realtime_generation) {
-      realtime_generation = generation;
-      audio_realtime_clear();
-    }
-    if (voice_realtime_receive(realtime_output) &&
-        realtime_generation == voice_realtime_clear_generation()) {
-      realtime_progress = true;
-      esp_err_t written = audio_realtime_write(realtime_output, 480);
-      if (written != ESP_OK) {
-        voice_realtime_note_error(VOICE_REALTIME_ERR_AUDIO_WRITE, written);
-        return false;
-      }
-      voice_realtime_played(realtime_generation);
-    }
-  }
+  if (realtime_audio == REALTIME_AUDIO_DUPLEX && voice_speaker_failed())
+    return false;
   const size_t samples = realtime_audio == REALTIME_AUDIO_STANDBY ? 320 : 480;
   const size_t bytes = samples * sizeof(int16_t);
   if (realtime_audio == REALTIME_AUDIO_DUPLEX && voice_realtime_mic_muted())
@@ -1636,7 +1628,6 @@ static bool realtime_tick(void) {
     }
     realtime_active = true;
     realtime_used = 0;
-    realtime_generation = voice_realtime_clear_generation();
   }
   const bool automatic = voice_powered_dialog_allowed(&powered_dialog, enabled, now) &&
       voice_gateway_health_status() == 200 &&
@@ -1649,7 +1640,6 @@ static bool realtime_tick(void) {
       if (voice_realtime_start(&voice_settings, realtime_automatic)) {
         realtime_active = true;
         realtime_used = 0;
-        realtime_generation = voice_realtime_clear_generation();
       } else {
         voice_ota_voice_end();
         if (realtime_automatic) voice_powered_dialog_finished(&powered_dialog, true, now);
