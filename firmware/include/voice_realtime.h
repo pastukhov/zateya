@@ -19,7 +19,8 @@ bool voice_realtime_running(void);
 void voice_realtime_stop(void);
 voice_realtime_state_t voice_realtime_state(void);
 /* Nonblocking 20 ms frames, PCM16 mono at 16 kHz in standby or 24 kHz in dialogue. */
-bool voice_realtime_send(const int16_t *pcm, size_t samples);
+bool voice_realtime_send(const int16_t *pcm, size_t samples, bool captured_muted);
+bool voice_realtime_mic_muted(void);
 bool voice_realtime_receive(int16_t *pcm);
 uint32_t voice_realtime_clear_generation(void);
 void voice_realtime_played(uint32_t generation);
@@ -59,6 +60,7 @@ typedef struct {
   uint32_t tx_queued;
   uint32_t tx_frames;
   uint32_t tx_dropped;
+  uint32_t muted_frames;
   uint32_t rx_frames;
   uint32_t rx_rebuffers;
   uint32_t clears;

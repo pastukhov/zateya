@@ -3,6 +3,7 @@
 #include "voice_tls.h"
 #include "voice_ws_tx.h"
 #include "voice_playout.h"
+#include "voice_mic_control.h"
 #include "esp_random.h"
 #include "esp_tls_errors.h"
 #include <fcntl.h>
@@ -40,9 +41,11 @@ static TaskHandle_t worker_task;
 static atomic_int state;
 static atomic_bool running, cancelled;
 static bool automatic_session;
-static atomic_uint generation, last_tx_ms;
+static atomic_uint generation, last_tx_ms, last_dma_ms;
+static atomic_bool has_dma_write;
 typedef struct {
   uint32_t samples;
+  bool muted;
   int16_t pcm[VOICE_REALTIME_SAMPLES];
 } tx_frame_t;
 static tx_frame_t *queued_frame, *discarded_frame, *worker_frame;
@@ -130,7 +133,13 @@ uint32_t voice_realtime_clear_generation(void) {
   return atomic_load(&generation);
 }
 
+static void note_dma_write(void) {
+  atomic_store(&last_dma_ms, (uint32_t)(esp_timer_get_time() / 1000));
+  atomic_store(&has_dma_write, true);
+}
+
 void voice_realtime_played(uint32_t frame_generation) {
+  note_dma_write();
   portENTER_CRITICAL(&playback_lock);
   if (report_playback && frame_generation == atomic_load(&generation))
     played_ms += 20;
@@ -171,7 +180,17 @@ static size_t input_samples(void) {
   return 0;
 }
 
-bool voice_realtime_send(const int16_t *pcm, size_t samples) {
+bool voice_realtime_mic_muted(void) {
+  voice_realtime_state_t current = voice_realtime_state();
+  bool duplex = current == VOICE_REALTIME_LISTENING || current == VOICE_REALTIME_SPEAKING;
+  bool has_written = atomic_load(&has_dma_write);
+  uint32_t last_write = atomic_load(&last_dma_ms);
+  uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+  return voice_mic_control_muted(duplex, current == VOICE_REALTIME_SPEAKING,
+      duplex ? uxQueueMessagesWaiting(rx) : 0, has_written, last_write, now);
+}
+
+bool voice_realtime_send(const int16_t *pcm, size_t samples, bool captured_muted) {
   if (!pcm || (samples != VOICE_REALTIME_STANDBY_SAMPLES && samples != VOICE_REALTIME_SAMPLES))
     return false;
   /* A capture tick can race the wake/ready boundary. Its sample count remains
@@ -179,6 +198,8 @@ bool voice_realtime_send(const int16_t *pcm, size_t samples) {
   if (samples != input_samples()) return true;
   queued_frame->samples = samples;
   memcpy(queued_frame->pcm, pcm, samples * sizeof(int16_t));
+  queued_frame->muted = voice_mic_control_frame(queued_frame->pcm, samples,
+      samples == VOICE_REALTIME_SAMPLES, captured_muted, voice_realtime_mic_muted());
   if (xQueueSend(tx, queued_frame, 0) != pdTRUE) {
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     if ((uint32_t)(now - atomic_load(&last_tx_ms)) >= TX_STALL_MS)
@@ -209,6 +230,8 @@ bool voice_realtime_receive(int16_t *pcm) {
     portEXIT_CRITICAL(&diag_lock);
   }
   if (step != VOICE_PLAYOUT_FRAME) return false;
+  /* Keep the gate closed when the last queued frame is in flight to DMA. */
+  note_dma_write();
   return xQueueReceive(rx, pcm, 0) == pdTRUE &&
          current_generation == voice_realtime_clear_generation();
 }
@@ -264,12 +287,13 @@ static bool begin_frame(voice_ws_tx_t *out, uint8_t opcode, const void *payload,
 
 /* Avoid blocking inside mbedTLS after its initial poll, while preserving the
  * blocking socket semantics expected by ESP-IDF's websocket read parser. */
-static int write_pending(esp_transport_handle_t tls, const voice_ws_tx_t *out) {
+static int write_pending(esp_transport_handle_t tls, const voice_ws_tx_t *out, bool *write_started) {
   int writable = esp_transport_poll_write(tls, 0);
   if (writable <= 0) return writable;
   int sock = esp_transport_get_socket(tls);
   int flags = fcntl(sock, F_GETFL, 0);
   if (flags < 0 || fcntl(sock, F_SETFL, flags | O_NONBLOCK) < 0) return -1;
+  if (write_started) *write_started = true;
   int written = esp_transport_write(tls, (const char *)out->bytes + out->offset,
                                     out->length - out->offset, 0);
   if (fcntl(sock, F_SETFL, flags) < 0) return -1;
@@ -291,6 +315,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
   unsigned clear_position = 0, last_report = 0;
   int64_t next_report = 0, last_progress = 0;
   uint8_t outgoing_opcode = 0;
+  bool outgoing_muted = false, write_started = false;
   int64_t ready_deadline = esp_timer_get_time() + 15000000;
   *safe_close = true;
   while (!atomic_load(&cancelled)) {
@@ -377,6 +402,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
       unsigned position = played_position();
       bool prepared = false;
       sending_paused = false;
+      outgoing_muted = false;
       if (paused_pending) {
         outgoing_opcode = WS_TRANSPORT_OPCODES_TEXT;
         prepared = begin_frame(out, outgoing_opcode, "paused", 6);
@@ -401,16 +427,31 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
       } else if (input_samples() && xQueueReceive(tx, worker_frame, 0) == pdTRUE) {
         /* A tardy producer can enqueue a pre-wake frame after either reset. */
         if (worker_frame->samples != input_samples()) continue;
+        outgoing_muted = voice_mic_control_frame(worker_frame->pcm, worker_frame->samples,
+            worker_frame->samples == VOICE_REALTIME_SAMPLES,
+            worker_frame->muted, voice_realtime_mic_muted());
         outgoing_opcode = WS_TRANSPORT_OPCODES_BINARY;
         prepared = begin_frame(out, outgoing_opcode, worker_frame->pcm,
                                worker_frame->samples * sizeof(int16_t));
       }
       if (!prepared) continue;
       last_progress = esp_timer_get_time();
+      write_started = false;
       *safe_close = false;
     }
 
-    int written = write_pending(tls, out);
+    /* A frame blocked at the initial socket poll is still replaceable.
+     * Once TLS has accepted an attempt the masked buffer must stay immutable. */
+    if (!write_started && outgoing_opcode == WS_TRANSPORT_OPCODES_BINARY &&
+        worker_frame->samples == VOICE_REALTIME_SAMPLES &&
+        !outgoing_muted && voice_realtime_mic_muted()) {
+      memset(worker_frame->pcm, 0, sizeof(worker_frame->pcm));
+      memset(out, 0, sizeof(*out));
+      if (!begin_frame(out, outgoing_opcode, worker_frame->pcm, FRAME_BYTES))
+        return failed(VOICE_REALTIME_ERR_TX_WRITE, 0);
+      outgoing_muted = true;
+    }
+    int written = write_pending(tls, out, &write_started);
     voice_ws_tx_result_t result = voice_ws_tx_advance(out, written);
     if (result == VOICE_WS_TX_ERROR ||
         (result == VOICE_WS_TX_WAIT && esp_timer_get_time() - last_progress >= TX_STALL_MS * 1000LL)) {
@@ -431,6 +472,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
         atomic_store(&last_tx_ms, (uint32_t)(esp_timer_get_time() / 1000));
         portENTER_CRITICAL(&diag_lock);
         diag.tx_frames++;
+        if (outgoing_muted) diag.muted_frames++;
         portEXIT_CRITICAL(&diag_lock);
       }
     }
@@ -479,7 +521,7 @@ static void run_session(void) {
         if (safe_close) {
           memset(out, 0, sizeof(*out));
           if (begin_frame(out, WS_TRANSPORT_OPCODES_CLOSE, NULL, 0))
-            (void)write_pending(tls, out);
+            (void)write_pending(tls, out, NULL);
         }
       }
     }
@@ -573,6 +615,7 @@ bool voice_realtime_start(const voice_settings_t *settings, bool automatic) {
   xQueueReset(tx);
   clear_audio();
   automatic_session = automatic;
+  atomic_store(&has_dma_write, false);
   snprintf(headers, sizeof(headers), "Authorization: Bearer %s\r\nX-Device-Id: %s\r\n%s",
            settings->device_token, settings->device_id, automatic ? "X-Zateya-Wake: 1\r\n" : "");
   atomic_store(&cancelled, false);
