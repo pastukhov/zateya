@@ -46,6 +46,7 @@ static bool make_codecs(i2c_master_bus_handle_t bus, board_audio_codecs_t *codec
 }
 
 static const char *TAG = "audio_cores3_lite";
+static const int SPEECH_VOLUME = 95;
 static board_audio_codecs_t s_codecs;
 static const audio_codec_data_if_t *s_data;
 static i2s_chan_handle_t s_tx;
@@ -204,7 +205,7 @@ esp_err_t audio_playback_start(void) {
         esp_codec_dev_open(s_mic, &fs);
         return ESP_FAIL;
     }
-    ret = esp_codec_dev_set_out_vol(s_spk, 80);
+    ret = esp_codec_dev_set_out_vol(s_spk, SPEECH_VOLUME);
     if (ret != ESP_CODEC_DEV_OK) {
         ESP_LOGE(TAG, "speaker volume failed: %d", ret);
         esp_codec_dev_close(s_spk);
@@ -214,7 +215,7 @@ esp_err_t audio_playback_start(void) {
     }
     s_play_until_us = esp_timer_get_time();
     s_playback_state = AUDIO_PLAYBACK_STATE_STARTED;
-    ESP_LOGI(TAG, "speaker ready: %d Hz, volume 80", s_play_rate);
+    ESP_LOGI(TAG, "speaker ready: %d Hz, volume %d", s_play_rate, SPEECH_VOLUME);
     return ESP_OK;
 }
 
@@ -273,7 +274,7 @@ esp_err_t audio_realtime_start(void) {
     }
     if (result == ESP_CODEC_DEV_OK) {
         stage = "volume";
-        result = esp_codec_dev_set_out_vol(s_spk, 35);
+        result = esp_codec_dev_set_out_vol(s_spk, SPEECH_VOLUME);
     }
     if (result != ESP_CODEC_DEV_OK) {
         ESP_LOGE(TAG, "duplex %s failed: %d", stage, result);
