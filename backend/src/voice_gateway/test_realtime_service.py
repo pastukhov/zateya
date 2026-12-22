@@ -8,6 +8,7 @@ from starlette.websockets import WebSocketDisconnect
 from . import realtime_service as service
 
 HEADERS = {"Authorization": "Bearer synthetic", "X-Device-Id": "recorder"}
+WAKE_HEADERS = {**HEADERS, "X-Zateya-Wake": "1"}
 PATH = "/api/voice/realtime"
 
 
@@ -159,3 +160,87 @@ def test_realtime_transport_close_race_during_final_send():
     socket.close.side_effect = RuntimeError("unrelated failure")
     with pytest.raises(RuntimeError, match="unrelated failure"):
         asyncio.run(service.finish(socket, "done", 1000))
+
+
+def test_standby_wake_boundary(stubs, monkeypatch):
+    _, opened = stubs
+    detector = Mock(feed=Mock(return_value=True))
+    monkeypatch.setattr(service, "WakeDetector", Mock(return_value=detector))
+    budget = Mock(side_effect=lambda _: nullcontext(Mock()))
+    monkeypatch.setattr(service, "shared_budget", budget)
+    with TestClient(service.create_app("synthetic")) as client:
+        with client.websocket_connect(PATH, headers=WAKE_HEADERS) as socket:
+            assert socket.receive_text() == "standby"
+            budget.assert_not_called()
+            assert not opened
+            for _ in range(5):
+                socket.send_bytes(b"\x05" * 640)
+            assert socket.receive_text() == "wake"
+            detector.feed.assert_called_once_with(b"\x05" * 3200)
+            budget.assert_not_called()
+            assert not opened
+            socket.send_bytes(b"\x07" * 640)
+            socket.send_text("paused")
+            assert socket.receive_text() == "ready"
+            budget.assert_called_once()
+            assert len(opened) == 1
+            socket.send_bytes(bytes(960))
+            assert socket.receive_text() == "done"
+
+
+def test_standby_session_expires_without_cloud(stubs, monkeypatch):
+    _, opened = stubs
+    monkeypatch.setattr(service, "WakeDetector", Mock())
+    monkeypatch.setattr(service, "STANDBY_SECONDS", 0.02)
+    budget = Mock(side_effect=AssertionError("standby opened ledger"))
+    monkeypatch.setattr(service, "shared_budget", budget)
+    with TestClient(service.create_app("synthetic")) as client:
+        with client.websocket_connect(PATH, headers=WAKE_HEADERS) as socket:
+            assert socket.receive_text() == "standby"
+            assert socket.receive_text() == "done"
+            assert socket.receive()["type"] == "websocket.close"
+    budget.assert_not_called()
+    assert not opened
+
+
+@pytest.mark.parametrize("failure", ["wrong_frame", "premature_paused", "pause_timeout", "frame_timeout"])
+def test_standby_failures_stay_local(stubs, monkeypatch, failure):
+    _, opened = stubs
+    monkeypatch.setattr(service, "WakeDetector", Mock(return_value=Mock(feed=Mock(return_value=True))))
+    monkeypatch.setattr(service, "FRAME_TIMEOUT", 0.05)
+    monkeypatch.setattr(service, "PAUSE_TIMEOUT", 0.05)
+    budget = Mock(side_effect=AssertionError("standby opened ledger"))
+    monkeypatch.setattr(service, "shared_budget", budget)
+    with TestClient(service.create_app("synthetic")) as client:
+        with client.websocket_connect(PATH, headers=WAKE_HEADERS) as socket:
+            assert socket.receive_text() == "standby"
+            if failure == "wrong_frame":
+                socket.send_bytes(bytes(960))
+            elif failure == "premature_paused":
+                socket.send_text("paused")
+            elif failure == "pause_timeout":
+                for _ in range(5):
+                    socket.send_bytes(bytes(640))
+                assert socket.receive_text() == "wake"
+            assert socket.receive_text() == "error"
+            assert socket.receive()["type"] == "websocket.close"
+    budget.assert_not_called()
+    assert not opened
+
+
+def test_standby_heartbeat_and_no_fallback(stubs, monkeypatch):
+    _, opened = stubs
+    monkeypatch.setattr(service, "WakeDetector", Mock(return_value=Mock(feed=Mock(return_value=False))))
+    monkeypatch.setattr(service, "KEEPALIVE_SECONDS", 0)
+    with TestClient(service.create_app("synthetic")) as client:
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(PATH, headers={**HEADERS, "X-Zateya-Wake": "2"}):
+                pytest.fail("unknown mode must never fall back to direct cloud")
+        with client.websocket_connect(PATH, headers=WAKE_HEADERS) as socket:
+            assert socket.receive_text() == "standby"
+            for _ in range(5):
+                socket.send_bytes(bytes(640))
+            assert socket.receive_text() == "waiting"
+            socket.send_text("done")
+            assert socket.receive_text() == "done"
+    assert not opened

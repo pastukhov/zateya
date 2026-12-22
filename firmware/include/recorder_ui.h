@@ -65,6 +65,7 @@ typedef enum {
   RECORDER_TOUCH_WIFI,
   RECORDER_TOUCH_WAKE,
   RECORDER_TOUCH_REALTIME,
+  RECORDER_TOUCH_REALTIME_STOP,
 } recorder_touch_area_t;
 
 typedef struct {
@@ -85,7 +86,7 @@ typedef struct {
 void recorder_ui_init(recorder_ui_t *ui);
 typedef struct {
   bool interactive, voice_visible, setup, settings_allowed;
-  bool realtime_available, realtime_active;
+  bool realtime_available, realtime_active, realtime_automatic;
 } recorder_touch_context_t;
 
 recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, unsigned points, int x, int y,

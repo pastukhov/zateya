@@ -279,6 +279,14 @@ static void shade_handle(void) {
 }
 
 static void core_status(const screen_render_model_t *m, int height) {
+  if (m->realtime_automatic && m->realtime_state == 6) {
+    shade_handle();
+    label(16, 33, 288, READY, "Жду слово «Затея»", true);
+    place_idle_icon(RECORDER_CORE_ICON_X - RECORDER_CORE_ICON_RADIUS,
+                    RECORDER_CORE_ICON_Y - RECORDER_CORE_ICON_RADIUS, RECORDER_CORE_ICON_RADIUS);
+    label(16, 196, 288, MUTED, "Коснитесь для остановки", true);
+    return;
+  }
   if (m->realtime_state) {
     label(16, 44, 288, ERROR, "Живой диалог", true);
     label(16, 100, 288, TEXT, m->realtime_state == 1 ? "Подключение" :
@@ -407,7 +415,7 @@ static void core_shade(const screen_render_model_t *m) {
   box(wake_x + 2, wake_y + 4, 12, 12, BACKGROUND);
   if (m->wake_enabled)
     box(wake_x + 4, wake_y + 6, 8, 8, m->shade_actions_allowed ? READY : MUTED);
-  label(wake_x + 24, wake_y, 167, wake_color, "Активация голосом", false);
+  label(wake_x + 24, wake_y, 167, wake_color, "Диалог по слову", false);
   label(wake_x + 192, wake_y, 96, m->wake_save_failed ? ERROR : MUTED,
         m->wake_save_failed ? "Не сохран." : "При USB", true);
 

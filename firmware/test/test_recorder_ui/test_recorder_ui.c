@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include "recorder_ui.h"
+#include "voice_powered_dialog.h"
 #include "voice_wake_policy.h"
 #include "../test_main/fakes/hw_fakes.c"
 
@@ -116,6 +117,68 @@ static void realtime_requires_explicit_tap_and_stops_on_tap(void) {
   context.realtime_active = true;
   touch(&ui, 1, 160, 195, 300, context);
   TEST_ASSERT_EQUAL(RECORDER_UI_REALTIME, touch(&ui, 0, 0, 0, 380, context));
+}
+
+static void realtime_stop_contact_cannot_reopen_closed_session(void) {
+  recorder_ui_t ui;
+  recorder_ui_init(&ui);
+  recorder_touch_context_t context = core;
+  context.realtime_active = true;
+  touch(&ui, 1, 160, 195, 100, context);
+  context.realtime_active = false;
+  context.realtime_available = true;
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 180, context));
+}
+
+static void powered_standby_touch_stops_without_dictation_and_shade_opens(void) {
+  recorder_ui_t ui;
+  recorder_ui_init(&ui);
+  recorder_touch_context_t context = core;
+  context.realtime_active = true;
+  context.realtime_automatic = true;
+  touch(&ui, 1, RECORDER_CORE_ICON_X, RECORDER_CORE_ICON_Y, 100, context);
+  context.realtime_active = false;
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 150, context));
+  context.realtime_active = true;
+  touch(&ui, 1, 160, 12, 200, context);
+  context.realtime_active = false;
+  touch(&ui, 1, 160, 65, 250, context);
+  TEST_ASSERT_TRUE(ui.shade);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 300, context));
+}
+
+static void powered_dialog_touch_latches_until_power_changes(void) {
+  voice_powered_dialog_t policy = {0};
+  voice_powered_dialog_update(&policy, false, false, true, 10);
+  TEST_ASSERT_FALSE(voice_powered_dialog_allowed(&policy, true, 10));
+  voice_powered_dialog_update(&policy, true, false, true, 20);
+  TEST_ASSERT_TRUE(voice_powered_dialog_allowed(&policy, true, 20));
+  TEST_ASSERT_FALSE(voice_powered_dialog_allowed(&policy, false, 20));
+  voice_powered_dialog_update(&policy, true, true, true, 30);
+  voice_powered_dialog_update(&policy, true, false, true, 40);
+  TEST_ASSERT_FALSE(voice_powered_dialog_allowed(&policy, true, 40));
+  voice_powered_dialog_update(&policy, true, false, false, 41);
+  voice_powered_dialog_update(&policy, true, false, true, 42);
+  TEST_ASSERT_TRUE(voice_powered_dialog_allowed(&policy, true, 42));
+  voice_powered_dialog_update(&policy, true, true, true, 43);
+  TEST_ASSERT_FALSE(voice_powered_dialog_allowed(&policy, true, 43));
+  voice_powered_dialog_update(&policy, false, false, true, 50);
+  voice_powered_dialog_update(&policy, true, false, true, 60);
+  TEST_ASSERT_TRUE(voice_powered_dialog_allowed(&policy, true, 60));
+}
+
+static void powered_dialog_completion_and_failure_release_service_window(void) {
+  voice_powered_dialog_t policy = {0};
+  voice_powered_dialog_update(&policy, true, false, true, 10);
+  voice_powered_dialog_finished(&policy, false, 20);
+  TEST_ASSERT_FALSE(voice_powered_dialog_allowed(&policy, true, 3019));
+  TEST_ASSERT_TRUE(voice_powered_dialog_allowed(&policy, true, 3020));
+  voice_powered_dialog_finished(&policy, true, 4000);
+  TEST_ASSERT_FALSE(voice_powered_dialog_allowed(&policy, true, 33999));
+  TEST_ASSERT_TRUE(voice_powered_dialog_allowed(&policy, true, 34000));
+  voice_powered_dialog_finished(&policy, false, UINT32_MAX - 1000);
+  TEST_ASSERT_FALSE(voice_powered_dialog_allowed(&policy, true, UINT32_MAX - 1));
+  TEST_ASSERT_TRUE(voice_powered_dialog_allowed(&policy, true, 2000));
 }
 
 static void core_slider_previews_then_saves_one_level(void) {
@@ -265,6 +328,10 @@ int main(void) {
   RUN_TEST(core_hold_drag_multitouch_and_wake_are_not_taps);
   RUN_TEST(core_shade_swallows_contact_and_wifi_requires_explicit_tap);
   RUN_TEST(realtime_requires_explicit_tap_and_stops_on_tap);
+  RUN_TEST(realtime_stop_contact_cannot_reopen_closed_session);
+  RUN_TEST(powered_standby_touch_stops_without_dictation_and_shade_opens);
+  RUN_TEST(powered_dialog_touch_latches_until_power_changes);
+  RUN_TEST(powered_dialog_completion_and_failure_release_service_window);
   RUN_TEST(core_slider_previews_then_saves_one_level);
   RUN_TEST(core_upward_swipe_from_slider_closes_without_saving);
   RUN_TEST(core_setup_exposes_only_the_sd_icon);
