@@ -1534,7 +1534,8 @@ static bool realtime_audio_tick(void) {
       realtime_generation = generation;
       audio_realtime_clear();
     }
-    if (voice_realtime_receive(realtime_output)) {
+    if (voice_realtime_receive(realtime_output) &&
+        realtime_generation == voice_realtime_clear_generation()) {
       realtime_progress = true;
       esp_err_t written = audio_realtime_write(realtime_output, 480);
       if (written != ESP_OK) {

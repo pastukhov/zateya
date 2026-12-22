@@ -168,3 +168,64 @@ def test_read_only_tool_and_budget_boundary(tmp_path):
         assert ledger.settled == [(1, 576), (2, 672)]
 
     asyncio.run(asyncio.wait_for(scenario(), 3))
+
+
+def test_audio_clock_absorbs_send_latency_and_does_not_burst(tmp_path, monkeypatch, caplog):
+    import logging
+
+    class TimedDevice(Device):
+        def __init__(self):
+            super().__init__()
+            self.starts = []
+            self.finishes = []
+
+        async def send_bytes(self, pcm):
+            clock = asyncio.get_running_loop().time
+            self.starts.append(clock())
+            await asyncio.sleep(0.060 if len(self.starts) == 13 else 0.012)
+            self.finishes.append(clock())
+            await super().send_bytes(pcm)
+
+    async def scenario():
+        device, provider, ledger = TimedDevice(), Provider(), Ledger()
+        running = asyncio.create_task(bridge(device, provider, ledger, tmp_path))
+        await provider.input.put({"type": "session.created"})
+        await provider.output.get()
+        await provider.input.put({"type": "session.updated"})
+        assert await device.output.get() == "ready"
+        await provider.input.put({"type": "input_audio_buffer.committed"})
+        await provider.output.get()
+        await provider.input.put({"type": "response.created", "response": {"id": "r"}})
+        await provider.input.put({
+            "type": "response.output_audio.delta", "response_id": "r", "item_id": "i",
+            "content_index": 0, "delta": base64.b64encode(bytes(15 * 960)).decode(),
+        })
+        await provider.input.put({"type": "response.done", "response": {
+            "id": "r", "status": "completed", "usage": {"input_tokens": 10, "output_tokens": 10},
+        }})
+        assert await device.output.get() == "speaking"
+        for _ in range(15):
+            assert await device.output.get() == bytes(960)
+        assert await device.output.get() == "listening"
+
+        # A regular 12 ms transport send is included in the 20 ms period.
+        normal_mean = (device.starts[11] - device.starts[0]) / 11
+        assert 0.018 <= normal_mean < 0.028
+        assert device.starts[13] - device.finishes[12] >= 0.015
+        assert all(b - a >= 0.015 for a, b in zip(device.starts, device.starts[1:]))
+
+        await provider.input.put({"type": "input_audio_buffer.speech_started"})
+        assert await device.output.get() == "clear"
+        await device.input.put({"type": "websocket.receive", "text": "played:300"})
+        assert (await provider.output.get())["type"] == "conversation.item.truncate"
+        assert await device.output.get() == "listening"
+        await device.input.put({"type": "websocket.disconnect"})
+        with pytest.raises(WebSocketDisconnect):
+            await running
+
+    logger = logging.getLogger("uvicorn.error.realtime")
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    with caplog.at_level("INFO", logger=logger.name):
+        asyncio.run(asyncio.wait_for(scenario(), 3))
+    assert "speech_started_during_playback=1" in caplog.text

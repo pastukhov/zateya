@@ -551,13 +551,13 @@ static esp_err_t h_config_get(httpd_req_t *req) {
   used += (size_t)snprintf(body + used, sizeof(body) - used,
       ",\"realtime_diagnostics\":{\"error\":\"%s\",\"detail\":%d,\"upgrade_status\":%d,"
       "\"ready\":%s,\"ready_ms\":%lu,\"elapsed_ms\":%lu,\"tx_queued\":%lu,"
-      "\"tx_frames\":%lu,\"tx_dropped\":%lu,\"rx_frames\":%lu,\"played_frames\":%lu}",
+      "\"tx_frames\":%lu,\"tx_dropped\":%lu,\"rx_frames\":%lu,\"rx_rebuffers\":%lu,\"clears\":%lu,\"played_frames\":%lu}",
       voice_realtime_error_name(realtime.error), realtime.detail, realtime.upgrade_status,
       realtime.ready ? "true" : "false", (unsigned long)realtime.ready_ms,
       (unsigned long)realtime.elapsed_ms, (unsigned long)realtime.tx_queued,
       (unsigned long)realtime.tx_frames, (unsigned long)realtime.tx_dropped,
-      (unsigned long)realtime.rx_frames,
-      (unsigned long)realtime.played_frames);
+      (unsigned long)realtime.rx_frames, (unsigned long)realtime.rx_rebuffers,
+      (unsigned long)realtime.clears, (unsigned long)realtime.played_frames);
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"brightness_level\":%u",
                           (unsigned)board_brightness_saved());
 #endif

@@ -2,6 +2,7 @@
 #if defined(ESP_PLATFORM) && defined(VOICE_BOARD_CORES3_LITE)
 #include "voice_tls.h"
 #include "voice_ws_tx.h"
+#include "voice_playout.h"
 #include "esp_random.h"
 #include "esp_tls_errors.h"
 #include <fcntl.h>
@@ -48,6 +49,10 @@ static tx_frame_t *queued_frame, *discarded_frame, *worker_frame;
 static portMUX_TYPE playback_lock = portMUX_INITIALIZER_UNLOCKED;
 static unsigned played_ms;
 static bool report_playback;
+/* Worker-owned dirty bit; the first clear after PCM resets the hardware.
+ * A duplicate clear still gets a protocol acknowledgement. */
+static bool playback_dirty;
+static voice_playout_t playout;
 static char host[192], headers[352];
 static int port;
 static portMUX_TYPE diag_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -193,7 +198,19 @@ bool voice_realtime_send(const int16_t *pcm, size_t samples) {
 }
 
 bool voice_realtime_receive(int16_t *pcm) {
-  return active() && xQueueReceive(rx, pcm, 0) == pdTRUE;
+  if (!active()) return false;
+  uint32_t current_generation = voice_realtime_clear_generation();
+  voice_playout_result_t step = voice_playout_step(&playout, current_generation,
+      uxQueueMessagesWaiting(rx), voice_realtime_state() == VOICE_REALTIME_SPEAKING,
+      (uint32_t)(esp_timer_get_time() / 1000));
+  if (step == VOICE_PLAYOUT_REBUFFER) {
+    portENTER_CRITICAL(&diag_lock);
+    diag.rx_rebuffers++;
+    portEXIT_CRITICAL(&diag_lock);
+  }
+  if (step != VOICE_PLAYOUT_FRAME) return false;
+  return xQueueReceive(rx, pcm, 0) == pdTRUE &&
+         current_generation == voice_realtime_clear_generation();
 }
 
 static void clear_audio(void) {
@@ -222,7 +239,15 @@ static bool command(char *message, size_t length) {
     reset_playback(true);
     atomic_store(&state, VOICE_REALTIME_SPEAKING);
   } else if (!strcmp(message, "clear")) {
-    clear_audio();
+    if (playback_dirty) {
+      clear_audio();
+      playback_dirty = false;
+    } else {
+      reset_playback(false);
+    }
+    portENTER_CRITICAL(&diag_lock);
+    diag.clears++;
+    portEXIT_CRITICAL(&diag_lock);
   } else if (!strcmp(message, "done")) {
     atomic_store(&state, VOICE_REALTIME_DONE);
   } else if (!strcmp(message, "error")) {
@@ -257,6 +282,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
                      bool *safe_close) {
   char frame[FRAME_BYTES + 1];
   memset(out, 0, sizeof(*out));
+  playback_dirty = false;
   uint8_t pong[125];
   size_t pong_length = 0;
   bool pong_pending = false, clear_pending = false;
@@ -273,7 +299,9 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
       return failed(VOICE_REALTIME_ERR_READY_TIMEOUT, 0);
 
     /* Consume incoming data first, even when a write is stalled. */
-    int available = esp_transport_poll_read(ws, 10);
+    bool tx_waiting = voice_ws_tx_pending(out) || uxQueueMessagesWaiting(tx) ||
+                      paused_pending || clear_pending || pong_pending;
+    int available = esp_transport_poll_read(ws, tx_waiting ? 2 : 10);
     if (available < 0) return failed(VOICE_REALTIME_ERR_POLL, available);
     if (available > 0) {
       int count = esp_transport_read(ws, frame, FRAME_BYTES, 1000);
@@ -328,6 +356,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
           return failed(VOICE_REALTIME_ERR_RX_FORMAT, (int)offset);
         if (xQueueSend(rx, frame, 0) != pdTRUE)
           return failed(VOICE_REALTIME_ERR_RX_QUEUE, uxQueueMessagesWaiting(rx));
+        playback_dirty = true;
         portENTER_CRITICAL(&diag_lock);
         diag.rx_frames++;
         portEXIT_CRITICAL(&diag_lock);
