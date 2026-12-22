@@ -21,7 +21,11 @@ static bool in_span(int value, int start, int width) {
 
 static recorder_touch_area_t touch_area(const recorder_ui_t *ui, int x, int y,
                                        recorder_touch_context_t context) {
-  if (context.realtime_active) return RECORDER_TOUCH_REALTIME;
+  if (context.realtime_active) {
+    if (context.realtime_automatic && y < RECORDER_CORE_EDGE_H)
+      return RECORDER_TOUCH_SHADE_GESTURE;
+    return RECORDER_TOUCH_REALTIME_STOP;
+  }
   if (ui->shade) {
     if (in_span(y, RECORDER_CORE_SLIDER_Y - 9, 24) && in_span(x, 16, 288))
       return RECORDER_TOUCH_SLIDER;
@@ -101,8 +105,8 @@ recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, unsigned points, int 
                                   RECORDER_UI_BRIGHTNESS_REVERT, ui->slider_level};
   if (!context.interactive || ui->tap_moved || now_ms - ui->touch_ms > TAP_MAX_MS)
     return (recorder_ui_command_t){0};
-  if (released == RECORDER_TOUCH_REALTIME &&
-      (context.realtime_active || context.realtime_available)) {
+  if ((released == RECORDER_TOUCH_REALTIME && context.realtime_available && !context.realtime_active) ||
+      (released == RECORDER_TOUCH_REALTIME_STOP && context.realtime_active)) {
     ui->shade = false;
     return (recorder_ui_command_t){.kind = RECORDER_UI_REALTIME};
   }

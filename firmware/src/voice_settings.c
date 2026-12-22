@@ -7,6 +7,11 @@
 #include <string.h>
 
 static atomic_bool runtime_wake_enabled = true;
+#ifdef VOICE_BOARD_CORES3_LITE
+#define WAKE_NVS_KEY "server_wake"
+#else
+#define WAKE_NVS_KEY "wake_enabled"
+#endif
 static atomic_bool runtime_capsule_toggle = false;
 
 bool voice_settings_capsule_toggle(void) { return atomic_load(&runtime_capsule_toggle); }
@@ -148,7 +153,7 @@ esp_err_t voice_settings_load(voice_settings_t *s) {
   (void)nvs_get_u8(h, "button_mode", &button_mode);
   s->button_mode = voice_settings_button_mode_from_stored(button_mode);
   uint8_t wake_enabled = 1;
-  (void)nvs_get_u8(h, "wake_enabled", &wake_enabled);
+  (void)nvs_get_u8(h, WAKE_NVS_KEY, &wake_enabled);
   s->wake_enabled = wake_enabled != 0;
   atomic_store(&runtime_wake_enabled, s->wake_enabled);
   uint32_t pause;
@@ -187,7 +192,7 @@ static esp_err_t save_unlocked(const voice_settings_t *s, bool update_wake) {
   if (err == ESP_OK) err = nvs_set_u32(h, "sleep_seconds", s->sleep_timeout_seconds);
   if (err == ESP_OK) err = nvs_set_u32(h,"wake_pause_ms",s->wake_pause_ms);
   if (err == ESP_OK) err = nvs_set_u8(h,"button_mode",voice_settings_button_mode_from_stored((uint8_t)s->button_mode));
-  if (err == ESP_OK && update_wake) err = nvs_set_u8(h, "wake_enabled", s->wake_enabled);
+  if (err == ESP_OK && update_wake) err = nvs_set_u8(h, WAKE_NVS_KEY, s->wake_enabled);
   if (err == ESP_OK) err = nvs_commit(h);
   nvs_close(h);
   return err;
@@ -265,11 +270,12 @@ esp_err_t voice_settings_toggle_wake(void) {
   if (!settings_mutex) return ESP_ERR_INVALID_STATE;
   xSemaphoreTake(settings_mutex, portMAX_DELAY);
   bool enabled = !voice_settings_wake_enabled();
-  esp_err_t err = reset_pending ? ESP_ERR_INVALID_STATE : save_byte_unlocked("wake_enabled", enabled);
+  esp_err_t err = reset_pending ? ESP_ERR_INVALID_STATE : save_byte_unlocked(WAKE_NVS_KEY, enabled);
   if (err == ESP_OK) atomic_store(&runtime_wake_enabled, enabled);
   xSemaphoreGive(settings_mutex);
   return err;
 }
+
 
 esp_err_t voice_settings_reset(void) {
   if (!settings_mutex) return ESP_ERR_INVALID_STATE;

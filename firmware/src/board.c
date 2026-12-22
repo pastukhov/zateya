@@ -274,11 +274,16 @@ esp_err_t board_brightness_save(uint8_t level) {
 }
 
 #ifdef VOICE_BOARD_CORES3_LITE
-static bool s_realtime_tap, s_realtime_available;
+static bool s_realtime_tap, s_realtime_available, s_realtime_automatic;
 static int s_realtime_state;
 bool board_ui_realtime_tap(void) { return s_realtime_tap; }
-void board_ui_realtime_status(int status, bool available) {
+bool board_ui_realtime_touched(void) { return s_user_active; }
+bool board_ui_realtime_eligible(void) {
+  return !s_user_active && !s_recorder_ui.shade && !s_manual_setup;
+}
+void board_ui_realtime_status(int status, bool available, bool automatic) {
   s_realtime_state = status;
+  s_realtime_automatic = automatic;
   s_realtime_available = available;
 }
 #endif
@@ -304,6 +309,7 @@ void board_ui_tick(bool can_open_settings, uint32_t now_ms) {
     .settings_allowed = s_shade_actions_allowed,
     .realtime_available = s_realtime_available,
     .realtime_active = s_realtime_state != 0,
+    .realtime_automatic = s_realtime_automatic,
   };
   command = recorder_ui_touch(&s_recorder_ui, points, x, y, now_ms, context);
   /* The zero-debounce Core button driver sees one press edge for a completed
@@ -443,6 +449,7 @@ void board_display_update(state_t state, uint32_t now_ms,
   model.touch_input = BOARD_TOUCH_INPUT;
 #ifdef VOICE_BOARD_CORES3_LITE
   model.realtime_state = s_realtime_state;
+  model.realtime_automatic = s_realtime_automatic;
   model.realtime_available = s_realtime_available;
 #endif
   model.offline = offline;
@@ -471,7 +478,7 @@ void board_display_update(state_t state, uint32_t now_ms,
     model.battery_percent, model.usb, model.charging, model.setup, model.hold_mode,
     diag_busy, ota_busy, ota_pending, ota_percent, wake_status, model.touch_ready,
     model.settings_menu, model.shade, model.shade_actions_allowed, model.focus, model.brightness_level, model.brightness_save_failed,
-    model.wake_enabled, model.wake_save_failed, model.realtime_state, model.realtime_available,
+    model.wake_enabled, model.wake_save_failed, model.realtime_state, model.realtime_available, model.realtime_automatic,
     offline.card_ready, offline.just_saved, offline.storage_error, offline.delivery_blocked,
     offline.pending, recording_timer.warning,
   };

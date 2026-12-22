@@ -13,9 +13,15 @@ from websockets.asyncio.client import connect
 
 from .realtime_budget import shared_budget
 from .realtime_bridge import bridge
+from .server_wake import WakeDetector
 
 logger = logging.getLogger(__name__)
 MODEL = 'gpt-realtime-2.1'
+STANDBY_SECONDS = 300
+KEEPALIVE_SECONDS = 30
+STANDBY_FRAME_BYTES = 640
+FRAME_TIMEOUT = 5
+PAUSE_TIMEOUT = 5
 
 
 async def authorize(device, authorization):
@@ -52,6 +58,66 @@ async def finish(ws, message, code):
         logger.info("Realtime transport closed during final send")
 
 
+async def standby(ws):
+    """Keep 16 kHz audio in an isolated local recognition phase."""
+    detector = await asyncio.to_thread(WakeDetector)
+    await ws.send_text("standby")
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + STANDBY_SECONDS
+    next_ping = loop.time() + KEEPALIVE_SECONDS
+    batch = bytearray()
+
+    async def receive_before(limit):
+        remaining = limit - loop.time()
+        if remaining <= 0:
+            return None
+        try:
+            event = await asyncio.wait_for(ws.receive(), min(FRAME_TIMEOUT, remaining))
+        except TimeoutError:
+            if loop.time() >= limit:
+                return None
+            raise
+        if event["type"] == "websocket.disconnect":
+            raise WebSocketDisconnect(event.get("code", 1000))
+        return event
+
+    while True:
+        event = await receive_before(deadline)
+        if event is None or event.get("text") == "done":
+            return False
+        pcm = event.get("bytes")
+        if pcm is None or len(pcm) != STANDBY_FRAME_BYTES:
+            raise ValueError("Invalid standby packet")
+        batch.extend(pcm)
+        if len(batch) < 5 * STANDBY_FRAME_BYTES:
+            continue
+        detected = await asyncio.to_thread(detector.feed, bytes(batch))
+        batch.clear()
+        if loop.time() >= deadline:
+            return False
+        if detected:
+            break
+        # The reverse proxy times out after 100 s without upstream traffic.
+        if loop.time() >= next_ping:
+            await ws.send_text("waiting")
+            next_ping = loop.time() + KEEPALIVE_SECONDS
+
+    await ws.send_text("wake")
+    pause_deadline = loop.time() + PAUSE_TIMEOUT
+    while True:
+        event = await receive_before(pause_deadline)
+        if event is None:
+            raise TimeoutError("Standby pause acknowledgement timed out")
+        if event.get("text") == "paused":
+            return True
+        if event.get("text") == "done":
+            return False
+        # Pending 16 kHz frames precede the acknowledgement and stay local.
+        pcm = event.get("bytes")
+        if pcm is None or len(pcm) != STANDBY_FRAME_BYTES:
+            raise ValueError("Invalid standby pause packet")
+
+
 def create_app(key, review_loop=None):
     @asynccontextmanager
     async def lifespan(app):
@@ -73,7 +139,8 @@ def create_app(key, review_loop=None):
     async def realtime(ws: WebSocket):
         device = ws.headers.get("x-device-id")
         authorization = ws.headers.get("authorization")
-        if (not key or not device or not authorization or "origin" in ws.headers
+        if (ws.headers.getlist("x-zateya-wake") not in ([], ["1"])
+                or not key or not device or not authorization or "origin" in ws.headers
                 or ws.query_params or session.locked()):
             return await ws.close(code=1008)
         async with session:
@@ -85,6 +152,9 @@ def create_app(key, review_loop=None):
                 return await ws.close(code=1008)
             await ws.accept()
             try:
+                if ws.headers.get("x-zateya-wake") == "1" and not await standby(ws):
+                    await finish(ws, "done", 1000)
+                    return
                 with shared_budget(Path("/data/index/semantic.sqlite")) as budget:
                     async with connect(
                         f"wss://api.openai.com/v1/realtime?model={MODEL}",

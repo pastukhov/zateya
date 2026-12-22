@@ -21,6 +21,10 @@ WORKDIR /build
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Pin the same Russian model as the offline voice lab. No runtime downloads.
+ADD --checksum=sha256:961d5ff98a17f4aa6de69864d0aa71fa5bac682301d2b5d17a3f24c5c99a46d4 https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip /build/ru.zip
+RUN python -m zipfile -e /build/ru.zip /opt/
+
 # ---- runtime stage --------------------------------------------------------
 FROM python:3.12-slim
 
@@ -53,6 +57,7 @@ ENV VOICE_BIND_HOST=0.0.0.0 \
 
 # Pull the installed deps in from the build stage (no pip cache in runtime).
 COPY --from=build /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
+COPY --from=build /opt/vosk-model-small-ru-0.22 /opt/vosk-model-small-ru-0.22
 COPY --from=build /usr/local/bin/uvicorn /usr/local/bin/uvicorn
 
 WORKDIR /app

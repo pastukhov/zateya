@@ -136,6 +136,7 @@ static const char k_html[] =
   "<div id='voice-controls'>\n"
   "<label><input id='wake-enabled' type='checkbox' style='width:auto'> Активация словом «Затея» при внешнем питании</label>\n"
 #ifdef VOICE_BOARD_CORES3_LITE
+  "<p class='muted'>В ожидании звук поступает на домашний сервер. Скажите «Затея» и дождитесь надписи «Микрофон включён». После этого голос передаётся в OpenAI.</p>\n"
   "<div hidden>\n"
 #endif
   "<label for='button-mode'>Режим кнопки записи</label>\n"

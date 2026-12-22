@@ -513,7 +513,8 @@ void board_power_idle_tick(bool busy, bool user_active, uint32_t now_ms, uint32_
     last_poll = now_ms;
     uint8_t status;
     bool valid = read_reg(s_axp, 0x00, &status, 1) == ESP_OK;
-    s_usb_powered = valid && (status & AXP_VBUS_GOOD);
+    /* Preserve the last confirmed USB state across transient I2C failures. */
+    if (valid) s_usb_powered = (status & AXP_VBUS_GOOD) != 0;
     bool battery_present = valid && (status & AXP_BATTERY_PRESENT);
     source = s_usb_powered ? SCREEN_POWER_USB :
         battery_present ? SCREEN_POWER_BATTERY : SCREEN_POWER_UNKNOWN;
