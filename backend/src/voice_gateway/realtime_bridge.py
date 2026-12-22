@@ -9,6 +9,7 @@ from collections import deque
 from starlette.websockets import WebSocketDisconnect
 
 from .echo_filter import EchoFilter
+from .tts.marin_profile import STYLE, VOICE
 from .knowledge.retrieval import VaultRetrieval
 
 logger = logging.getLogger("uvicorn.error.realtime")
@@ -26,6 +27,7 @@ SESSION = {
     "type": "realtime",
     "instructions": (
         "Ты голосовой помощник Затея. Отвечай кратко по-русски. "
+        f"{STYLE} "
         "Для вопросов о личных заметках используй search_vault. "
         "Опирайся на цитаты, предпочитай принятые решения черновикам. "
         "Сохраняй порядок пунктов утверждённого маршрута. При недостатке данных "
@@ -43,7 +45,7 @@ SESSION = {
                 "interrupt_response": True,
             },
         },
-        "output": {"format": PCM_FORMAT},
+        "output": {"format": PCM_FORMAT, "voice": VOICE},
     },
     "max_output_tokens": MAX_OUTPUT_TOKENS,
     "tools": [{

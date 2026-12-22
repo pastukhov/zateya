@@ -50,6 +50,7 @@ from backend.src.voice_gateway.cues.cache import CueCache, install_cue_routes
 from backend.src.voice_gateway.cues.generation import MP3CueGenerations
 from backend.src.voice_gateway.cues.generation_routes import install_mp3_cue_routes
 from backend.src.voice_gateway.tts.config import TTSConfig
+from backend.src.voice_gateway.tts.marin_profile import profile as marin_profile
 from backend.src.voice_gateway.tts.openai_compatible import OpenAICompatibleTTS
 
 logger = logging.getLogger(__name__)
@@ -142,9 +143,13 @@ def _default_agent_client(root: Path, usage_recorder: UsageRecorder | None = Non
     )
 
 
+def _unified_speech() -> bool:
+    return os.environ.get("ZATEYA_UNIFIED_SPEECH") == "true"
+
+
 def _default_tts_provider(usage_recorder: UsageRecorder | None = None) -> TTSProvider | None:
     try:
-        config = TTSConfig.from_env(os.environ)
+        config = marin_profile("pcm") if _unified_speech() else TTSConfig.from_env(os.environ)
     except ValueError:
         return None
     return OpenAICompatibleTTS(config, usage_recorder=usage_recorder)
@@ -228,11 +233,18 @@ def create_app(
     )
     mp3_generations = None
     if tts is None:
-        mp3_config = TTSConfig.mp3_from_env(os.environ)
+        mp3_config = marin_profile("mp3") if _unified_speech() else TTSConfig.mp3_from_env(os.environ)
         if mp3_config is not None:
             mp3_provider = OpenAICompatibleTTS(mp3_config, usage_recorder=usage_recorder)
+            # Old firmware can present a previous cue generation until the new
+            # bank finishes downloading. Never send new replies to its old vendor.
+            def provider_for(config):
+                if _unified_speech():
+                    return mp3_provider
+                return OpenAICompatibleTTS(config, usage_recorder=usage_recorder)
+
             mp3_generations = MP3CueGenerations(root / 'mp3-cue-generations', mp3_provider, mp3_config,
-                provider_factory=lambda config: OpenAICompatibleTTS(config, usage_recorder=usage_recorder))
+                provider_factory=provider_for)
     mp3_resolver = mp3_generations.resolve_mp3_profile if mp3_generations else None
     pipeline = VoicePipeline(stt_provider, agent_client, hermes_stage, tts_provider,
                              knowledge=knowledge, git_sync=git_sync,
@@ -273,7 +285,7 @@ def create_app(
     cue_cache = None
     if tts is None and tts_provider is not None:
         try:
-            cue_config = TTSConfig.from_env(os.environ)
+            cue_config = marin_profile("pcm") if _unified_speech() else TTSConfig.from_env(os.environ)
         except ValueError:
             pass
         else:

@@ -41,6 +41,8 @@ services:
       VOICE_RATE_PERIOD: ${VOICE_RATE_PERIOD:-60}
       STT_MODEL: ${STT_MODEL:-}
       STT_TIMEOUT: ${STT_TIMEOUT:-60}
+      # Only the activation flag reaches backend. The API key stays in knowledge-semantic.
+      ZATEYA_UNIFIED_SPEECH: ${ZATEYA_AUDIT_OPENAI_KEY:+true}
       TTS_MODEL: ${TTS_MODEL:-}
       TTS_RESPONSE_FORMAT: ${TTS_RESPONSE_FORMAT:-wav}
       TTS_VOICE: ${TTS_VOICE:-}
