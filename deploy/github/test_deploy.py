@@ -56,33 +56,50 @@ def test_push_gate():
 
 
 
-@pytest.mark.parametrize('case,expected_attempts,expected_status', [
-    ('retry', 2, 0), ('exhausted', 3, 1), ('denied', 1, 1),
+@pytest.mark.parametrize('case,expected_delays,expected_status', [
+    ('success', [], 0),
+    ('retry', [5], 0),
+    ('late_success', [5, 15, 30, 60], 0),
+    ('exhausted', [5, 15, 30, 60], 7),
+    ('denied', [], 3),
+    ('near_match', [], 4),
+    ('denied_after_retry', [5], 3),
 ])
-def test_registry_push_retry(tmp_path, case, expected_attempts, expected_status):
+def test_registry_push_retry(tmp_path, case, expected_delays, expected_status):
     publication = JOBS['publish']['steps'][-1]['run']
     retry_function = 'push_with_retry() {' + publication.split('push_with_retry() {', 1)[1].split('\n}\n', 1)[0] + '\n}'
     docker = tmp_path / 'docker'
     docker.write_text("""#!/bin/bash
 printf '%s\\n' "$*" >> calls
-if [[ "$CASE" == denied ]]; then
+printf 'docker %s\\n' "$*" >> events
+attempt=$(wc -l < calls)
+if [[ "$CASE" == denied || ( "$CASE" == denied_after_retry && $attempt -gt 1 ) ]]; then
   echo 'denied: permission denied' >&2
-  exit 1
+  exit 3
 fi
-if [[ "$CASE" == exhausted || $(wc -l < calls) -eq 1 ]]; then
+if [[ "$CASE" == near_match ]]; then
+  echo 'error: unknown blob' >&2
+  exit 4
+fi
+if [[ "$CASE" == exhausted || ( "$CASE" == late_success && $attempt -lt 5 ) ||
+      ( ( "$CASE" == retry || "$CASE" == denied_after_retry ) && $attempt -eq 1 ) ]]; then
   echo 'unknown blob' >&2
-  exit 1
+  exit 7
 fi
 echo 'pushed'
 """)
     docker.chmod(0o700)
     env = dict(os.environ, PATH=f'{tmp_path}:/usr/bin:/bin', CASE=case)
     tag = 'ghcr.io/pastukhov/zateya/backend:' + SHA
-    script = retry_function + '\nsleep() { :; }\npush_with_retry docker push "$1"'
+    script = retry_function + '\nsleep() { printf "sleep %s\\n" "$1" >> events; }\npush_with_retry docker push "$1"'
     result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', script, 'bash', tag],
                             cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10)
     assert result.returncode == expected_status, result.stderr
-    assert (tmp_path / 'calls').read_text().splitlines() == ['push ' + tag] * expected_attempts
+    assert (tmp_path / 'calls').read_text().splitlines() == ['push ' + tag] * (len(expected_delays) + 1)
+    events = ['docker push ' + tag]
+    for delay in expected_delays:
+        events.extend([f'sleep {delay}', 'docker push ' + tag])
+    assert (tmp_path / 'events').read_text().splitlines() == events
 
 
 def test_single_sudo_permission():
