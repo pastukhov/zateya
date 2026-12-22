@@ -1504,12 +1504,14 @@ static voice_powered_dialog_t powered_dialog;
 static uint32_t realtime_generation;
 static int16_t realtime_input[480], realtime_output[480];
 static size_t realtime_used;
+static bool realtime_capture_muted;
 
 static void realtime_audio_stop(void) {
   if (realtime_audio == REALTIME_AUDIO_DUPLEX) audio_realtime_stop();
   else if (realtime_audio == REALTIME_AUDIO_STANDBY) audio_capture_stop();
   realtime_audio = REALTIME_AUDIO_OFF;
   realtime_used = 0;
+  realtime_capture_muted = false;
 }
 
 static bool realtime_audio_set(realtime_audio_mode_t mode) {
@@ -1547,12 +1549,19 @@ static bool realtime_audio_tick(void) {
   }
   const size_t samples = realtime_audio == REALTIME_AUDIO_STANDBY ? 320 : 480;
   const size_t bytes = samples * sizeof(int16_t);
+  if (realtime_audio == REALTIME_AUDIO_DUPLEX && voice_realtime_mic_muted())
+    realtime_capture_muted = true;
   realtime_used += audio_capture_read((uint8_t *)realtime_input + realtime_used,
                                      bytes - realtime_used, 0);
+  if (realtime_audio == REALTIME_AUDIO_DUPLEX && voice_realtime_mic_muted())
+    realtime_capture_muted = true;
   if (realtime_used == bytes) {
     realtime_progress = true;
     realtime_used = 0;
-    if (!voice_realtime_send(realtime_input, samples)) {
+    bool captured_muted = realtime_capture_muted;
+    realtime_capture_muted = false;
+    if (captured_muted) memset(realtime_input, 0, bytes);
+    if (!voice_realtime_send(realtime_input, samples, captured_muted)) {
       voice_realtime_note_error(VOICE_REALTIME_ERR_AUDIO_SEND, 0);
       return false;
     }
@@ -1612,7 +1621,10 @@ static bool realtime_tick(void) {
       else if (failed) enter_state(STATE_ERROR, "dialog interrupted");
     }
   }
-  board_ui_realtime_status(realtime_active ? voice_realtime_state() : 0,
+  int realtime_display_state = realtime_active ? voice_realtime_state() : 0;
+  if (realtime_active && voice_realtime_mic_muted())
+    realtime_display_state = VOICE_REALTIME_SPEAKING;
+  board_ui_realtime_status(realtime_display_state,
                            available && !realtime_active, realtime_active && realtime_automatic);
   if (realtime_active) {
     voice_offline_set_foreground_busy(true);

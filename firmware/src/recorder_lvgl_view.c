@@ -290,7 +290,7 @@ static void core_status(const screen_render_model_t *m, int height) {
   if (m->realtime_state) {
     label(16, 44, 288, ERROR, "Живой диалог", true);
     label(16, 100, 288, TEXT, m->realtime_state == 1 ? "Подключение" :
-          m->realtime_state == 3 ? "Ответ · микрофон включён" :
+          m->realtime_state == 3 ? "Ответ · микрофон на паузе" :
           m->realtime_state == 2 ? "Микрофон включён" : "Завершение", true);
     control(16, 174, 288, 44, SURFACE, ERROR, "Остановить");
     return;
