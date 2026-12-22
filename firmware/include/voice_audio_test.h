@@ -9,7 +9,12 @@ typedef enum {
 typedef struct {
   unsigned phase, frames, local, sent, returned, mismatches, rebuffers, max_gap_ms;
   unsigned local_max_gap_ms, local_gap_ms, network_gap_ms, local_gaps, network_gaps;
-  const char *result;
+  unsigned enqueue_gap_ms, enqueue_gap_frame, local_gap_frame, dma_gap_frame;
+  unsigned enqueue_retries, wait_ms, wifi_drops, wifi_reason;
+  int start_rssi, end_rssi;
+  unsigned start_channel, end_channel;
+  const char *result, *link_error;
+  bool link_started;
 } audio_test_stats_t;
 
 audio_test_stats_t audio_test_stats(void);

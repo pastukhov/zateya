@@ -552,6 +552,28 @@ static esp_err_t h_config_get(httpd_req_t *req) {
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"volume_percent\":%u",
                           (unsigned)voice_volume_get());
   audio_test_stats_t test = audio_test_stats();
+  board_wifi_stats_t wifi = board_wifi_stats();
+  voice_test_link_stats_t link = test.link_started ? voice_realtime_test_stats() :
+                                                    (voice_test_link_stats_t){0};
+  int extra = snprintf(body + used, sizeof(body) - used,
+      ",\"wifi_stats\":{\"rssi\":%d,\"channel\":%u,\"attempts\":%u,\"connect_ms\":%u,"
+      "\"disconnects\":%u,\"last_reason\":%u,\"last_disconnect_ms\":%u},"
+      "\"audio_link\":{\"wait_ms\":%u,\"start_rssi\":%d,\"end_rssi\":%d,"
+      "\"start_channel\":%u,\"end_channel\":%u,\"wifi_drops\":%u,\"wifi_reason\":%u,"
+      "\"enqueue_retries\":%u,\"enqueue_gap_ms\":%u,\"enqueue_gap_frame\":%u,"
+      "\"tx_gap_ms\":%u,\"tx_gap_frame\":%u,\"rx_gap_ms\":%u,\"rx_gap_frame\":%u,"
+      "\"read_ms\":%u,\"read_frame\":%u,"
+      "\"echo_ms\":%u,\"echo_frame\":%u,\"local_gap_frame\":%u,\"dma_gap_frame\":%u,"
+      "\"error\":\"%s\"}",
+      wifi.rssi, wifi.channel, wifi.attempts, wifi.connect_ms, wifi.disconnects,
+      wifi.last_reason, wifi.last_disconnect_ms, test.wait_ms, test.start_rssi,
+      test.end_rssi, test.start_channel, test.end_channel, test.wifi_drops, test.wifi_reason,
+      test.enqueue_retries, test.enqueue_gap_ms, test.enqueue_gap_frame,
+      link.tx_gap_ms, link.tx_gap_frame, link.rx_gap_ms, link.rx_gap_frame,
+      link.read_ms, link.read_frame, link.echo_ms, link.echo_frame, test.local_gap_frame, test.dma_gap_frame,
+      test.link_error ? test.link_error : "none");
+  if (extra < 0 || (size_t)extra >= sizeof(body) - used) return ESP_FAIL;
+  used += (size_t)extra;
   used += (size_t)snprintf(body + used, sizeof(body) - used,
       ",\"audio_test\":{\"phase\":%u,\"frames\":%u,\"local\":%u,\"sent\":%u,"
       "\"returned\":%u,\"mismatches\":%u,\"rebuffers\":%u,\"max_gap_ms\":%u,"

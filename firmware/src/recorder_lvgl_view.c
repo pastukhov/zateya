@@ -290,13 +290,21 @@ static void core_status(const screen_render_model_t *m, int height) {
           status == 7 ? "1/2 Память" :
           status == 8 ? "2/2 WebSocket" :
           status == 9 ? "Завершено" :
+          status == 11 ? "2/2 Жду Wi-Fi" :
+          status == 12 ? "2/2 Жду синхронизацию" :
+          status == 13 ? "Нет Wi-Fi" :
+          status == 14 ? "Время не синхронизировано" :
+          status == 15 ? "Нет связи со шлюзом" :
+          status == 16 ? "Завершено с паузами" :
           status == 10 ? "Сбой проверки" : "Завершение";
+    const bool waiting = status == 11 || status == 12;
+    const bool failed = status == 10 || (status >= 13 && status <= 15);
     if (status == 6) shade_handle();
-    label(16, 44, 288, status == 10 ? ERROR : READY, title, true);
+    label(16, 44, 288, failed ? ERROR : status == 16 ? CAUTION : READY, title, true);
     label(16, 100, 288, TEXT, caption, true);
     control(RECORDER_CORE_STOP_X, RECORDER_CORE_STOP_Y,
             RECORDER_CORE_STOP_W, RECORDER_CORE_STOP_H, SURFACE,
-            status == 9 ? TEXT : ERROR, status >= 9 ? "Закрыть" : "Остановить");
+            status == 9 ? TEXT : ERROR, status >= 9 && !waiting ? "Закрыть" : "Остановить");
     return;
   }
   shade_handle();

@@ -1608,7 +1608,17 @@ static bool realtime_tick(void) {
   }
   if (testing) {
     audio_test_phase_t phase = audio_test_tick(&voice_settings, now, stop_tap, online);
-    board_ui_realtime_status(phase, false, false);
+    int display = phase;
+    if (phase == AUDIO_TEST_NETWORK && !online) display = board_ip_ready() ? 12 : 11;
+    if (phase == AUDIO_TEST_ERROR) {
+      const char *result = audio_test_stats().result;
+      if (!strcmp(result, "wifi_timeout")) display = 13;
+      else if (!strcmp(result, "tls_timeout")) display = 14;
+      else if (!strcmp(result, "connection") || !strcmp(result, "unavailable") ||
+               !strcmp(result, "timeout")) display = 15;
+    }
+    if (phase == AUDIO_TEST_COMPLETE && audio_test_stats().network_gaps) display = 16;
+    board_ui_realtime_status(display, false, false);
     if (phase != AUDIO_TEST_IDLE) return realtime_foreground(now);
     testing = false;
     voice_ota_voice_end();

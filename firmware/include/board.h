@@ -27,6 +27,12 @@ uint8_t board_brightness_saved(void);
 
 void board_power_tick(bool busy, bool foreground_active, uint32_t now_ms, uint32_t timeout_ms);
 
+typedef struct {
+  int rssi;
+  unsigned channel, disconnects, last_reason, connect_ms, attempts, last_disconnect_ms;
+} board_wifi_stats_t;
+board_wifi_stats_t board_wifi_stats(void);
+
 bool board_wifi_start(const voice_wifi_profile_t profiles[VOICE_WIFI_PROFILE_COUNT]);
 bool board_wifi_start_ap(void);
 bool board_ip_ready(void);
