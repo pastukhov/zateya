@@ -61,3 +61,51 @@ def test_topic_links_supply_adjacent_notes_without_granting_write_context(tmp_pa
     for page in result['retrieved_pages']:
         assert len(page['quotes'])<=4
         assert all(q['quote'] in page['content'] for q in page['quotes'])
+
+
+def test_category_decision_followup_and_switch(tmp_path):
+    route='**Север → Центр → Юг**'
+    write(tmp_path,'wiki/concepts/alpha.md',
+          '# Сводка\n## Основной маршрут\n\n'+route+'\n\nРешение принято.\n'
+          '## Вариант\n\n**Запад → Восток**\n')
+    write(tmp_path,'draft.md','---\ntitle: Экспедиция в Патагонию\ncategory: ["wiki/concepts/alpha"]\n---\n'
+          'Маршрут экспедиции в Патагонию. Города и острова.')
+    write(tmp_path,'other.md','# Патагония\nЭкспедиция и города. Маршрут возможен.\n')
+    write(tmp_path,'repair.md','# Ремонт двигателя\nВыбран новый насос.')
+    reader=VaultRetrieval(tmp_path)
+    question='Какой маршрут экспедиции в Патогонию я запланировал?'
+    initial=reader.search(question)
+    prior={'question':question,'paths':[p['path'] for p in initial['retrieved_pages']]}
+    follow=reader.search('В какой последовательности мы обрещим города и острова?',prior)
+    for result in (initial,follow):
+        first=result['retrieved_pages'][0]
+        assert first['path']=='wiki/concepts/alpha.md'
+        assert first['quotes'][0]['quote']==route
+    assert reader.search('Какой насос двигателя выбрали?',prior)['retrieved_pages'][0]['path']=='repair.md'
+
+
+def test_expanded_search_adds_lower_ranked_evidence(tmp_path):
+    for i in range(14):
+        write(tmp_path,f'item-{i:02}.md','# Проект\nОписание проекта.')
+    reader=VaultRetrieval(tmp_path)
+    initial=reader.search('Проект')
+    expanded=reader.search('Проект',expanded=True)
+    assert len(expanded['retrieved_pages'])<=8
+    assert {p['path'] for p in expanded['retrieved_pages']} - {p['path'] for p in initial['retrieved_pages']}
+
+
+def test_explicit_decision_beats_identically_named_drafts(tmp_path):
+    for i in range(10):
+        write(tmp_path, f'draft-{i}.md', '---\nstatus: draft\n---\n# Проект Маяк\nОбсуждался понедельник.')
+    write(tmp_path, 'z.md', '---\nstatus: approved\n---\n# Проект Маяк\n## Принятое решение\nВстреча в пятницу.')
+    pages = VaultRetrieval(tmp_path).search('Что решили по проекту Маяк?')['retrieved_pages']
+    assert pages[0]['path'] == 'z.md'
+    assert any(q['quote'] == 'Встреча в пятницу.' for q in pages[0]['quotes'])
+
+
+def test_asr_correction_requires_unique_nearby_title(tmp_path):
+    write(tmp_path, 'one.md', '# Патагония\nЭкспедиция.')
+    reader = VaultRetrieval(tmp_path)
+    assert reader.search('Патогония')['retrieved_pages'][0]['path'] == 'one.md'
+    write(tmp_path, 'two.md', '# Патегония\nПлан.')
+    assert not reader.search('Патогония')['retrieved_pages']

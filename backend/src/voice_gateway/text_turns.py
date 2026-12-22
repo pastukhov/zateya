@@ -34,7 +34,7 @@ from backend.src.voice_gateway.knowledge.store import KnowledgeConflict, Knowled
 from backend.src.voice_gateway.models import Transcript
 from backend.src.voice_gateway.models.hermes_response import HermesResponse
 from backend.src.voice_gateway.dialogue import DialogueStore
-from backend.src.voice_gateway.answers import validate_answer
+from backend.src.voice_gateway.answers import answer_contract_issue, validate_answer
 from backend.src.voice_gateway.knowledge.retrieval import VaultRetrieval
 from backend.src.voice_gateway.knowledge import review_voice
 from backend.src.voice_gateway.usage.recorder import UsageRecorder
@@ -147,7 +147,7 @@ class TextTurnProcessor:
         async with self._lock_for(request.context_id):
             try:
                 async with asyncio.timeout(self.deadline_seconds):
-                    result = await self._process(request)
+                    result = await self._process(request, time.monotonic() + self.deadline_seconds)
                     await self._finish_usage(request, result=result, outcome="pending")
                     return result
             except asyncio.CancelledError:
@@ -190,7 +190,7 @@ class TextTurnProcessor:
             operation=operation, note_saved=saved,
         )
 
-    async def _process(self, request: TextTurnRequest) -> TextTurnResult:
+    async def _process(self, request: TextTurnRequest, deadline: float) -> TextTurnResult:
         archive_dir = Path(request.archive_dir)
         review = await asyncio.to_thread(self._review_command, request)
         if review is not None:
@@ -243,7 +243,7 @@ class TextTurnProcessor:
                 )
                 prior=self.dialogue.query_context(request.context_id) if self.dialogue else None
                 retrieved=await asyncio.to_thread(VaultRetrieval(self.knowledge.vault).search,
-                                                  request.transcript,prior)
+                                                  request.transcript,prior, expanded=False)
                 context.update(retrieved)
                 context["previous_query"]=prior
                 atomic_write_json(context_path, context)
@@ -263,6 +263,12 @@ class TextTurnProcessor:
                 atomic_write_json(context_path, context)
             pending = context["pending_clarification"]
 
+        retry_path = archive_dir / "query-retry.json"
+        if retry_path.exists():
+            retry = json.loads(retry_path.read_text())
+            context = retry["context"]
+            atomic_write_json(context_path, context)
+
         if receipt is not None:
             # A crash may have happened after the writer committed but before
             # history did; reuse the durable LLM result without regenerating.
@@ -276,6 +282,9 @@ class TextTurnProcessor:
             # just as stable on retry as a published note.
             response = HermesResponse.model_validate_json((archive_dir / "knowledge-proposal.json").read_text())
             metadata = {"provider": "knowledge", "model": None}
+        elif retry_path.exists():
+            response = HermesResponse.model_validate(retry["response"])
+            metadata = retry["metadata"]
         elif self.agent is not None:
             reply = await self.agent.complete(
                 AgentRequest(request.request_id, request.context_id, request.transcript, context,
@@ -291,6 +300,11 @@ class TextTurnProcessor:
                 }
             )
             metadata = {"provider": reply.provider, "model": reply.model}
+            if context is not None and self._plain_query(response) and response.answer.status == "not_found":
+                response, context, metadata = await self._retry_query(
+                    request, response, context, metadata, retry_path, deadline
+                )
+                atomic_write_json(context_path, context)
         else:
             response = await self.hermes.run(request.transcript)
             metadata = {"provider": "hermes", "model": None}
@@ -403,6 +417,72 @@ class TextTurnProcessor:
             clarification=clarification,
             answer=answer,
         )
+
+    @staticmethod
+    def _plain_query(response):
+        proposal = response.note.knowledge
+        return (
+            response.answer is not None and proposal is not None and
+            proposal.operation == "query" and not response.note.create and
+            not proposal.pages and not proposal.organization and
+            not response.clarification and not response.dialogue_resolution
+        )
+
+    async def _retry_query(self, request, response, context, metadata, retry_path, deadline):
+        if answer_contract_issue(response, context):
+            return response, context, metadata
+
+        # Persist the fallback before attempting a second model call. A crash
+        # can then resume publication without spending another retry.
+        def save(candidate, candidate_context, candidate_metadata):
+            atomic_write_json(retry_path, {
+                "response": candidate.model_dump(exclude_unset=True),
+                "context": candidate_context,
+                "metadata": candidate_metadata,
+            })
+
+        save(response, context, metadata)
+        try:
+            budget = min(30.0, deadline - time.monotonic() - 5.0)
+            if budget <= 0:
+                return response, context, metadata
+            async with asyncio.timeout(budget):
+                retrieved = await asyncio.to_thread(
+                    VaultRetrieval(self.knowledge.vault).search,
+                    request.transcript, context.get("previous_query"), expanded=True,
+                )
+                def quotes(snapshot):
+                    return {(page["path"], quote["quote"])
+                            for page in snapshot.get("retrieved_pages", [])
+                            for quote in page.get("quotes", [])}
+                new_quotes = quotes(retrieved) - quotes(context)
+                if not new_quotes:
+                    return response, context, metadata
+                expanded = {**context, **retrieved}
+                reply = await self.agent.complete(AgentRequest(
+                    request.request_id + ":query-retry", request.context_id,
+                    request.transcript, expanded,
+                    channel=request.channel, turn_id=request.turn_id,
+                ))
+                candidate = HermesResponse.model_validate({
+                    "reply": reply.reply, "note": reply.note,
+                    "clarification": reply.clarification,
+                    "dialogue_resolution": reply.dialogue_resolution,
+                    "answer": reply.answer,
+                })
+                if not self._plain_query(candidate) or answer_contract_issue(candidate, expanded):
+                    return response, context, metadata
+                answer = validate_answer(candidate, expanded)
+                if answer["status"] not in {"found", "conflicting"}:
+                    return response, context, metadata
+                if not any((item["path"], item["quote"]) in new_quotes for item in answer["citations"]):
+                    return response, context, metadata
+                candidate_metadata = {"provider": reply.provider, "model": reply.model}
+                save(candidate, expanded, candidate_metadata)
+                return candidate, expanded, candidate_metadata
+        except Exception:
+            logger.warning("Expanded query unavailable for turn %s", request.turn_id)
+        return response, context, metadata
 
     def _review_exchange(self):
         if self.review_voice is None:
