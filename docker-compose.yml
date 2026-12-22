@@ -128,6 +128,7 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
     environment:
       TMPDIR: /tmp
+      VOICE_BIND_PORT: ${VOICE_BIND_PORT:-8080}
       ZATEYA_AUDIT_OPENAI_KEY: ${ZATEYA_AUDIT_OPENAI_KEY:-}
       ZATEYA_INDEX_NAME: ${ZATEYA_INDEX_NAME:-obsidian}
     cpus: 0.5

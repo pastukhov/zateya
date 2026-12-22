@@ -74,6 +74,28 @@ server {
         proxy_read_timeout 3s;
         proxy_send_timeout 3s;
     }
+    # The semantic worker verifies credentials with backend before accepting.
+    location = /api/voice/realtime {
+        if ($request_method != GET) { return 405; }
+        if ($http_upgrade !~* "^websocket$") { return 426; }
+        if ($args != "") { return 400; }
+        limit_req zone=recorder_uploads burst=3 nodelay;
+        limit_conn recorder_connections 2;
+        set $dialog knowledge-semantic:8091;
+        proxy_pass http://$dialog;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade websocket;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-Device-Id $http_x_device_id;
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header X-Real-IP "";
+        proxy_set_header Forwarded "";
+        proxy_buffering off;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 100s;
+        proxy_send_timeout 15s;
+    }
     location = /api/voice/turns {
         if ($request_method != POST) { return 405; }
         auth_request /_device_auth;

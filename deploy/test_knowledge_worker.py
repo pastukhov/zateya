@@ -46,7 +46,7 @@ def test_worker_compose_is_isolated(tmp_path):
         assert service["environment"]["TMPDIR"] == "/tmp"
     semantic = config["services"]["knowledge-semantic"]
     assert semantic["environment"] == {
-        "TMPDIR": "/tmp", "ZATEYA_INDEX_NAME": "obsidian", "ZATEYA_AUDIT_OPENAI_KEY": "",
+        "TMPDIR": "/tmp", "ZATEYA_INDEX_NAME": "obsidian", "ZATEYA_AUDIT_OPENAI_KEY": "", "VOICE_BIND_PORT": "8080",
     }
     proxy_environment = config["services"]["alice-proxy"]["environment"]
     # Compose versions differ in whether the normalized form escapes $.
