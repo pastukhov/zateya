@@ -9,7 +9,7 @@ typedef struct {
  bool wifi, usb, charging, setup, hold_mode; unsigned wake_status;
  bool touch_input, touch_ready, settings_menu, shade, shade_actions_allowed, brightness_save_failed;
  int realtime_state;
- bool realtime_available, realtime_automatic;
+ bool realtime_available, realtime_automatic, audio_test_available;
  bool wake_enabled, wake_save_failed;
  recorder_ui_focus_t focus;
  uint8_t brightness_level;

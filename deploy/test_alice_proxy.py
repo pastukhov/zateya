@@ -35,9 +35,15 @@ def test_proxy_boundary(tmp_path):
     name = 'alice-test-' + uuid.uuid4().hex[:10]
     mock = tmp_path / 'mock.py'
     mock.write_text('''from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
+import json, sys
 class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
+  if self.path == '/api/voice/audio-test':
+   valid = (self.headers.get('Authorization') == 'Bearer test-marker'
+            and self.headers.get('X-Device-Id') == 'test'
+            and self.headers.get('Upgrade') == 'websocket'
+            and self.headers.get('Connection') == 'upgrade')
+   self.send_response(204 if valid else 401); self.end_headers(); return
   if self.path == '/api/voice/auth':
    if self.headers.get('Content-Length') is not None:
     self.send_response(400); self.end_headers(); return
@@ -49,7 +55,7 @@ class Handler(BaseHTTPRequestHandler):
   result = json.dumps(dict(path=self.path, auth=self.headers.get('Authorization'), body=body.decode())).encode()
   self.send_response(200); self.end_headers(); self.wfile.write(result)
  def log_message(self, *args): pass
-ThreadingHTTPServer(('0.0.0.0', 8099), Handler).serve_forever()
+ThreadingHTTPServer(('0.0.0.0', int(sys.argv[1])), Handler).serve_forever()
 ''')
     backend_image = ensure_image('python:3.12-slim')
     proxy_image = ensure_image('nginx:stable-alpine')
@@ -77,13 +83,18 @@ ThreadingHTTPServer(('0.0.0.0', 8099), Handler).serve_forever()
         assert proxy
         docker('run', '-d', '--name', name+'-backend', '--network', name+'_default',
                '--network-alias', 'backend', '-v', f'{mock}:/mock.py:ro',
-               backend_image, 'python', '/mock.py')
+               backend_image, 'python', '/mock.py', '8099')
+        docker('run', '-d', '--name', name+'-semantic', '--network', name+'_default',
+               '--network-alias', 'knowledge-semantic', '-v', f'{mock}:/mock.py:ro',
+               backend_image, 'python', '/mock.py', '8091')
         port = docker('port', proxy, '8080/tcp').rsplit(':', 1)[1]
         base = f'http://127.0.0.1:{port}'
-        def request(path, method='GET', body=None, token='test-marker', device='test'):
+        def request(path, method='GET', body=None, token='test-marker', device='test', upgrade=False):
             req = urllib.request.Request(base+path, data=body, method=method,
                                          headers={'Authorization': 'Bearer '+token, 'X-Device-Id': device,
                                                   'Content-Type': 'application/json'})
+            if upgrade:
+                req.add_header('Upgrade', 'websocket')
             try:
                 with urllib.request.urlopen(req, timeout=3) as response:
                     return response.status, response.read()
@@ -114,6 +125,11 @@ ThreadingHTTPServer(('0.0.0.0', 8099), Handler).serve_forever()
         assert request('/api/alice/webhook', 'POST', b'x'*65537)[0] == 413
         assert request('/api/voice/realtime')[0] == 426
         assert request('/api/voice/realtime', 'POST', b'')[0] == 405
+        assert request('/api/voice/audio-test')[0] == 426
+        assert request('/api/voice/audio-test', 'POST', b'')[0] == 405
+        assert request('/api/voice/audio-test?unexpected=1', upgrade=True)[0] == 400
+        assert request('/api/voice/audio-test', upgrade=True)[0] == 204
+        assert request('/api/voice/audio-test', upgrade=True, token='wrong')[0] == 401
         assert request('/api/voice/turns')[0] == 405
         for path in ['/api/device/cues/generation', '/api/device/cues/mp3/'+'a'*64+'/listening.mp3', '/api/voice/history', '/api/voice/turns/'+str(uuid.uuid4())+'/answer', '/api/firmware/manifest', '/api/voice/turns/'+str(uuid.uuid4()),
                      '/api/device/cues/listening?codec=opus-v1', '/api/device/cues/audio/'+'a'*64+'.vop', '/api/device/cues/listening', '/api/device/cues/processing', '/api/device/cues/offline',
@@ -143,5 +159,6 @@ ThreadingHTTPServer(('0.0.0.0', 8099), Handler).serve_forever()
         assert 'original_utterance' not in logs
     finally:
         subprocess.run(['docker', 'rm', '-f', name+'-backend'], capture_output=True)
+        subprocess.run(['docker', 'rm', '-f', name+'-semantic'], capture_output=True)
         subprocess.run(['docker', *args, 'down'], capture_output=True)
         subprocess.run(['docker', 'image', 'rm', name+':latest'], capture_output=True)

@@ -10,6 +10,7 @@ from . import realtime_service as service
 HEADERS = {"Authorization": "Bearer synthetic", "X-Device-Id": "recorder"}
 WAKE_HEADERS = {**HEADERS, "X-Zateya-Wake": "1"}
 PATH = "/api/voice/realtime"
+AUDIO_TEST_PATH = "/api/voice/audio-test"
 
 
 @pytest.fixture
@@ -44,6 +45,95 @@ def test_realtime_denies_before_provider(stubs):
         with pytest.raises(WebSocketDisconnect), client.websocket_connect(PATH, headers=HEADERS):
             pytest.fail("accepted incorrect token")
         assert not opened
+
+
+def test_audio_test_denies_unauthorized_devices(stubs):
+    auth, opened = stubs
+    with TestClient(service.create_app(None)) as client:
+        for path, headers in (
+            (AUDIO_TEST_PATH, {}),
+            (AUDIO_TEST_PATH, {**HEADERS, "Origin": "https://example.org"}),
+            (AUDIO_TEST_PATH + "?secret=1", HEADERS),
+        ):
+            with pytest.raises(WebSocketDisconnect), client.websocket_connect(path, headers=headers):
+                pytest.fail("accepted invalid device")
+        auth.assert_not_awaited()
+        auth.return_value = False
+        with pytest.raises(WebSocketDisconnect), client.websocket_connect(AUDIO_TEST_PATH, headers=HEADERS):
+            pytest.fail("accepted incorrect token")
+        assert not opened
+
+
+def test_audio_test_echo_and_drain_without_provider_or_budget(stubs, monkeypatch):
+    auth, opened = stubs
+    budget = Mock(side_effect=AssertionError("Audio test opened ledger"))
+    monkeypatch.setattr(service, "shared_budget", budget)
+    auth.return_value = True
+    with TestClient(service.create_app(None)) as client:
+        with client.websocket_connect(AUDIO_TEST_PATH, headers=HEADERS) as socket:
+            assert socket.receive_text() == "ready"
+            assert socket.receive_text() == "speaking"
+            for frame in (bytes(range(240)) * 4, bytes(960), b"\x01" * 960):
+                socket.send_bytes(frame)
+                assert socket.receive_bytes() == frame
+            socket.send_text("played:20")
+            socket.send_text("end")
+            assert socket.receive_text() == "listening"
+            socket.send_text("played:60")
+            socket.send_text("done")
+            assert socket.receive_text() == "done"
+            assert socket.receive()["type"] == "websocket.close"
+    auth.assert_awaited_once_with("recorder", "Bearer synthetic")
+    budget.assert_not_called()
+    assert not opened
+
+
+def test_audio_test_allowed_while_realtime_standby(stubs, monkeypatch):
+    _, opened = stubs
+    detector = Mock(feed=Mock(return_value=False))
+    monkeypatch.setattr(service, "WakeDetector", Mock(return_value=detector))
+    with TestClient(service.create_app("synthetic")) as client:
+        with client.websocket_connect(PATH, headers=WAKE_HEADERS) as standby_socket:
+            assert standby_socket.receive_text() == "standby"
+            with client.websocket_connect(AUDIO_TEST_PATH, headers=HEADERS) as audio_socket:
+                assert audio_socket.receive_text() == "ready"
+                assert audio_socket.receive_text() == "speaking"
+                audio_socket.send_bytes(bytes(960))
+                assert audio_socket.receive_bytes() == bytes(960)
+                audio_socket.send_text("end")
+                assert audio_socket.receive_text() == "listening"
+                # Leaving the connection after listening must not send another frame.
+            standby_socket.send_text("done")
+            assert standby_socket.receive_text() == "done"
+    assert not opened
+
+
+@pytest.mark.parametrize("event", ["wrong_frame", "wrong_command", "limit", "after_end", "timeout"])
+def test_audio_test_protocol_errors(stubs, monkeypatch, event):
+    _, opened = stubs
+    monkeypatch.setattr(service, "AUDIO_TEST_FRAMES", 2)
+    if event == "timeout":
+        monkeypatch.setattr(service, "AUDIO_TEST_SECONDS", 0.1)
+    with TestClient(service.create_app("synthetic")) as client:
+        with client.websocket_connect(AUDIO_TEST_PATH, headers=HEADERS) as socket:
+            assert socket.receive_text() == "ready"
+            assert socket.receive_text() == "speaking"
+            if event == "wrong_frame":
+                socket.send_bytes(bytes(640))
+            elif event == "wrong_command":
+                socket.send_text("paused")
+            elif event == "limit":
+                for _ in range(2):
+                    socket.send_bytes(bytes(960))
+                    assert socket.receive_bytes() == bytes(960)
+                socket.send_bytes(bytes(960))
+            elif event == "after_end":
+                socket.send_text("end")
+                assert socket.receive_text() == "listening"
+                socket.send_bytes(bytes(960))
+            assert socket.receive_text() == "error"
+            assert socket.receive()["code"] == 1011
+    assert not opened
 
 
 def test_realtime_is_exclusive_and_releases_session(stubs):

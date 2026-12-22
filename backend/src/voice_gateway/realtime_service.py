@@ -22,6 +22,9 @@ KEEPALIVE_SECONDS = 30
 STANDBY_FRAME_BYTES = 640
 FRAME_TIMEOUT = 5
 PAUSE_TIMEOUT = 5
+AUDIO_TEST_SECONDS = 35
+AUDIO_TEST_FRAMES = 500
+AUDIO_TEST_FRAME_BYTES = 960
 
 
 async def authorize(device, authorization):
@@ -118,6 +121,35 @@ async def standby(ws):
             raise ValueError("Invalid standby pause packet")
 
 
+async def audio_test(ws):
+    """Echo synthetic PCM on the local server with bounded duration and volume."""
+    frames = 0
+    ended = False
+    async with asyncio.timeout(AUDIO_TEST_SECONDS):
+        await ws.send_text("ready")
+        await ws.send_text("speaking")
+        while True:
+            event = await ws.receive()
+            if event["type"] == "websocket.disconnect":
+                raise WebSocketDisconnect(event.get("code", 1000))
+            pcm = event.get("bytes")
+            command = event.get("text") or ""
+            if command == "done":
+                return
+            if command.startswith("played:"):
+                value = command.removeprefix("played:")
+                if value.isascii() and value.isdecimal() and len(value) <= 8:
+                    continue
+            if command == "end" and not ended:
+                ended = True
+                await ws.send_text("listening")
+                continue
+            if ended or pcm is None or len(pcm) != AUDIO_TEST_FRAME_BYTES or frames >= AUDIO_TEST_FRAMES:
+                raise ValueError("Invalid audio test packet")
+            frames += 1
+            await ws.send_bytes(pcm)
+
+
 def create_app(key, review_loop=None):
     @asynccontextmanager
     async def lifespan(app):
@@ -134,6 +166,32 @@ def create_app(key, review_loop=None):
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     session = asyncio.Lock()
+
+    @app.websocket("/api/voice/audio-test")
+    async def test_audio(ws: WebSocket):
+        device = ws.headers.get("x-device-id")
+        authorization = ws.headers.get("authorization")
+        if (not device or not authorization or "origin" in ws.headers
+                or ws.query_params):
+            return await ws.close(code=1008)
+        try:
+            allowed = await authorize(device, authorization)
+        except (ValueError, httpx.HTTPError):
+            allowed = False
+        if not allowed:
+            return await ws.close(code=1008)
+        await ws.accept()
+        try:
+            # Keep upgrade and first control frames separate for ESP-IDF.
+            await asyncio.sleep(0.1)
+            await audio_test(ws)
+        except WebSocketDisconnect:
+            return
+        except Exception as exc:
+            logger.warning("Audio test stopped (%s)", type(exc).__name__)
+            await finish(ws, "error", 1011)
+            return
+        await finish(ws, "done", 1000)
 
     @app.websocket("/api/voice/realtime")
     async def realtime(ws: WebSocket):

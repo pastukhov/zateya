@@ -64,6 +64,7 @@
 #if defined(ESP_PLATFORM) && defined(VOICE_BOARD_CORES3_LITE)
 #include "voice_realtime.h"
 #include "audio_realtime.h"
+#include "voice_audio_test.h"
 #include "voice_powered_dialog.h"
 #endif
 #include <stdbool.h>
@@ -1569,18 +1570,74 @@ static bool realtime_audio_tick(void) {
   return true;
 }
 
+static bool realtime_foreground(uint32_t now) {
+  voice_offline_set_foreground_busy(true);
+  voice_cue_cache_set_idle(false);
+  voice_diag_delivery_set_idle(false);
+  board_display_update(STATE_IDLE, now, SCREEN_PROCESSING_THINKING,
+                       (screen_recording_timer_t){0});
+  board_power_tick(true, true, now, voice_settings.sleep_timeout_seconds * 1000U);
+  return true;
+}
+
 static bool realtime_tick(void) {
+  static bool testing, switching_to_manual;
   realtime_progress = false;
   uint32_t now = hw_clock_ms();
   const bool enabled = voice_settings_wake_enabled();
+  const bool stop_tap = board_ui_realtime_stop_tap();
   voice_powered_dialog_update(&powered_dialog, board_usb_powered(),
-                              realtime_active && realtime_automatic && board_ui_realtime_touched(),
+                              realtime_active && realtime_automatic && stop_tap,
                               enabled, now);
-  const bool available = app_state() == STATE_IDLE && !wake_active &&
+  const bool idle = app_state() == STATE_IDLE && !wake_active &&
       !app.turn_task_active && !feedback_active && !voice_feedback_pending(&feedback) &&
-      !voice_ota_busy() && !voice_ota_boot_pending() && board_network_ready() &&
-      voice_tls_ready() && !voice_realtime_running();
+      !voice_ota_busy() && !voice_ota_boot_pending();
+  const bool online = board_network_ready() && voice_tls_ready();
+  const bool available = idle && online && !voice_realtime_running();
   const bool manual = board_ui_realtime_tap();
+  const bool sound = board_ui_audio_test_tap();
+  const bool standby = realtime_active && realtime_automatic &&
+                       voice_realtime_state() == VOICE_REALTIME_STANDBY;
+
+  // Keep the OTA gate while switching away from the standby socket.
+  if (standby && (sound || manual)) {
+    realtime_audio_stop();
+    voice_realtime_stop();
+    realtime_active = realtime_automatic = false;
+    switching_to_manual = manual;
+    testing = sound;
+    if (testing) audio_test_begin();
+  } else if (sound && idle && !testing && !realtime_active && !switching_to_manual) {
+    wake_stop();
+    if (voice_ota_voice_begin()) {
+      testing = true;
+      audio_test_begin();
+    }
+  }
+  if (testing) {
+    audio_test_phase_t phase = audio_test_tick(&voice_settings, now, stop_tap, online);
+    board_ui_realtime_status(phase, false, false);
+    if (phase != AUDIO_TEST_IDLE) return realtime_foreground(now);
+    testing = false;
+    voice_ota_voice_end();
+    return false;
+  }
+  if (switching_to_manual) {
+    if (!stop_tap && voice_realtime_running()) {
+      board_ui_realtime_status(VOICE_REALTIME_CONNECTING, false, false);
+      return realtime_foreground(now);
+    }
+    switching_to_manual = false;
+    if (stop_tap || !online || !voice_realtime_start(&voice_settings, false)) {
+      voice_ota_voice_end();
+      board_ui_realtime_status(0, false, false);
+      if (!stop_tap) enter_state(STATE_ERROR, "dialog connection failed");
+      return false;
+    }
+    realtime_active = true;
+    realtime_used = 0;
+    realtime_generation = voice_realtime_clear_generation();
+  }
   const bool automatic = voice_powered_dialog_allowed(&powered_dialog, enabled, now) &&
       voice_gateway_health_status() == 200 &&
       board_ui_realtime_eligible() && !board_ui_voice_touch_down() &&
@@ -1602,7 +1659,7 @@ static bool realtime_tick(void) {
   } else if (realtime_active) {
     voice_realtime_state_t status = voice_realtime_state();
     bool failed = status == VOICE_REALTIME_ERROR;
-    bool stop = manual || status == VOICE_REALTIME_DONE ||
+    bool stop = stop_tap || status == VOICE_REALTIME_DONE ||
         status == VOICE_REALTIME_IDLE || failed ||
         (realtime_automatic && (!enabled || !powered_dialog.powered || powered_dialog.suppressed));
     if (!stop) {
@@ -1626,15 +1683,7 @@ static bool realtime_tick(void) {
     realtime_display_state = VOICE_REALTIME_SPEAKING;
   board_ui_realtime_status(realtime_display_state,
                            available && !realtime_active, realtime_active && realtime_automatic);
-  if (realtime_active) {
-    voice_offline_set_foreground_busy(true);
-    voice_cue_cache_set_idle(false);
-    voice_diag_delivery_set_idle(false);
-    board_display_update(STATE_IDLE, now, SCREEN_PROCESSING_THINKING,
-                         (screen_recording_timer_t){0});
-    board_power_tick(true, true, now, voice_settings.sleep_timeout_seconds * 1000U);
-  }
-  return realtime_active;
+  return realtime_active && realtime_foreground(now);
 }
 #endif
 

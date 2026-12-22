@@ -15,6 +15,9 @@ typedef enum {
 } voice_realtime_state_t;
 
 bool voice_realtime_start(const voice_settings_t *settings, bool automatic);
+bool voice_realtime_test_start(const voice_settings_t *settings);
+/* Send end after every accepted test PCM frame has been written. */
+void voice_realtime_test_end(void);
 bool voice_realtime_running(void);
 void voice_realtime_stop(void);
 voice_realtime_state_t voice_realtime_state(void);

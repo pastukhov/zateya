@@ -12,7 +12,7 @@ if(VOICE_BOARD_CAPSULE)
       voice_offline_queue.c voice_ota_esp.c voice_ota_policy.c voice_settings.c voice_setup_access.c voice_tls.c
       voice_transport.c voice_turn_client.c voice_wifi_profiles.c voice_wifi_setup.c)
 elseif(VOICE_BOARD_CORES3_LITE)
-  list(APPEND app_sources board_cores3_lite.c audio_cores3_lite.c voice_realtime.c)
+  list(APPEND app_sources board_cores3_lite.c audio_cores3_lite.c voice_realtime.c reference.S)
 else()
   list(APPEND app_sources board_sticks3.c audio_sticks3.c board_orientation.c
        vendor/bmi270/bmi270.c vendor/bmi270/bmi2.c)

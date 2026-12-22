@@ -275,13 +275,17 @@ esp_err_t board_brightness_save(uint8_t level) {
 
 #ifdef VOICE_BOARD_CORES3_LITE
 static bool s_realtime_tap, s_realtime_available, s_realtime_automatic;
+static bool s_realtime_stop_tap, s_audio_test_tap, s_audio_test_available;
 static int s_realtime_state;
 bool board_ui_realtime_tap(void) { return s_realtime_tap; }
+bool board_ui_realtime_stop_tap(void) { return s_realtime_stop_tap; }
+bool board_ui_audio_test_tap(void) { return s_audio_test_tap; }
 bool board_ui_realtime_touched(void) { return s_user_active; }
 bool board_ui_realtime_eligible(void) {
   return !s_user_active && !s_recorder_ui.shade && !s_manual_setup;
 }
 void board_ui_realtime_status(int status, bool available, bool automatic) {
+  if (status != 0 && status != 6) s_recorder_ui.shade = false;
   s_realtime_state = status;
   s_realtime_automatic = automatic;
   s_realtime_available = available;
@@ -296,7 +300,10 @@ void board_ui_tick(bool can_open_settings, uint32_t now_ms) {
 #ifdef VOICE_BOARD_CORES3_LITE
   s_voice_tap = false;
   s_realtime_tap = false;
-  s_shade_actions_allowed = can_open_settings;
+  s_realtime_stop_tap = false;
+  s_audio_test_tap = false;
+  s_shade_actions_allowed = can_open_settings && s_realtime_state == 0;
+  s_audio_test_available = can_open_settings && (s_realtime_state == 0 || s_realtime_state == 6);
   unsigned points;
   int x, y;
   if (!board_touch_read(&points, &x, &y)) return;
@@ -307,14 +314,17 @@ void board_ui_tick(bool can_open_settings, uint32_t now_ms) {
     .voice_visible = s_voice_visible,
     .setup = s_setup_visible,
     .settings_allowed = s_shade_actions_allowed,
-    .realtime_available = s_realtime_available,
+    .realtime_available = s_realtime_available || s_realtime_state == 6,
+    .audio_test_available = s_audio_test_available,
     .realtime_active = s_realtime_state != 0,
-    .realtime_automatic = s_realtime_automatic,
+    .realtime_standby = s_realtime_state == 6,
   };
   command = recorder_ui_touch(&s_recorder_ui, points, x, y, now_ms, context);
   /* The zero-debounce Core button driver sees one press edge for a completed
    * tap and a release on the next loop. Toggle dictation consumes the edges. */
   s_realtime_tap = command.kind == RECORDER_UI_REALTIME;
+  s_realtime_stop_tap = command.kind == RECORDER_UI_REALTIME_STOP;
+  s_audio_test_tap = command.kind == RECORDER_UI_AUDIO_TEST;
   s_voice_tap = command.kind == RECORDER_UI_VOICE_TAP;
 #else
   bool key1 = hw_button_raw();
@@ -450,7 +460,8 @@ void board_display_update(state_t state, uint32_t now_ms,
 #ifdef VOICE_BOARD_CORES3_LITE
   model.realtime_state = s_realtime_state;
   model.realtime_automatic = s_realtime_automatic;
-  model.realtime_available = s_realtime_available;
+  model.realtime_available = s_realtime_available || s_realtime_state == 6;
+  model.audio_test_available = s_audio_test_available;
 #endif
   model.offline = offline;
   model.touch_ready = (offline.card_ready || (backend_status != 0 && s_wifi_connected)) &&
@@ -478,7 +489,7 @@ void board_display_update(state_t state, uint32_t now_ms,
     model.battery_percent, model.usb, model.charging, model.setup, model.hold_mode,
     diag_busy, ota_busy, ota_pending, ota_percent, wake_status, model.touch_ready,
     model.settings_menu, model.shade, model.shade_actions_allowed, model.focus, model.brightness_level, model.brightness_save_failed,
-    model.wake_enabled, model.wake_save_failed, model.realtime_state, model.realtime_available, model.realtime_automatic,
+    model.wake_enabled, model.wake_save_failed, model.realtime_state, model.realtime_available, model.realtime_automatic, model.audio_test_available,
     offline.card_ready, offline.just_saved, offline.storage_error, offline.delivery_blocked,
     offline.pending, recording_timer.warning,
   };

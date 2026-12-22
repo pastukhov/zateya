@@ -35,7 +35,7 @@ typedef struct {
 static struct {
   lv_obj_t *root;
   view_item_t labels[15];
-  view_item_t boxes[10];
+  view_item_t boxes[11];
   unsigned labels_used, boxes_used;
   lv_obj_t *qr;
   lv_obj_t *idle_icon;
@@ -279,20 +279,24 @@ static void shade_handle(void) {
 }
 
 static void core_status(const screen_render_model_t *m, int height) {
-  if (m->realtime_automatic && m->realtime_state == 6) {
-    shade_handle();
-    label(16, 33, 288, READY, "Жду слово «Затея»", true);
-    place_idle_icon(RECORDER_CORE_ICON_X - RECORDER_CORE_ICON_RADIUS,
-                    RECORDER_CORE_ICON_Y - RECORDER_CORE_ICON_RADIUS, RECORDER_CORE_ICON_RADIUS);
-    label(16, 196, 288, MUTED, "Коснитесь для остановки", true);
-    return;
-  }
   if (m->realtime_state) {
-    label(16, 44, 288, ERROR, "Живой диалог", true);
-    label(16, 100, 288, TEXT, m->realtime_state == 1 ? "Подключение" :
-          m->realtime_state == 3 ? "Ответ · микрофон на паузе" :
-          m->realtime_state == 2 ? "Микрофон включён" : "Завершение", true);
-    control(16, 174, 288, 44, SURFACE, ERROR, "Остановить");
+    const int status = m->realtime_state;
+    const bool audio_test = status >= 7;
+    const char *title = audio_test ? "Проверка звука" : "Живой диалог";
+    const char *caption = status == 1 ? "Подключение" :
+          status == 2 ? "Микрофон включён" :
+          status == 3 ? "Ответ. Микрофон на паузе" :
+          status == 6 ? "Жду слово Затея" :
+          status == 7 ? "1/2 Память" :
+          status == 8 ? "2/2 WebSocket" :
+          status == 9 ? "Завершено" :
+          status == 10 ? "Сбой проверки" : "Завершение";
+    if (status == 6) shade_handle();
+    label(16, 44, 288, status == 10 ? ERROR : READY, title, true);
+    label(16, 100, 288, TEXT, caption, true);
+    control(RECORDER_CORE_STOP_X, RECORDER_CORE_STOP_Y,
+            RECORDER_CORE_STOP_W, RECORDER_CORE_STOP_H, SURFACE,
+            status == 9 ? TEXT : ERROR, status >= 9 ? "Закрыть" : "Остановить");
     return;
   }
   shade_handle();
@@ -377,6 +381,8 @@ static void core_shade(const screen_render_model_t *m) {
   battery_label(m, 218, 20, 86);
   if (m->state == STATE_RECORDING)
     label(127, 20, 85, accent(m), m->timer.text, true);
+  else if (m->realtime_state == 6)
+    label(127, 20, 85, READY, "Ожидание", true);
   else if (!m->shade_actions_allowed)
     label(127, 20, 85, accent(m), m->state == STATE_PLAYING ? "Ответ" : "Занято", true);
   box(16, 46, 288, 1, RULE);
@@ -410,11 +416,12 @@ static void core_shade(const screen_render_model_t *m) {
   box(marker - 5, RECORDER_CORE_SLIDER_Y - 6, 11, 18, READY);
   const int wake_x = RECORDER_CORE_SHADE_WAKE_X;
   const int wake_y = RECORDER_CORE_SHADE_WAKE_Y + 2;
-  const uint32_t wake_color = m->shade_actions_allowed ? TEXT : MUTED;
-  box(wake_x, wake_y + 2, 16, 16, m->shade_actions_allowed ? MUTED : RULE);
+  const bool wake_allowed = m->shade_actions_allowed || m->realtime_state == 6;
+  const uint32_t wake_color = wake_allowed ? TEXT : MUTED;
+  box(wake_x, wake_y + 2, 16, 16, wake_allowed ? MUTED : RULE);
   box(wake_x + 2, wake_y + 4, 12, 12, BACKGROUND);
   if (m->wake_enabled)
-    box(wake_x + 4, wake_y + 6, 8, 8, m->shade_actions_allowed ? READY : MUTED);
+    box(wake_x + 4, wake_y + 6, 8, 8, wake_allowed ? READY : MUTED);
   label(wake_x + 24, wake_y, 167, wake_color, "Диалог по слову", false);
   label(wake_x + 192, wake_y, 96, m->wake_save_failed ? ERROR : MUTED,
         m->wake_save_failed ? "Не сохран." : "При USB", true);
@@ -422,6 +429,9 @@ static void core_shade(const screen_render_model_t *m) {
   control(RECORDER_CORE_SHADE_WIFI_X, RECORDER_CORE_SHADE_BUTTON_Y,
           RECORDER_CORE_SHADE_WIFI_W, RECORDER_CORE_SHADE_BUTTON_H, SURFACE,
           m->shade_actions_allowed ? TEXT : MUTED, "Wi-Fi");
+  control(RECORDER_CORE_SHADE_AUDIO_X, RECORDER_CORE_SHADE_BUTTON_Y,
+          RECORDER_CORE_SHADE_AUDIO_W, RECORDER_CORE_SHADE_BUTTON_H, SURFACE,
+          m->audio_test_available ? TEXT : MUTED, "Звук");
   control(RECORDER_CORE_SHADE_REALTIME_X, RECORDER_CORE_SHADE_BUTTON_Y,
           RECORDER_CORE_SHADE_REALTIME_W, RECORDER_CORE_SHADE_BUTTON_H, SURFACE,
           m->realtime_available ? TEXT : MUTED, "Диалог");
@@ -572,7 +582,7 @@ void recorder_lvgl_view(const screen_render_model_t *m, int width, int height) {
   s_view.labels_used = s_view.boxes_used = 0;
   s_view.qr_used = s_view.idle_icon_used = s_view.battery_icon_used = false;
 
-  if (m->touch_input && m->realtime_state) {
+  if (m->touch_input && m->realtime_state && !(m->realtime_state == 6 && m->shade)) {
     core_status(m, height);
   } else if (m->touch_input && m->shade) {
     core_shade(m);
