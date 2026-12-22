@@ -551,9 +551,12 @@ static esp_err_t h_config_get(httpd_req_t *req) {
   audio_test_stats_t test = audio_test_stats();
   used += (size_t)snprintf(body + used, sizeof(body) - used,
       ",\"audio_test\":{\"phase\":%u,\"frames\":%u,\"local\":%u,\"sent\":%u,"
-      "\"returned\":%u,\"mismatches\":%u,\"rebuffers\":%u,\"max_gap_ms\":%u,\"result\":\"%s\"}",
+      "\"returned\":%u,\"mismatches\":%u,\"rebuffers\":%u,\"max_gap_ms\":%u,"
+      "\"local_max_gap_ms\":%u,\"local_gap_ms\":%u,\"network_gap_ms\":%u,"
+      "\"local_gaps\":%u,\"network_gaps\":%u,\"result\":\"%s\"}",
       test.phase, test.frames, test.local, test.sent, test.returned, test.mismatches,
-      test.rebuffers, test.max_gap_ms, test.result ? test.result : "idle");
+      test.rebuffers, test.max_gap_ms, test.local_max_gap_ms, test.local_gap_ms,
+      test.network_gap_ms, test.local_gaps, test.network_gaps, test.result ? test.result : "idle");
   voice_realtime_diagnostics_t realtime = voice_realtime_diagnostics();
   used += (size_t)snprintf(body + used, sizeof(body) - used,
       ",\"realtime_diagnostics\":{\"error\":\"%s\",\"detail\":%d,\"upgrade_status\":%d,"
