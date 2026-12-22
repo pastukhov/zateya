@@ -20,8 +20,10 @@
 #define RECORDER_CORE_AP_ICON_RADIUS 32
 #define RECORDER_CORE_SHADE_BUTTON_Y 193
 #define RECORDER_CORE_SHADE_BUTTON_H 39
-#define RECORDER_CORE_SHADE_WIFI_X 75
-#define RECORDER_CORE_SHADE_WIFI_W 170
+#define RECORDER_CORE_SHADE_WIFI_X 16
+#define RECORDER_CORE_SHADE_WIFI_W 145
+#define RECORDER_CORE_SHADE_REALTIME_X 169
+#define RECORDER_CORE_SHADE_REALTIME_W 135
 #define RECORDER_CORE_SLIDER_Y 153
 #define RECORDER_CORE_SHADE_WAKE_X 16
 #define RECORDER_CORE_SHADE_WAKE_Y 169
@@ -44,6 +46,7 @@ typedef enum {
   RECORDER_UI_WIFI_SETUP,
   RECORDER_UI_WAKE_TOGGLE,
   RECORDER_UI_VOICE_TAP,
+  RECORDER_UI_REALTIME,
   RECORDER_UI_BRIGHTNESS_REVERT,
 } recorder_ui_command_kind_t;
 
@@ -61,6 +64,7 @@ typedef enum {
   RECORDER_TOUCH_SLIDER,
   RECORDER_TOUCH_WIFI,
   RECORDER_TOUCH_WAKE,
+  RECORDER_TOUCH_REALTIME,
 } recorder_touch_area_t;
 
 typedef struct {
@@ -81,6 +85,7 @@ typedef struct {
 void recorder_ui_init(recorder_ui_t *ui);
 typedef struct {
   bool interactive, voice_visible, setup, settings_allowed;
+  bool realtime_available, realtime_active;
 } recorder_touch_context_t;
 
 recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, unsigned points, int x, int y,

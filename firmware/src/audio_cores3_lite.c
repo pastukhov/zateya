@@ -1,5 +1,6 @@
 /* CoreS3 Lite 16-bit mono PCM path for ES7210 and AW88298. */
 #include "audio_capture.h"
+#include "audio_realtime.h"
 #include "audio_playback.h"
 #include "board_cores3_lite.h"
 #include "aw88298_dac.h"
@@ -54,11 +55,12 @@ static esp_codec_dev_handle_t s_spk;
 static audio_capture_state_t s_capture_state = AUDIO_CAPTURE_STATE_STOPPED;
 static audio_playback_state_t s_playback_state = AUDIO_PLAYBACK_STATE_STOPPED;
 static int s_play_rate = 24000;
+static bool s_duplex;
 static int64_t s_play_until_us;
 
 static esp_codec_dev_sample_info_t mic_format(void) {
     return (esp_codec_dev_sample_info_t){
-        .sample_rate = 16000, .channel = 1, .bits_per_sample = 16
+        .sample_rate = s_duplex ? 24000 : 16000, .channel = 1, .bits_per_sample = 16
     };
 }
 
@@ -254,3 +256,53 @@ esp_err_t audio_playback_stop(void) {
 }
 
 esp_err_t audio_playback_deinit(void) { return audio_capture_deinit(); }
+
+esp_err_t audio_realtime_start(void) {
+    if (!s_mic || !s_spk || s_playback_state != AUDIO_PLAYBACK_STATE_STOPPED)
+        return ESP_ERR_INVALID_STATE;
+    audio_capture_stop();
+    esp_codec_dev_close(s_mic);
+    s_duplex = true;
+    esp_codec_dev_sample_info_t fs = mic_format();
+    if (esp_codec_dev_open(s_mic, &fs) != ESP_CODEC_DEV_OK ||
+        esp_codec_dev_open(s_spk, &fs) != ESP_CODEC_DEV_OK ||
+        esp_codec_dev_set_out_vol(s_spk, 35) != ESP_CODEC_DEV_OK) {
+        audio_realtime_stop();
+        return ESP_FAIL;
+    }
+    s_capture_state = AUDIO_CAPTURE_STATE_STARTED;
+    s_playback_state = AUDIO_PLAYBACK_STATE_STARTED;
+    return ESP_OK;
+}
+
+void audio_realtime_stop(void) {
+    if (!s_duplex) return;
+    s_capture_state = AUDIO_CAPTURE_STATE_STOPPED;
+    s_playback_state = AUDIO_PLAYBACK_STATE_STOPPED;
+    esp_codec_dev_close(s_spk);
+    esp_codec_dev_close(s_mic);
+    s_duplex = false;
+    s_play_until_us = 0;
+    esp_codec_dev_sample_info_t fs = mic_format();
+    esp_codec_dev_open(s_mic, &fs);
+}
+
+esp_err_t audio_realtime_write(const int16_t *pcm, size_t count) {
+    size_t written = 0;
+    if (!s_duplex) return ESP_ERR_INVALID_STATE;
+    esp_err_t err = i2s_channel_write(s_tx, pcm, count * sizeof(*pcm), &written, 50);
+    return err == ESP_OK && written == count * sizeof(*pcm) ? ESP_OK : ESP_FAIL;
+}
+
+void audio_realtime_clear(void) {
+    if (!s_duplex) return;
+    /* Mute the queued DMA contents before restarting the transmitter. */
+    if (i2s_channel_disable(s_tx) != ESP_OK) return;
+    static const int16_t silence[512] = {0};
+    for (unsigned i = 0; i < 16; ++i) {
+        size_t loaded = 0;
+        if (i2s_channel_preload_data(s_tx, silence, sizeof(silence), &loaded) != ESP_OK ||
+            loaded != sizeof(silence)) break;
+    }
+    i2s_channel_enable(s_tx);
+}

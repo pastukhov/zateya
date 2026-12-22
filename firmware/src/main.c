@@ -61,6 +61,10 @@
  */
 
 #include "voice_tls.h"
+#if defined(ESP_PLATFORM) && defined(VOICE_BOARD_CORES3_LITE)
+#include "voice_realtime.h"
+#include "audio_realtime.h"
+#endif
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1481,6 +1485,83 @@ void app_tick(void) {
   }
 }
 
+#if defined(ESP_PLATFORM) && defined(VOICE_BOARD_CORES3_LITE)
+static bool realtime_active, realtime_audio, realtime_progress;
+static uint32_t realtime_generation;
+static int16_t realtime_input[480], realtime_output[480];
+static size_t realtime_used;
+
+static bool realtime_tick(void) {
+  realtime_progress = false;
+  const bool available = app_state() == STATE_IDLE && !wake_active &&
+      !app.turn_task_active && !feedback_active && !voice_feedback_pending(&feedback) &&
+      !voice_ota_busy() && board_network_ready();
+  if (!realtime_active && board_ui_realtime_tap() && available) {
+    wake_stop();
+    if (voice_ota_voice_begin()) {
+      if (voice_realtime_start(&voice_settings)) {
+        realtime_active = true;
+        realtime_used = 0;
+        realtime_generation = voice_realtime_clear_generation();
+      } else {
+        voice_ota_voice_end();
+        enter_state(STATE_ERROR, "dialog connection failed");
+      }
+    }
+  } else if (realtime_active) {
+    voice_realtime_state_t status = voice_realtime_state();
+    bool failed = status == VOICE_REALTIME_ERROR;
+    bool stop = board_ui_realtime_tap() || status == VOICE_REALTIME_DONE ||
+        status == VOICE_REALTIME_IDLE || failed;
+    if (!stop && (status == VOICE_REALTIME_LISTENING || status == VOICE_REALTIME_SPEAKING)) {
+      if (!realtime_audio) {
+        realtime_audio = audio_realtime_start() == ESP_OK;
+        if (!realtime_audio) failed = stop = true;
+      }
+      if (realtime_audio) {
+        uint32_t generation = voice_realtime_clear_generation();
+        if (generation != realtime_generation) {
+          realtime_generation = generation;
+          audio_realtime_clear();
+        }
+        if (voice_realtime_receive(realtime_output)) {
+          realtime_progress = true;
+          if (audio_realtime_write(realtime_output, 480) == ESP_OK)
+            voice_realtime_played(realtime_generation);
+          else failed = stop = true;
+        }
+        realtime_used += audio_capture_read((uint8_t *)realtime_input + realtime_used,
+            sizeof(realtime_input) - realtime_used, 0);
+        if (realtime_used == sizeof(realtime_input)) {
+          realtime_progress = true;
+          if (!voice_realtime_send(realtime_input)) failed = stop = true;
+          realtime_used = 0;
+        }
+      }
+    }
+    if (stop) {
+      if (realtime_audio) audio_realtime_stop();
+      realtime_audio = false;
+      voice_realtime_stop();
+      realtime_active = false;
+      voice_ota_voice_end();
+      if (failed) enter_state(STATE_ERROR, "dialog interrupted");
+    }
+  }
+  board_ui_realtime_status(realtime_active ? voice_realtime_state() : 0,
+                           available && !realtime_active);
+  if (realtime_active) {
+    voice_offline_set_foreground_busy(true);
+    voice_cue_cache_set_idle(false);
+    voice_diag_delivery_set_idle(false);
+    board_display_update(STATE_IDLE, hw_clock_ms(), SCREEN_PROCESSING_THINKING,
+                         (screen_recording_timer_t){0});
+    board_power_tick(true, true, hw_clock_ms(), voice_settings.sleep_timeout_seconds * 1000U);
+  }
+  return realtime_active;
+}
+#endif
+
 #ifdef VOICE_WITH_MAIN
 static void voice_main_loop(void) {
   board_log_memory();
@@ -1493,6 +1574,12 @@ static void voice_main_loop(void) {
     board_ui_tick((state == STATE_IDLE || state == STATE_ERROR) &&
                   !wake_active && !app.turn_task_active && !voice_ota_busy(), hw_clock_ms());
     if (!voice_settings_wake_enabled() && wake_listening) wake_stop();
+#endif
+#if defined(ESP_PLATFORM) && defined(VOICE_BOARD_CORES3_LITE)
+    if (realtime_tick()) {
+      if (!realtime_progress) vTaskDelay(pdMS_TO_TICKS(10));
+      continue;
+    }
 #endif
     app_tick();
 #ifdef ESP_PLATFORM

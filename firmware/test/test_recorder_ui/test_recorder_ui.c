@@ -95,13 +95,27 @@ static void core_shade_swallows_contact_and_wifi_requires_explicit_tap(void) {
   touch(&ui, 1, 160, 12, 400, core);
   touch(&ui, 1, 160, 63, 450, core);
   touch(&ui, 0, 0, 0, 475, core);
-  touch(&ui, 1, 60, 209, 500, core);
+  touch(&ui, 1, 228, 209, 500, core);
   TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 525, core));
   TEST_ASSERT_TRUE(ui.shade);
 
-  touch(&ui, 1, 228, 209, 700, core);
+  touch(&ui, 1, 90, 209, 700, core);
   TEST_ASSERT_EQUAL(RECORDER_UI_WIFI_SETUP, touch(&ui, 0, 0, 0, 725, core));
   TEST_ASSERT_FALSE(ui.shade);
+}
+
+static void realtime_requires_explicit_tap_and_stops_on_tap(void) {
+  recorder_ui_t ui;
+  recorder_ui_init(&ui);
+  recorder_touch_context_t context = core;
+  context.realtime_available = true;
+  ui.shade = true;
+  touch(&ui, 1, 228, 209, 100, context);
+  TEST_ASSERT_EQUAL(RECORDER_UI_REALTIME, touch(&ui, 0, 0, 0, 180, context));
+  TEST_ASSERT_FALSE(ui.shade);
+  context.realtime_active = true;
+  touch(&ui, 1, 160, 195, 300, context);
+  TEST_ASSERT_EQUAL(RECORDER_UI_REALTIME, touch(&ui, 0, 0, 0, 380, context));
 }
 
 static void core_slider_previews_then_saves_one_level(void) {
@@ -250,6 +264,7 @@ int main(void) {
   RUN_TEST(core_first_tap_survives_cue_and_second_tap_finishes_recording);
   RUN_TEST(core_hold_drag_multitouch_and_wake_are_not_taps);
   RUN_TEST(core_shade_swallows_contact_and_wifi_requires_explicit_tap);
+  RUN_TEST(realtime_requires_explicit_tap_and_stops_on_tap);
   RUN_TEST(core_slider_previews_then_saves_one_level);
   RUN_TEST(core_upward_swipe_from_slider_closes_without_saving);
   RUN_TEST(core_setup_exposes_only_the_sd_icon);

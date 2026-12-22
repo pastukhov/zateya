@@ -8,6 +8,10 @@
 #endif
 
 void board_ui_init(void);
+#ifdef VOICE_BOARD_CORES3_LITE
+bool board_ui_realtime_tap(void);
+void board_ui_realtime_status(int status, bool available);
+#endif
 void board_ui_tick(bool can_open_settings, uint32_t now_ms);
 bool board_ui_menu_open(void);
 bool board_ui_voice_key_allowed(void);
