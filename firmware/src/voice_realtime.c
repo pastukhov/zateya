@@ -17,13 +17,19 @@
 #define FRAME_BYTES (VOICE_REALTIME_SAMPLES * sizeof(int16_t))
 #define RX_FRAMES 48
 #define TX_FRAMES 8
+#define WORKER_STACK_BYTES 8192
+
 
 static QueueHandle_t tx, rx;
-static StaticQueue_t rx_control;
+static StaticQueue_t tx_control, rx_control;
+static uint8_t *queue_storage;
+static StaticTask_t worker_control;
+static StackType_t worker_stack[WORKER_STACK_BYTES / sizeof(StackType_t)];
+static TaskHandle_t worker_task;
 static atomic_int state;
 static atomic_bool running, cancelled;
 static atomic_uint generation, last_tx_ms;
-static int16_t discarded_frame[VOICE_REALTIME_SAMPLES];
+static uint8_t *discarded_frame;
 static portMUX_TYPE playback_lock = portMUX_INITIALIZER_UNLOCKED;
 static unsigned played_ms;
 static bool report_playback;
@@ -277,8 +283,7 @@ static bool dialogue(esp_transport_handle_t ws) {
   return true;
 }
 
-static void worker(void *arg) {
-  (void)arg;
+static void run_session(void) {
   bool success = false;
   esp_transport_handle_t tls = esp_transport_ssl_init();
   esp_transport_handle_t ws = tls ? esp_transport_ws_init(tls) : NULL;
@@ -324,7 +329,14 @@ static void worker(void *arg) {
   xQueueReset(tx);
   diag_finish();
   atomic_store(&running, false);
-  vTaskDelete(NULL);
+}
+
+static void worker(void *arg) {
+  (void)arg;
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    if (atomic_load(&running)) run_session();
+  }
 }
 
 bool voice_realtime_start(const voice_settings_t *settings) {
@@ -363,12 +375,27 @@ bool voice_realtime_start(const voice_settings_t *settings) {
     port = parsed;
     *separator = 0;
   }
-  if (!tx) tx = xQueueCreate(TX_FRAMES, FRAME_BYTES);
-  if (!rx) {
-    uint8_t *storage = heap_caps_malloc(RX_FRAMES * FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (storage) rx = xQueueCreateStatic(RX_FRAMES, FRAME_BYTES, storage, &rx_control);
+  if (!queue_storage) {
+    queue_storage = heap_caps_malloc((TX_FRAMES + RX_FRAMES + 1) * FRAME_BYTES,
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!queue_storage) {
+      diag_finish();
+      return failed(VOICE_REALTIME_ERR_QUEUE_ALLOC, 0);
+    }
+    tx = xQueueCreateStatic(TX_FRAMES, FRAME_BYTES, queue_storage, &tx_control);
+    rx = xQueueCreateStatic(RX_FRAMES, FRAME_BYTES, queue_storage + TX_FRAMES * FRAME_BYTES,
+                            &rx_control);
+    discarded_frame = queue_storage + (TX_FRAMES + RX_FRAMES) * FRAME_BYTES;
   }
   if (!tx || !rx) { diag_finish(); return failed(VOICE_REALTIME_ERR_QUEUE_ALLOC, 0); }
+  if (!worker_task) {
+    worker_task = xTaskCreateStatic(worker, "voice_realtime", sizeof(worker_stack),
+                                    NULL, 5, worker_stack, &worker_control);
+    if (!worker_task) {
+      diag_finish();
+      return failed(VOICE_REALTIME_ERR_TASK_CREATE, 0);
+    }
+  }
   xQueueReset(tx);
   clear_audio();
   snprintf(headers, sizeof(headers), "Authorization: Bearer %s\r\nX-Device-Id: %s\r\n",
@@ -377,13 +404,7 @@ bool voice_realtime_start(const voice_settings_t *settings) {
   atomic_store(&state, VOICE_REALTIME_CONNECTING);
   atomic_store(&running, true);
   reset_playback(false);
-  if (xTaskCreate(worker, "voice_realtime", 8192, NULL, 5, NULL) != pdPASS) {
-    memset(headers, 0, sizeof(headers));
-    atomic_store(&running, false);
-    atomic_store(&state, VOICE_REALTIME_ERROR);
-    diag_finish();
-    return failed(VOICE_REALTIME_ERR_TASK_CREATE, 0);
-  }
+  xTaskNotifyGive(worker_task);
   return true;
 }
 
