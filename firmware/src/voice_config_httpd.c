@@ -12,6 +12,7 @@
 #ifdef VOICE_BOARD_CORES3_LITE
 #include "voice_realtime.h"
 #include "voice_audio_test.h"
+#include "voice_volume.h"
 #endif
 #endif
 #include <stdio.h>
@@ -548,6 +549,8 @@ static esp_err_t h_config_get(httpd_req_t *req) {
                           ",\"ota_release\":%lu,\"boot_pending\":%s,\"realtime_state\":%d",
                           (unsigned long)VOICE_OTA_RELEASE_SEQ,
                           voice_ota_boot_pending() ? "true" : "false", (int)voice_realtime_state());
+  used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"volume_percent\":%u",
+                          (unsigned)voice_volume_get());
   audio_test_stats_t test = audio_test_stats();
   used += (size_t)snprintf(body + used, sizeof(body) - used,
       ",\"audio_test\":{\"phase\":%u,\"frames\":%u,\"local\":%u,\"sent\":%u,"

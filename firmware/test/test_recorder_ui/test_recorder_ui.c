@@ -250,7 +250,7 @@ static void core_slider_previews_then_saves_one_level(void) {
   recorder_ui_command_t command = recorder_ui_touch(&ui, 1, 28, 161, 0, core);
   TEST_ASSERT_EQUAL(RECORDER_UI_BRIGHTNESS_PREVIEW, command.kind);
   TEST_ASSERT_EQUAL(5, command.level);
-  command = recorder_ui_touch(&ui, 1, 187, 161, 50, core);
+  command = recorder_ui_touch(&ui, 1, 100, 161, 50, core);
   TEST_ASSERT_EQUAL(RECORDER_UI_BRIGHTNESS_PREVIEW, command.kind);
   TEST_ASSERT_EQUAL(2, command.level);
   command = recorder_ui_touch(&ui, 0, 0, 0, 100, core);
@@ -262,6 +262,54 @@ static void core_slider_previews_then_saves_one_level(void) {
   TEST_ASSERT_EQUAL(RECORDER_UI_BRIGHTNESS_REVERT, touch(&ui, 2, 28, 161, 220, core));
   TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 250, core));
   TEST_ASSERT_TRUE(ui.shade);
+}
+
+static void core_volume_previews_and_saves_exact_percent(void) {
+  recorder_ui_t ui;
+  recorder_ui_init(&ui);
+  ui.shade = true;
+  const int y = RECORDER_CORE_SLIDER_Y;
+  recorder_ui_command_t command = recorder_ui_touch(&ui, 1, RECORDER_CORE_VOLUME_X, y, 0, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_VOLUME_PREVIEW, command.kind);
+  TEST_ASSERT_EQUAL(0, command.level);
+
+  command = recorder_ui_touch(&ui, 1, RECORDER_CORE_VOLUME_X + RECORDER_CORE_VOLUME_W / 2, y, 50, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_VOLUME_PREVIEW, command.kind);
+  TEST_ASSERT_EQUAL(50, command.level);
+  command = recorder_ui_touch(&ui, 1, RECORDER_CORE_VOLUME_X + RECORDER_CORE_VOLUME_W, y, 100, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_VOLUME_PREVIEW, command.kind);
+  TEST_ASSERT_EQUAL(100, command.level);
+  command = recorder_ui_touch(&ui, 0, 0, 0, 500, core);
+  TEST_ASSERT_EQUAL(RECORDER_UI_VOLUME_SAVE, command.kind);
+  TEST_ASSERT_EQUAL(100, command.level);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 510, core));
+}
+
+static void core_volume_standby_and_cancelled_contacts(void) {
+  recorder_ui_t ui;
+  recorder_ui_init(&ui);
+  ui.shade = true;
+  recorder_touch_context_t context = core;
+  context.realtime_active = true;
+  context.realtime_standby = true;
+  context.settings_allowed = false;
+  const int y = RECORDER_CORE_SLIDER_Y;
+  const int x = RECORDER_CORE_VOLUME_X + RECORDER_CORE_VOLUME_W / 2;
+  TEST_ASSERT_EQUAL(RECORDER_UI_VOLUME_PREVIEW, touch(&ui, 1, x, y, 0, context));
+  TEST_ASSERT_EQUAL(RECORDER_UI_VOLUME_REVERT, touch(&ui, 2, x, y, 50, context));
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 100, context));
+  TEST_ASSERT_TRUE(ui.shade);
+
+  TEST_ASSERT_EQUAL(RECORDER_UI_VOLUME_PREVIEW, touch(&ui, 1, x, y, 200, context));
+  TEST_ASSERT_EQUAL(RECORDER_UI_VOLUME_REVERT, touch(&ui, 1, x, y - 45, 250, context));
+  TEST_ASSERT_FALSE(ui.shade);
+  TEST_ASSERT_EQUAL(RECORDER_UI_NONE, touch(&ui, 0, 0, 0, 300, context));
+
+  ui.shade = true;
+  TEST_ASSERT_EQUAL(RECORDER_UI_VOLUME_PREVIEW, touch(&ui, 1, x, y, 400, context));
+  ui.shade = false;
+  context.realtime_standby = false; /* Wake transitioned to dialogue. */
+  TEST_ASSERT_EQUAL(RECORDER_UI_VOLUME_REVERT, touch(&ui, 0, 0, 0, 450, context));
 }
 
 static void core_upward_swipe_from_slider_closes_without_saving(void) {
@@ -397,6 +445,8 @@ int main(void) {
   RUN_TEST(powered_dialog_touch_latches_until_power_changes);
   RUN_TEST(powered_dialog_completion_and_failure_release_service_window);
   RUN_TEST(core_slider_previews_then_saves_one_level);
+  RUN_TEST(core_volume_previews_and_saves_exact_percent);
+  RUN_TEST(core_volume_standby_and_cancelled_contacts);
   RUN_TEST(core_upward_swipe_from_slider_closes_without_saving);
   RUN_TEST(core_setup_exposes_only_the_sd_icon);
   RUN_TEST(core_wake_row_taps_are_isolated_from_slider_and_swipe);

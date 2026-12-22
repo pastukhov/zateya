@@ -42,6 +42,7 @@ static bool s_audio_ready;
 #endif
 #if BOARD_TOUCH_INPUT
 #include "board_cores3_lite.h"
+#include "voice_volume.h"
 static bool s_core_sleep_busy = true;
 static StaticSemaphore_t s_wifi_manager_lock_storage;
 static SemaphoreHandle_t s_wifi_manager_lock;
@@ -277,6 +278,12 @@ esp_err_t board_brightness_save(uint8_t level) {
 static bool s_realtime_tap, s_realtime_available, s_realtime_automatic;
 static bool s_realtime_stop_tap, s_audio_test_tap, s_audio_test_available;
 static int s_realtime_state;
+static bool s_volume_save_failed;
+static uint8_t s_saved_volume = 101;
+static uint8_t board_volume_saved(void) {
+  if (s_saved_volume > 100) s_saved_volume = voice_settings_load_volume();
+  return s_saved_volume;
+}
 bool board_ui_realtime_tap(void) { return s_realtime_tap; }
 bool board_ui_realtime_stop_tap(void) { return s_realtime_stop_tap; }
 bool board_ui_audio_test_tap(void) { return s_audio_test_tap; }
@@ -332,6 +339,22 @@ void board_ui_tick(bool can_open_settings, uint32_t now_ms) {
   s_user_active = key1 || key2;
   command = recorder_ui_keys(&s_recorder_ui, key1, key2, now_ms, can_open_settings,
                              board_brightness_saved());
+#endif
+#ifdef VOICE_BOARD_CORES3_LITE
+  if (command.kind == RECORDER_UI_VOLUME_PREVIEW) {
+    s_volume_save_failed = false;
+  } else if (command.kind == RECORDER_UI_VOLUME_SAVE) {
+    const uint8_t saved = board_volume_saved();
+    const esp_err_t result = command.level == saved ? ESP_OK :
+        voice_settings_save_volume(command.level);
+    s_volume_save_failed = result != ESP_OK;
+    if (result == ESP_OK) {
+      s_saved_volume = command.level;
+      voice_volume_set(command.level);
+    } else {
+      ESP_LOGW(TAG, "Cannot save volume: %s", esp_err_to_name(result));
+    }
+  }
 #endif
   if (command.kind == RECORDER_UI_WIFI_SETUP) {
     s_portal.active = true;
@@ -462,6 +485,9 @@ void board_display_update(state_t state, uint32_t now_ms,
   model.realtime_automatic = s_realtime_automatic;
   model.realtime_available = s_realtime_available || s_realtime_state == 6;
   model.audio_test_available = s_audio_test_available;
+  model.volume_percent = s_recorder_ui.touch == RECORDER_TOUCH_VOLUME ?
+                         s_recorder_ui.volume_percent : board_volume_saved();
+  model.volume_save_failed = s_volume_save_failed;
 #endif
   model.offline = offline;
   model.touch_ready = (offline.card_ready || (backend_status != 0 && s_wifi_connected)) &&
@@ -489,6 +515,7 @@ void board_display_update(state_t state, uint32_t now_ms,
     model.battery_percent, model.usb, model.charging, model.setup, model.hold_mode,
     diag_busy, ota_busy, ota_pending, ota_percent, wake_status, model.touch_ready,
     model.settings_menu, model.shade, model.shade_actions_allowed, model.focus, model.brightness_level, model.brightness_save_failed,
+    model.volume_percent, model.volume_save_failed,
     model.wake_enabled, model.wake_save_failed, model.realtime_state, model.realtime_available, model.realtime_automatic, model.audio_test_available,
     offline.card_ready, offline.just_saved, offline.storage_error, offline.delivery_blocked,
     offline.pending, recording_timer.warning,

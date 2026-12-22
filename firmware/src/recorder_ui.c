@@ -30,8 +30,10 @@ static recorder_touch_area_t touch_area(const recorder_ui_t *ui, int x, int y,
     return RECORDER_TOUCH_OTHER;
   }
   if (ui->shade) {
-    if (in_span(y, RECORDER_CORE_SLIDER_Y - 9, 24) && in_span(x, 16, 288))
-      return RECORDER_TOUCH_SLIDER;
+    if (in_span(y, RECORDER_CORE_SLIDER_Y - 9, 24)) {
+      if (in_span(x, 16, 144)) return RECORDER_TOUCH_SLIDER;
+      if (in_span(x, 160, 144)) return RECORDER_TOUCH_VOLUME;
+    }
     if ((context.settings_allowed || context.realtime_standby) &&
         in_span(x, RECORDER_CORE_SHADE_WAKE_X, RECORDER_CORE_SHADE_WAKE_W) &&
         in_span(y, RECORDER_CORE_SHADE_WAKE_Y, RECORDER_CORE_SHADE_WAKE_H))
@@ -58,21 +60,37 @@ static recorder_touch_area_t touch_area(const recorder_ui_t *ui, int x, int y,
   return dx * dx + dy * dy <= radius * radius ? RECORDER_TOUCH_VOICE : RECORDER_TOUCH_OTHER;
 }
 
+static unsigned slider_position(int x, int start, int width) {
+  int position = x - start;
+  if (position < 0) return 0;
+  if (position > width) return (unsigned)width;
+  return (unsigned)position;
+}
+
 static uint8_t slider_level(int x) {
-  int position = x - RECORDER_CORE_SLIDER_X;
-  if (position < 0) position = 0;
-  if (position > RECORDER_CORE_SLIDER_W) position = RECORDER_CORE_SLIDER_W;
+  unsigned position = slider_position(x, RECORDER_CORE_SLIDER_X, RECORDER_CORE_SLIDER_W);
   unsigned steps = SCREEN_BRIGHTNESS_LEVEL_COUNT - 1;
   return (uint8_t)(steps - (steps * (unsigned)position + RECORDER_CORE_SLIDER_W / 2) /
                    RECORDER_CORE_SLIDER_W);
 }
 
+static uint8_t volume_percent(int x) {
+  unsigned position = slider_position(x, RECORDER_CORE_VOLUME_X, RECORDER_CORE_VOLUME_W);
+  return (uint8_t)((100 * position + RECORDER_CORE_VOLUME_W / 2) / RECORDER_CORE_VOLUME_W);
+}
+
+static recorder_ui_command_kind_t slider_revert(recorder_touch_area_t area) {
+  if (area == RECORDER_TOUCH_SLIDER) return RECORDER_UI_BRIGHTNESS_REVERT;
+  if (area == RECORDER_TOUCH_VOLUME) return RECORDER_UI_VOLUME_REVERT;
+  return RECORDER_UI_NONE;
+}
+
 recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, unsigned points, int x, int y,
                                         uint32_t now_ms, recorder_touch_context_t context) {
   if (points > 1 || (points && !context.interactive)) {
-    const bool revert = ui->touch == RECORDER_TOUCH_SLIDER;
+    const recorder_ui_command_kind_t revert = slider_revert(ui->touch);
     ui->touch = RECORDER_TOUCH_BLOCKED;
-    return (recorder_ui_command_t){.kind = revert ? RECORDER_UI_BRIGHTNESS_REVERT : RECORDER_UI_NONE};
+    return (recorder_ui_command_t){.kind = revert};
   }
   if (points) {
     if (ui->touch == RECORDER_TOUCH_BLOCKED) return (recorder_ui_command_t){0};
@@ -90,16 +108,26 @@ recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, unsigned points, int 
     const int travel = ui->shade ? -dy : dy;
     if ((ui->shade || ui->touch == RECORDER_TOUCH_SHADE_GESTURE) &&
         travel >= SHADE_SWIPE_DISTANCE && travel > dx) {
-      const bool revert = ui->touch == RECORDER_TOUCH_SLIDER;
+      const recorder_ui_command_kind_t revert = slider_revert(ui->touch);
       ui->shade = !ui->shade;
       ui->touch = RECORDER_TOUCH_BLOCKED;
-      return (recorder_ui_command_t){.kind = revert ? RECORDER_UI_BRIGHTNESS_REVERT : RECORDER_UI_NONE};
+      return (recorder_ui_command_t){.kind = revert};
     }
     if (ui->touch == RECORDER_TOUCH_SLIDER) {
       const uint8_t level = slider_level(x);
       if (began || ui->slider_level != level) {
         ui->slider_level = level;
         return (recorder_ui_command_t){RECORDER_UI_BRIGHTNESS_PREVIEW, level};
+      }
+    } else if (ui->touch == RECORDER_TOUCH_VOLUME) {
+      if (!ui->shade) {
+        ui->touch = RECORDER_TOUCH_BLOCKED;
+        return (recorder_ui_command_t){.kind = RECORDER_UI_VOLUME_REVERT};
+      }
+      const uint8_t percent = volume_percent(x);
+      if (began || ui->volume_percent != percent) {
+        ui->volume_percent = percent;
+        return (recorder_ui_command_t){RECORDER_UI_VOLUME_PREVIEW, percent};
       }
     }
     return (recorder_ui_command_t){0};
@@ -110,6 +138,9 @@ recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, unsigned points, int 
   if (released == RECORDER_TOUCH_SLIDER)
     return (recorder_ui_command_t){context.interactive ? RECORDER_UI_BRIGHTNESS_SAVE :
                                   RECORDER_UI_BRIGHTNESS_REVERT, ui->slider_level};
+  if (released == RECORDER_TOUCH_VOLUME)
+    return (recorder_ui_command_t){context.interactive && ui->shade ? RECORDER_UI_VOLUME_SAVE :
+                                  RECORDER_UI_VOLUME_REVERT, ui->volume_percent};
   if (!context.interactive || ui->tap_moved || now_ms - ui->touch_ms > TAP_MAX_MS)
     return (recorder_ui_command_t){0};
   if (touch_area(ui, ui->touch_x, ui->touch_y, context) == released) {

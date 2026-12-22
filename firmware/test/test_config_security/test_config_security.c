@@ -66,4 +66,26 @@ static void test_wake_toggle_survives_other_saves(void) {
   TEST_ASSERT_FALSE(voice_settings_wake_enabled());
   TEST_ASSERT_EQUAL(ESP_OK, voice_settings_toggle_wake());
 }
-int main(void){UNITY_BEGIN();RUN_TEST(test_button_mode_defaults_normalization_and_form);RUN_TEST(test_destination_and_secrets);RUN_TEST(test_wake_settings);RUN_TEST(test_wake_toggle_survives_other_saves);return UNITY_END();}
+static void test_volume_independent_and_reset(void) {
+  TEST_ASSERT_EQUAL(100, voice_settings_load_volume());
+  TEST_ASSERT_EQUAL(ESP_OK, voice_settings_save_volume(0));
+  TEST_ASSERT_EQUAL(0, voice_settings_load_volume());
+  TEST_ASSERT_EQUAL(ESP_OK, voice_settings_save_volume(57));
+  TEST_ASSERT_EQUAL(57, voice_settings_load_volume());
+  TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, voice_settings_save_volume(101));
+  TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, voice_settings_save_volume(255));
+  TEST_ASSERT_EQUAL(57, voice_settings_load_volume());
+
+  TEST_ASSERT_EQUAL(ESP_OK, voice_settings_save(&settings, false));
+  TEST_ASSERT_EQUAL(ESP_OK, voice_settings_save_turn_ids("request", "turn"));
+  TEST_ASSERT_EQUAL(ESP_OK, voice_settings_save_brightness(0));
+  TEST_ASSERT_EQUAL(57, voice_settings_load_volume());
+  TEST_ASSERT_EQUAL(ESP_OK, voice_settings_save_volume(100));
+  TEST_ASSERT_EQUAL(100, voice_settings_load_volume());
+
+  TEST_ASSERT_EQUAL(ESP_OK, voice_settings_save_volume(25));
+  TEST_ASSERT_EQUAL(ESP_OK, voice_settings_reset());
+  TEST_ASSERT_EQUAL(100, voice_settings_load_volume());
+}
+
+int main(void){UNITY_BEGIN();RUN_TEST(test_button_mode_defaults_normalization_and_form);RUN_TEST(test_destination_and_secrets);RUN_TEST(test_wake_settings);RUN_TEST(test_wake_toggle_survives_other_saves);RUN_TEST(test_volume_independent_and_reset);return UNITY_END();}

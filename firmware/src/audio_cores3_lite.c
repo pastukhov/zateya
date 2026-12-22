@@ -3,6 +3,8 @@
 #include "audio_realtime.h"
 #include "audio_playback.h"
 #include "board_cores3_lite.h"
+#include "voice_settings.h"
+#include "voice_volume.h"
 #include "aw88298_dac.h"
 #include "es7210_adc.h"
 
@@ -14,6 +16,7 @@
 #include "esp_timer.h"
 
 #include <limits.h>
+#include <stdlib.h>
 
 typedef struct {
     const audio_codec_ctrl_if_t *mic_ctrl;
@@ -46,7 +49,9 @@ static bool make_codecs(i2c_master_bus_handle_t bus, board_audio_codecs_t *codec
 }
 
 static const char *TAG = "audio_cores3_lite";
-static const int SPEECH_VOLUME = 95;
+static const int SPEAKER_CODEC_VOLUME = 100;
+static int16_t playback_scratch[512];
+static int16_t realtime_scratch[480];
 #define AUDIO_DMA_SAMPLES 160
 #define AUDIO_DMA_DESCRIPTORS 12
 static board_audio_codecs_t s_codecs;
@@ -132,6 +137,7 @@ esp_err_t audio_capture_init(const audio_capture_config_t *config) {
         err = ESP_FAIL; goto fail;
     }
     esp_codec_dev_set_in_gain(s_mic, 30.0f);
+    voice_volume_set(voice_settings_load_volume());
     ESP_LOGI(TAG, "I2S capture ready at 16 kHz");
     return ESP_OK;
 
@@ -207,7 +213,7 @@ esp_err_t audio_playback_start(void) {
         esp_codec_dev_open(s_mic, &fs);
         return ESP_FAIL;
     }
-    ret = esp_codec_dev_set_out_vol(s_spk, SPEECH_VOLUME);
+    ret = esp_codec_dev_set_out_vol(s_spk, SPEAKER_CODEC_VOLUME);
     if (ret != ESP_CODEC_DEV_OK) {
         ESP_LOGE(TAG, "speaker volume failed: %d", ret);
         esp_codec_dev_close(s_spk);
@@ -217,7 +223,7 @@ esp_err_t audio_playback_start(void) {
     }
     s_play_until_us = esp_timer_get_time();
     s_playback_state = AUDIO_PLAYBACK_STATE_STARTED;
-    ESP_LOGI(TAG, "speaker ready: %d Hz, volume %d", s_play_rate, SPEECH_VOLUME);
+    ESP_LOGI(TAG, "speaker ready: %d Hz, volume %d", s_play_rate, SPEAKER_CODEC_VOLUME);
     return ESP_OK;
 }
 
@@ -225,8 +231,12 @@ esp_err_t audio_playback_write(const uint8_t *data, size_t size, uint32_t timeou
     (void)timeout_ms; /* codec driver uses a bounded 1000 ms DMA wait */
     if (s_playback_state != AUDIO_PLAYBACK_STATE_STARTED) return ESP_ERR_INVALID_STATE;
     if (!data || !size || (size & 1) || size > INT_MAX) return ESP_ERR_INVALID_ARG;
+    int16_t *scaled = size <= sizeof(playback_scratch) ? playback_scratch : malloc(size);
+    if (!scaled) return ESP_ERR_NO_MEM;
+    voice_volume_apply(data, scaled, size / sizeof(int16_t), voice_volume_get());
     int64_t before = esp_timer_get_time();
-    int ret = esp_codec_dev_write(s_spk, (void *)data, (int)size);
+    int ret = esp_codec_dev_write(s_spk, scaled, (int)size);
+    if (scaled != playback_scratch) free(scaled);
     if (ret != ESP_CODEC_DEV_OK) {
         ESP_LOGE(TAG, "speaker write failed: %d", ret);
         return ESP_FAIL;
@@ -276,7 +286,7 @@ esp_err_t audio_realtime_start(void) {
     }
     if (result == ESP_CODEC_DEV_OK) {
         stage = "volume";
-        result = esp_codec_dev_set_out_vol(s_spk, SPEECH_VOLUME);
+        result = esp_codec_dev_set_out_vol(s_spk, SPEAKER_CODEC_VOLUME);
     }
     if (result != ESP_CODEC_DEV_OK) {
         ESP_LOGE(TAG, "duplex %s failed: %d", stage, result);
@@ -303,8 +313,14 @@ void audio_realtime_stop(void) {
 esp_err_t audio_realtime_write(const int16_t *pcm, size_t count) {
     size_t written = 0;
     if (!s_duplex) return ESP_ERR_INVALID_STATE;
-    esp_err_t err = i2s_channel_write(s_tx, pcm, count * sizeof(*pcm), &written, 50);
-    return err == ESP_OK && written == count * sizeof(*pcm) ? ESP_OK : ESP_FAIL;
+    if (!pcm || !count || count > SIZE_MAX / sizeof(*pcm)) return ESP_ERR_INVALID_ARG;
+    size_t size = count * sizeof(*pcm);
+    int16_t *scaled = size <= sizeof(realtime_scratch) ? realtime_scratch : malloc(size);
+    if (!scaled) return ESP_ERR_NO_MEM;
+    voice_volume_apply(pcm, scaled, count, voice_volume_get());
+    esp_err_t err = i2s_channel_write(s_tx, scaled, size, &written, 50);
+    if (scaled != realtime_scratch) free(scaled);
+    return err == ESP_OK && written == size ? ESP_OK : ESP_FAIL;
 }
 
 void audio_realtime_clear(void) {
