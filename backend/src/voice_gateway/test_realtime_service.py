@@ -68,3 +68,94 @@ def test_realtime_fails_closed_without_ledger(stubs, monkeypatch, tmp_path):
         with client.websocket_connect(PATH, headers=HEADERS) as socket:
             assert socket.receive_text() == "error"
         assert not opened
+
+
+def test_realtime_peer_disconnect_never_sends_after_disconnect(stubs, monkeypatch, caplog):
+    import asyncio
+    import json
+    from .realtime_bridge import bridge
+
+    class Provider:
+        def __init__(self):
+            self.events = asyncio.Queue()
+            self.events.put_nowait({"type": "session.created"})
+            self.events.put_nowait({"type": "session.updated"})
+
+        async def recv(self):
+            return json.dumps(await self.events.get())
+
+        async def send(self, raw):
+            pass
+
+    @asynccontextmanager
+    async def connect(*args, **kwargs):
+        yield Provider()
+
+    monkeypatch.setattr(service, "bridge", bridge)
+    monkeypatch.setattr(service, "connect", connect)
+    monkeypatch.setattr(service, "shared_budget",
+                        lambda _: nullcontext(Mock(expired=Mock(return_value=False))))
+
+    async def scenario():
+        sent = []
+        disconnected = False
+        events = asyncio.Queue()
+        await events.put({"type": "websocket.connect"})
+
+        async def receive():
+            nonlocal disconnected
+            event = await events.get()
+            if event["type"] == "websocket.disconnect":
+                disconnected = True
+            return event
+
+        async def send(message):
+            assert not disconnected, "Attempted ASGI send after peer disconnected"
+            sent.append(message)
+            if message.get("text") == "ready":
+                await events.put({"type": "websocket.receive", "bytes": bytes(960)})
+                await events.put({"type": "websocket.disconnect", "code": 1006})
+
+        scope = {
+            "type": "websocket", "path": PATH, "query_string": b"",
+            "headers": [(key.lower().encode(), value.encode()) for key, value in HEADERS.items()],
+            "scheme": "wss", "server": ("testserver", 443), "client": ("testclient", 1234),
+            "root_path": "", "subprotocols": [],
+        }
+        await service.create_app("synthetic")(scope, receive, send)
+        assert [event["type"] for event in sent] == ["websocket.accept", "websocket.send"]
+        assert disconnected
+
+    # Earlier live-server tests configure uvicorn with propagation disabled.
+    import logging
+    logger = logging.getLogger("uvicorn.error.realtime")
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    with caplog.at_level("INFO", logger=logger.name):
+        asyncio.run(asyncio.wait_for(scenario(), 2))
+    assert "outcome=peer_disconnected stage=ready input_frames=1 output_frames=0" in caplog.text
+    assert "synthetic" not in caplog.text
+
+
+def test_realtime_transport_close_race_during_final_send():
+    import asyncio
+    from starlette.websockets import WebSocketState
+
+    socket = Mock(client_state=WebSocketState.CONNECTED,
+                  application_state=WebSocketState.CONNECTED)
+    socket.send_text = AsyncMock()
+    socket.close = AsyncMock(side_effect=RuntimeError(
+        "Unexpected ASGI message 'websocket.close', after sending 'websocket.close'"
+    ))
+    asyncio.run(service.finish(socket, "done", 1000))
+    socket.send_text.assert_awaited_once_with("done")
+    socket.close.assert_awaited_once_with(code=1000)
+
+    socket.close.side_effect = RuntimeError(
+        "Expected ASGI message 'websocket.send' or 'websocket.close', but got 'websocket.close'."
+    )
+    asyncio.run(service.finish(socket, "done", 1000))
+
+    socket.close.side_effect = RuntimeError("unrelated failure")
+    with pytest.raises(RuntimeError, match="unrelated failure"):
+        asyncio.run(service.finish(socket, "done", 1000))

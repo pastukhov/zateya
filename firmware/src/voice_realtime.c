@@ -22,12 +22,78 @@ static QueueHandle_t tx, rx;
 static StaticQueue_t rx_control;
 static atomic_int state;
 static atomic_bool running, cancelled;
-static atomic_uint generation;
+static atomic_uint generation, last_tx_ms;
+static int16_t discarded_frame[VOICE_REALTIME_SAMPLES];
 static portMUX_TYPE playback_lock = portMUX_INITIALIZER_UNLOCKED;
 static unsigned played_ms;
 static bool report_playback;
 static char host[192], headers[320];
 static int port;
+static portMUX_TYPE diag_lock = portMUX_INITIALIZER_UNLOCKED;
+static voice_realtime_diagnostics_t diag;
+static int64_t diag_start_us;
+static bool diag_finished;
+
+const char *voice_realtime_error_name(voice_realtime_error_t error) {
+  switch (error) {
+    case VOICE_REALTIME_ERR_NONE: return "none";
+    case VOICE_REALTIME_ERR_TLS_CLOCK: return "tls_clock";
+    case VOICE_REALTIME_ERR_SETTINGS: return "settings";
+    case VOICE_REALTIME_ERR_QUEUE_ALLOC: return "queue_alloc";
+    case VOICE_REALTIME_ERR_TASK_CREATE: return "task_create";
+    case VOICE_REALTIME_ERR_TRANSPORT_ALLOC: return "transport_alloc";
+    case VOICE_REALTIME_ERR_TRANSPORT_CONFIG: return "transport_config";
+    case VOICE_REALTIME_ERR_CONNECT: return "connect";
+    case VOICE_REALTIME_ERR_UPGRADE: return "upgrade";
+    case VOICE_REALTIME_ERR_READY_TIMEOUT: return "ready_timeout";
+    case VOICE_REALTIME_ERR_TX_QUEUE: return "tx_queue";
+    case VOICE_REALTIME_ERR_TX_WRITE: return "tx_write";
+    case VOICE_REALTIME_ERR_POLL: return "poll";
+    case VOICE_REALTIME_ERR_RX_READ: return "rx_read";
+    case VOICE_REALTIME_ERR_RX_PARTIAL: return "rx_partial";
+    case VOICE_REALTIME_ERR_RX_FORMAT: return "rx_format";
+    case VOICE_REALTIME_ERR_RX_QUEUE: return "rx_queue";
+    case VOICE_REALTIME_ERR_PEER_CLOSE: return "peer_close";
+    case VOICE_REALTIME_ERR_SERVER: return "server";
+    case VOICE_REALTIME_ERR_PONG: return "pong";
+    case VOICE_REALTIME_ERR_PLAYED_REPORT: return "played_report";
+    case VOICE_REALTIME_ERR_AUDIO_START: return "audio_start";
+    case VOICE_REALTIME_ERR_AUDIO_SEND: return "audio_send";
+    case VOICE_REALTIME_ERR_AUDIO_WRITE: return "audio_write";
+  }
+  return "unknown";
+}
+
+void voice_realtime_note_error(voice_realtime_error_t error, int detail) {
+  portENTER_CRITICAL(&diag_lock);
+  if (diag.error == VOICE_REALTIME_ERR_NONE) {
+    diag.error = error;
+    diag.detail = detail;
+  }
+  portEXIT_CRITICAL(&diag_lock);
+}
+
+static bool failed(voice_realtime_error_t error, int detail) {
+  voice_realtime_note_error(error, detail);
+  return false;
+}
+
+static void diag_finish(void) {
+  portENTER_CRITICAL(&diag_lock);
+  if (diag_start_us && !diag_finished)
+    diag.elapsed_ms = (esp_timer_get_time() - diag_start_us) / 1000;
+  diag_finished = true;
+  portEXIT_CRITICAL(&diag_lock);
+}
+
+voice_realtime_diagnostics_t voice_realtime_diagnostics(void) {
+  portENTER_CRITICAL(&diag_lock);
+  voice_realtime_diagnostics_t result = diag;
+  if (diag_start_us && !diag_finished)
+    result.elapsed_ms = (esp_timer_get_time() - diag_start_us) / 1000;
+  portEXIT_CRITICAL(&diag_lock);
+  return result;
+}
 
 voice_realtime_state_t voice_realtime_state(void) {
   if (atomic_load(&cancelled)) return VOICE_REALTIME_IDLE;
@@ -43,6 +109,9 @@ void voice_realtime_played(uint32_t frame_generation) {
   if (report_playback && frame_generation == atomic_load(&generation))
     played_ms += 20;
   portEXIT_CRITICAL(&playback_lock);
+  portENTER_CRITICAL(&diag_lock);
+  diag.played_frames++;
+  portEXIT_CRITICAL(&diag_lock);
 }
 
 static void reset_playback(bool report) {
@@ -65,7 +134,23 @@ static bool active(void) {
 }
 
 bool voice_realtime_send(const int16_t *pcm) {
-  return active() && xQueueSend(tx, pcm, 0) == pdTRUE;
+  if (!active()) return false;
+  if (xQueueSend(tx, pcm, 0) != pdTRUE) {
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    if ((uint32_t)(now - atomic_load(&last_tx_ms)) >= 1000)
+      return failed(VOICE_REALTIME_ERR_TX_QUEUE, uxQueueMessagesWaiting(tx));
+    if (xQueueReceive(tx, discarded_frame, 0) == pdTRUE) {
+      portENTER_CRITICAL(&diag_lock);
+      diag.tx_dropped++;
+      portEXIT_CRITICAL(&diag_lock);
+    }
+    if (xQueueSend(tx, pcm, 0) != pdTRUE)
+      return failed(VOICE_REALTIME_ERR_TX_QUEUE, uxQueueMessagesWaiting(tx));
+  }
+  portENTER_CRITICAL(&diag_lock);
+  diag.tx_queued++;
+  portEXIT_CRITICAL(&diag_lock);
+  return true;
 }
 
 bool voice_realtime_receive(int16_t *pcm) {
@@ -80,7 +165,16 @@ static void clear_audio(void) {
 
 static bool command(char *message, size_t length) {
   message[length] = 0;
-  if (!strcmp(message, "ready") || !strcmp(message, "listening")) {
+  if (!strcmp(message, "ready")) {
+    portENTER_CRITICAL(&diag_lock);
+    if (!diag.ready) {
+      diag.ready = true;
+      diag.ready_ms = (esp_timer_get_time() - diag_start_us) / 1000;
+    }
+    portEXIT_CRITICAL(&diag_lock);
+    atomic_store(&last_tx_ms, (uint32_t)(esp_timer_get_time() / 1000));
+    atomic_store(&state, VOICE_REALTIME_LISTENING);
+  } else if (!strcmp(message, "listening")) {
     atomic_store(&state, VOICE_REALTIME_LISTENING);
   } else if (!strcmp(message, "speaking")) {
     reset_playback(true);
@@ -90,7 +184,7 @@ static bool command(char *message, size_t length) {
   } else if (!strcmp(message, "done")) {
     atomic_store(&state, VOICE_REALTIME_DONE);
   } else if (!strcmp(message, "error")) {
-    return false;
+    return failed(VOICE_REALTIME_ERR_SERVER, 0);
   }
   return true;
 }
@@ -103,24 +197,31 @@ static bool dialogue(esp_transport_handle_t ws) {
   int64_t ready_deadline = esp_timer_get_time() + 15000000;
   while (!atomic_load(&cancelled)) {
     if (voice_realtime_state() == VOICE_REALTIME_DONE) return true;
-    if (!active() && esp_timer_get_time() > ready_deadline) return false;
+    if (!active() && esp_timer_get_time() > ready_deadline)
+      return failed(VOICE_REALTIME_ERR_READY_TIMEOUT, 0);
 
     for (unsigned sent = 0; sent < TX_FRAMES && active() &&
          xQueueReceive(tx, frame, 0) == pdTRUE; ++sent) {
-      if (esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_BINARY,
-                                   frame, FRAME_BYTES, 1000) != FRAME_BYTES) return false;
+      int written = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_BINARY,
+                                              frame, FRAME_BYTES, 1000);
+      if (written != FRAME_BYTES) return failed(VOICE_REALTIME_ERR_TX_WRITE, written);
+      atomic_store(&last_tx_ms, (uint32_t)(esp_timer_get_time() / 1000));
+      portENTER_CRITICAL(&diag_lock);
+      diag.tx_frames++;
+      portEXIT_CRITICAL(&diag_lock);
     }
 
     /* Poll briefly for incoming data, then allow time for a split TLS record. */
     int available = esp_transport_poll_read(ws, 10);
-    if (available < 0) return false;
+    if (available < 0) return failed(VOICE_REALTIME_ERR_POLL, available);
     if (available == 0) {
       unsigned position = played_position();
       if (active() && position != last_report && position > 0 && esp_timer_get_time() >= next_report) {
         char report[32];
         int size = snprintf(report, sizeof(report), "played:%u", position);
-        if (esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_TEXT,
-                                      report, size, 1000) != size) return false;
+        int written = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_TEXT,
+                                                report, size, 1000);
+        if (written != size) return failed(VOICE_REALTIME_ERR_PLAYED_REPORT, written);
         last_report = position;
         next_report = esp_timer_get_time() + 200000;
       }
@@ -128,22 +229,22 @@ static bool dialogue(esp_transport_handle_t ws) {
     }
     offset = 0;
     int count = esp_transport_read(ws, frame, FRAME_BYTES, 1000);
-    if (count < 0) return false;
+    if (count < 0) return failed(VOICE_REALTIME_ERR_RX_READ, count);
     int opcode = esp_transport_ws_get_read_opcode(ws);
-    if (opcode == WS_TRANSPORT_OPCODES_CLOSE) return false;
+    if (opcode == WS_TRANSPORT_OPCODES_CLOSE) return failed(VOICE_REALTIME_ERR_PEER_CLOSE, 0);
     if (!count) {
       if (opcode == WS_TRANSPORT_OPCODES_PING &&
           esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_PONG,
-                                    NULL, 0, 1000) < 0) return false;
+                                    NULL, 0, 1000) < 0) return failed(VOICE_REALTIME_ERR_PONG, 0);
       continue;
     }
     int length = esp_transport_ws_get_read_payload_len(ws);
     if (length <= 0 || length > FRAME_BYTES || !esp_transport_ws_get_fin_flag(ws))
-      return false;
+      return failed(VOICE_REALTIME_ERR_RX_FORMAT, length);
     offset = count;
     while (offset < (size_t)length) {
       count = esp_transport_read(ws, frame + offset, length - offset, 1000);
-      if (count <= 0) return false;
+      if (count <= 0) return failed(VOICE_REALTIME_ERR_RX_PARTIAL, count);
       offset += count;
     }
     if (atomic_load(&cancelled)) return true;
@@ -151,8 +252,9 @@ static bool dialogue(esp_transport_handle_t ws) {
       if (offset == 5 && !memcmp(frame, "clear", 5)) {
         char report[32];
         int size = snprintf(report, sizeof(report), "played:%u", played_position());
-        if (esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_TEXT,
-                                      report, size, 1000) != size) return false;
+        int written = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_TEXT,
+                                                report, size, 1000);
+        if (written != size) return failed(VOICE_REALTIME_ERR_PLAYED_REPORT, written);
       }
       if (!command(frame, offset)) return false;
       if (!strcmp(frame, "speaking") || !strcmp(frame, "clear")) {
@@ -160,11 +262,16 @@ static bool dialogue(esp_transport_handle_t ws) {
         next_report = 0;
       }
     } else if (opcode == WS_TRANSPORT_OPCODES_BINARY) {
-      if (!active() || offset != FRAME_BYTES || xQueueSend(rx, frame, 0) != pdTRUE)
-        return false;
+      if (!active() || offset != FRAME_BYTES)
+        return failed(VOICE_REALTIME_ERR_RX_FORMAT, (int)offset);
+      if (xQueueSend(rx, frame, 0) != pdTRUE)
+        return failed(VOICE_REALTIME_ERR_RX_QUEUE, uxQueueMessagesWaiting(rx));
+      portENTER_CRITICAL(&diag_lock);
+      diag.rx_frames++;
+      portEXIT_CRITICAL(&diag_lock);
     } else if (opcode == WS_TRANSPORT_OPCODES_PING) {
       if (esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_PONG,
-                                    frame, length, 1000) != length) return false;
+                                    frame, length, 1000) != length) return failed(VOICE_REALTIME_ERR_PONG, length);
     }
   }
   return true;
@@ -184,16 +291,30 @@ static void worker(void *arg) {
       .headers = headers,
       .propagate_control_frames = true,
     };
-    if (esp_transport_ws_set_config(ws, &config) == ESP_OK &&
-        !atomic_load(&cancelled) && esp_transport_connect(ws, host, port, 5000) == 0 &&
-        esp_transport_ws_get_upgrade_request_status(ws) == 101) {
-      success = dialogue(ws);
-      if (!success) atomic_store(&state, VOICE_REALTIME_ERROR);
-      esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_CLOSE,
-                                NULL, 0, 100);
+    esp_err_t configured = esp_transport_ws_set_config(ws, &config);
+    if (configured != ESP_OK) {
+      voice_realtime_note_error(VOICE_REALTIME_ERR_TRANSPORT_CONFIG, configured);
+    } else if (!atomic_load(&cancelled)) {
+      int connected = esp_transport_connect(ws, host, port, 5000);
+      int status = esp_transport_ws_get_upgrade_request_status(ws);
+      portENTER_CRITICAL(&diag_lock);
+      diag.upgrade_status = status;
+      portEXIT_CRITICAL(&diag_lock);
+      if (connected != 0) {
+        voice_realtime_note_error(VOICE_REALTIME_ERR_CONNECT, connected);
+      } else if (status != 101) {
+        voice_realtime_note_error(VOICE_REALTIME_ERR_UPGRADE, status);
+      } else {
+        success = dialogue(ws);
+        if (!success) atomic_store(&state, VOICE_REALTIME_ERROR);
+        esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_CLOSE,
+                                  NULL, 0, 100);
+      }
     }
     esp_transport_close(ws);
     esp_transport_destroy(ws);
+  } else {
+    voice_realtime_note_error(VOICE_REALTIME_ERR_TRANSPORT_ALLOC, 0);
   }
   if (tls) esp_transport_destroy(tls);
   memset(headers, 0, sizeof(headers));
@@ -201,14 +322,27 @@ static void worker(void *arg) {
   else if (!success) atomic_store(&state, VOICE_REALTIME_ERROR);
   clear_audio();
   xQueueReset(tx);
+  diag_finish();
   atomic_store(&running, false);
   vTaskDelete(NULL);
 }
 
 bool voice_realtime_start(const voice_settings_t *settings) {
-  if (atomic_load(&running) || !voice_tls_ready() || !voice_settings_valid(settings) ||
-      strpbrk(settings->device_token, "\r\n") || strpbrk(settings->device_id, "\r\n"))
-    return false;
+  if (atomic_load(&running)) return false;
+  portENTER_CRITICAL(&diag_lock);
+  memset(&diag, 0, sizeof(diag));
+  diag_start_us = esp_timer_get_time();
+  diag_finished = false;
+  portEXIT_CRITICAL(&diag_lock);
+  if (!voice_tls_ready()) {
+    diag_finish();
+    return failed(VOICE_REALTIME_ERR_TLS_CLOCK, 0);
+  }
+  if (!voice_settings_valid(settings) || strpbrk(settings->device_token, "\r\n") ||
+      strpbrk(settings->device_id, "\r\n")) {
+    diag_finish();
+    return failed(VOICE_REALTIME_ERR_SETTINGS, 0);
+  }
   const char *authority = settings->gateway_url + 8;
   size_t length = strcspn(authority, "/");
   memcpy(host, authority, length);
@@ -216,16 +350,16 @@ bool voice_realtime_start(const voice_settings_t *settings) {
   port = 443;
   char *separator = host[0] == '[' ? strchr(host, ']') : strchr(host, ':');
   if (host[0] == '[') {
-    if (!separator) return false;
+    if (!separator) { diag_finish(); return failed(VOICE_REALTIME_ERR_SETTINGS, 0); }
     *separator = 0;
     memmove(host, host + 1, separator - host);
     separator++;
-    if (*separator && *separator != ':') return false;
+    if (*separator && *separator != ':') { diag_finish(); return failed(VOICE_REALTIME_ERR_SETTINGS, 0); }
   }
   if (separator && *separator == ':') {
     char *end = NULL;
     long parsed = strtol(separator + 1, &end, 10);
-    if (parsed < 1 || parsed > 65535 || *end) return false;
+    if (parsed < 1 || parsed > 65535 || *end) { diag_finish(); return failed(VOICE_REALTIME_ERR_SETTINGS, 0); }
     port = parsed;
     *separator = 0;
   }
@@ -234,7 +368,7 @@ bool voice_realtime_start(const voice_settings_t *settings) {
     uint8_t *storage = heap_caps_malloc(RX_FRAMES * FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (storage) rx = xQueueCreateStatic(RX_FRAMES, FRAME_BYTES, storage, &rx_control);
   }
-  if (!tx || !rx) return false;
+  if (!tx || !rx) { diag_finish(); return failed(VOICE_REALTIME_ERR_QUEUE_ALLOC, 0); }
   xQueueReset(tx);
   clear_audio();
   snprintf(headers, sizeof(headers), "Authorization: Bearer %s\r\nX-Device-Id: %s\r\n",
@@ -247,7 +381,8 @@ bool voice_realtime_start(const voice_settings_t *settings) {
     memset(headers, 0, sizeof(headers));
     atomic_store(&running, false);
     atomic_store(&state, VOICE_REALTIME_ERROR);
-    return false;
+    diag_finish();
+    return failed(VOICE_REALTIME_ERR_TASK_CREATE, 0);
   }
   return true;
 }

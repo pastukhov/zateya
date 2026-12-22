@@ -1,6 +1,6 @@
 """Authenticated voice socket in the semantic worker, never in the recorder."""
 import asyncio
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 import logging
 import os
 from pathlib import Path
@@ -8,6 +8,7 @@ import threading
 
 import httpx
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocketState
 from websockets.asyncio.client import connect
 
 from .realtime_budget import shared_budget
@@ -25,6 +26,30 @@ async def authorize(device, authorization):
             headers={"Authorization": authorization, "X-Device-Id": device},
         )
         return response.status_code == 204
+
+
+async def finish(ws, message, code):
+    if (ws.client_state != WebSocketState.CONNECTED
+            or ws.application_state != WebSocketState.CONNECTED):
+        return
+    try:
+        await ws.send_text(message)
+        await ws.close(code=code)
+    except WebSocketDisconnect:
+        # The transport may close between checking state and sending.
+        return
+    except RuntimeError as exc:
+        # Uvicorn may reject the final ASGI send when its transport already
+        # closed. Keep unexpected runtime failures visible.
+        closed_race = (
+            str(exc).startswith("Unexpected ASGI message ")
+            and "after sending 'websocket.close'" in str(exc)
+        )
+        if not closed_race and str(exc) != (
+            "Expected ASGI message 'websocket.send' or 'websocket.close', but got 'websocket.close'."
+        ):
+            raise
+        logger.info("Realtime transport closed during final send")
 
 
 def create_app(key, review_loop=None):
@@ -67,15 +92,12 @@ def create_app(key, review_loop=None):
                         proxy=None, open_timeout=10, close_timeout=2,
                     ) as provider:
                         await bridge(ws, provider, budget, Path("/vault"))
-                await ws.send_text("done")
             except WebSocketDisconnect:
                 return
             except Exception as exc:
                 logger.warning("Realtime session stopped (%s)", type(exc).__name__)
-                with suppress(WebSocketDisconnect, RuntimeError):
-                    await ws.send_text("error")
-                    await ws.close(code=1011)
+                await finish(ws, "error", 1011)
                 return
-            await ws.close()
+            await finish(ws, "done", 1000)
 
     return app

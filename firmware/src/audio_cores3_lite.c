@@ -264,11 +264,21 @@ esp_err_t audio_realtime_start(void) {
     esp_codec_dev_close(s_mic);
     s_duplex = true;
     esp_codec_dev_sample_info_t fs = mic_format();
-    if (esp_codec_dev_open(s_mic, &fs) != ESP_CODEC_DEV_OK ||
-        esp_codec_dev_open(s_spk, &fs) != ESP_CODEC_DEV_OK ||
-        esp_codec_dev_set_out_vol(s_spk, 35) != ESP_CODEC_DEV_OK) {
+    int result = esp_codec_dev_open(s_mic, &fs);
+    const char *stage = "microphone";
+    if (result == ESP_CODEC_DEV_OK) {
+        stage = "speaker";
+        fs = mic_format();
+        result = esp_codec_dev_open(s_spk, &fs);
+    }
+    if (result == ESP_CODEC_DEV_OK) {
+        stage = "volume";
+        result = esp_codec_dev_set_out_vol(s_spk, 35);
+    }
+    if (result != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "duplex %s failed: %d", stage, result);
         audio_realtime_stop();
-        return ESP_FAIL;
+        return result;
     }
     s_capture_state = AUDIO_CAPTURE_STATE_STARTED;
     s_playback_state = AUDIO_PLAYBACK_STATE_STARTED;

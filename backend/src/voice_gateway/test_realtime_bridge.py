@@ -3,6 +3,7 @@ import base64
 import json
 
 import pytest
+from starlette.websockets import WebSocketDisconnect
 
 from .realtime_bridge import RESERVATION, bridge, response_cost
 
@@ -80,7 +81,8 @@ def test_duplex_and_interruption(tmp_path):
         assert await device.output.get() == "listening"
         assert ledger.settled == [(1, 448)]
         await device.input.put({"type": "websocket.disconnect"})
-        await running
+        with pytest.raises(WebSocketDisconnect):
+            await running
 
     asyncio.run(asyncio.wait_for(scenario(), 2))
 
@@ -123,7 +125,8 @@ def test_audio_framing_and_clear_after_response_done(tmp_path):
                                                "content_index": 0, "audio_end_ms": 20}
         assert await device.output.get() == "listening"
         await device.input.put({"type": "websocket.disconnect"})
-        await running
+        with pytest.raises(WebSocketDisconnect):
+            await running
 
     asyncio.run(asyncio.wait_for(scenario(), 2))
 
@@ -160,7 +163,8 @@ def test_read_only_tool_and_budget_boundary(tmp_path):
         await provider.input.put({"type": "response.done", "response": {
             "id": "spoken", "status": "cancelled", "usage": {"input_tokens": 11, "output_tokens": 5},
         }})
-        await running
+        with pytest.raises(WebSocketDisconnect):
+            await running
         assert ledger.settled == [(1, 576), (2, 672)]
 
     asyncio.run(asyncio.wait_for(scenario(), 3))

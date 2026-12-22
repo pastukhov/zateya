@@ -2,10 +2,15 @@
 import asyncio
 import base64
 import json
+import logging
 import time
 from collections import deque
 
+from starlette.websockets import WebSocketDisconnect
+
 from .knowledge.retrieval import VaultRetrieval
+
+logger = logging.getLogger("uvicorn.error.realtime")
 
 MAX_OUTPUT_TOKENS = 1024
 RESERVATION = 128000 * 32 + MAX_OUTPUT_TOKENS * 64
@@ -72,6 +77,9 @@ async def bridge(device, provider, budget, vault):
     async def read_provider():
         return json.loads(await provider.recv())
 
+    stage = "session_created"
+    outcome = "error"
+    input_frames = output_frames = 0
     reservation = None
     response_id = None
     interrupted = False
@@ -119,7 +127,7 @@ async def bridge(device, provider, budget, vault):
         wake_sender.set()
 
     async def send_audio():
-        nonlocal queued_bytes, last_activity
+        nonlocal queued_bytes, last_activity, output_frames
         while True:
             await wake_sender.wait()
             async with device_send_lock:
@@ -132,6 +140,7 @@ async def bridge(device, provider, budget, vault):
                 else:
                     queued_bytes -= len(frame)
                     await device.send_bytes(frame)
+                    output_frames += 1
                     last_activity = time.monotonic()
             # Never catch up by bursting frames after a stalled device send.
             await asyncio.sleep(0.020)
@@ -167,9 +176,11 @@ async def bridge(device, provider, budget, vault):
     try:
         if (await asyncio.wait_for(read_provider(), 15)).get("type") != "session.created":
             raise RealtimeBridgeError("Realtime session unavailable")
+        stage = "session_update"
         await send("session.update", session=SESSION)
         if (await asyncio.wait_for(read_provider(), 15)).get("type") != "session.updated":
             raise RealtimeBridgeError("Realtime session configuration unavailable")
+        stage = "ready"
         await device_text("ready")
         device_task = asyncio.create_task(device.receive())
         provider_task = asyncio.create_task(read_provider())
@@ -178,9 +189,16 @@ async def bridge(device, provider, budget, vault):
         while True:
             remaining = 60 if speech_active else 60 - (time.monotonic() - last_activity)
             if remaining <= 0:
+                outcome = "idle_timeout"
                 return
             completed, _ = await asyncio.wait(tasks, timeout=remaining,
                                               return_when=asyncio.FIRST_COMPLETED)
+            # The peer disconnect wins over a concurrently completed sender
+            # or upstream receive, so no additional sends reach a closed socket.
+            if device_task in completed:
+                event = device_task.result()
+                if event["type"] == "websocket.disconnect":
+                    raise WebSocketDisconnect(event.get("code", 1000))
             if sender_task in completed:
                 sender_task.result()
                 raise RealtimeBridgeError("Realtime audio sender stopped")
@@ -193,8 +211,6 @@ async def bridge(device, provider, budget, vault):
                     await create_response()
             if device_task in completed:
                 event = device_task.result()
-                if event["type"] == "websocket.disconnect":
-                    return
                 pcm = event.get("bytes")
                 command = event.get("text") or ""
                 if pcm is not None:
@@ -203,6 +219,7 @@ async def bridge(device, provider, budget, vault):
                     if budget.expired():
                         raise RealtimeBridgeError("Realtime budget expired")
                     await send("input_audio_buffer.append", audio=base64.b64encode(pcm).decode("ascii"))
+                    input_frames += 1
                 elif command.startswith("played:"):
                     value = command.removeprefix("played:")
                     if value.isascii() and value.isdecimal() and len(value) <= 8:
@@ -216,6 +233,7 @@ async def bridge(device, provider, budget, vault):
                                 pending_turn = False
                                 await create_response()
                 elif command == "done":
+                    outcome = "device_done"
                     return
                 tasks.remove(device_task)
                 device_task = asyncio.create_task(device.receive())
@@ -230,6 +248,7 @@ async def bridge(device, provider, budget, vault):
                 pending_turn = False
                 last_activity = time.monotonic()
                 speech_active = True
+                stage = "speech_started"
                 discard_audio()
                 await device_text("clear")
                 interrupted = True
@@ -244,6 +263,7 @@ async def bridge(device, provider, budget, vault):
                 speech_active = False
                 last_activity = time.monotonic()
                 tool_used = False
+                stage = "speech_committed"
                 if reservation is None and clear_report is None:
                     await create_response()
                 else:
@@ -252,6 +272,7 @@ async def bridge(device, provider, budget, vault):
                 if reservation is None:
                     raise RealtimeBridgeError("Unreserved response")
                 response_id = event["response"]["id"]
+                stage = "response_created"
             elif kind == "response.output_audio.delta":
                 if reservation is None or response_id != event.get("response_id"):
                     raise RealtimeBridgeError("Unexpected response audio")
@@ -273,9 +294,11 @@ async def bridge(device, provider, budget, vault):
                     pcm = base64.b64decode(event["delta"], validate=True)
                     if len(pcm) % 2:
                         raise RealtimeBridgeError("Invalid provider PCM")
+                    stage = "response_audio"
                     audio_bytes += len(pcm)
                     queue_audio(pcm)
             elif kind == "response.done":
+                stage = "response_done"
                 response = event["response"]
                 if reservation is None or response.get("id") != response_id:
                     raise RealtimeBridgeError("Unexpected response completion")
@@ -320,6 +343,9 @@ async def bridge(device, provider, budget, vault):
             tasks.remove(provider_task)
             provider_task = asyncio.create_task(read_provider())
             tasks.add(provider_task)
+    except WebSocketDisconnect:
+        outcome = "peer_disconnected"
+        raise
     except RealtimeBridgeError:
         raise
     except Exception:
@@ -349,4 +375,6 @@ async def bridge(device, provider, budget, vault):
         if provider_task is not None:
             provider_task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        logger.info("Realtime bridge ended outcome=%s stage=%s input_frames=%d output_frames=%d",
+                    outcome, stage, input_frames, output_frames)
         # Without a verified response completion the full reservation stays charged.
