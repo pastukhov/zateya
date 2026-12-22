@@ -36,7 +36,9 @@
 #define RECORDER_CORE_SHADE_WAKE_W 288
 #define RECORDER_CORE_SHADE_WAKE_H 22
 #define RECORDER_CORE_SLIDER_X 28
-#define RECORDER_CORE_SLIDER_W 264
+#define RECORDER_CORE_SLIDER_W 120
+#define RECORDER_CORE_VOLUME_X 172
+#define RECORDER_CORE_VOLUME_W 120
 
 typedef enum {
   RECORDER_UI_FOCUS_BRIGHTNESS,
@@ -56,6 +58,9 @@ typedef enum {
   RECORDER_UI_REALTIME_STOP,
   RECORDER_UI_AUDIO_TEST,
   RECORDER_UI_BRIGHTNESS_REVERT,
+  RECORDER_UI_VOLUME_PREVIEW,
+  RECORDER_UI_VOLUME_SAVE,
+  RECORDER_UI_VOLUME_REVERT,
 } recorder_ui_command_kind_t;
 
 typedef struct {
@@ -70,6 +75,7 @@ typedef enum {
   RECORDER_TOUCH_SHADE_GESTURE,
   RECORDER_TOUCH_BLOCKED,
   RECORDER_TOUCH_SLIDER,
+  RECORDER_TOUCH_VOLUME,
   RECORDER_TOUCH_WIFI,
   RECORDER_TOUCH_WAKE,
   RECORDER_TOUCH_REALTIME,
@@ -86,6 +92,7 @@ typedef struct {
   int touch_x, touch_y;
   uint32_t touch_ms;
   uint8_t slider_level;
+  uint8_t volume_percent;
   button_driver_t key1, key2;
   bool keys_sampled;
   bool key2_consumed;

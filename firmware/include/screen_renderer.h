@@ -12,7 +12,8 @@ typedef struct {
  bool realtime_available, realtime_automatic, audio_test_available;
  bool wake_enabled, wake_save_failed;
  recorder_ui_focus_t focus;
- uint8_t brightness_level;
+ uint8_t brightness_level, volume_percent;
+ bool volume_save_failed;
  voice_offline_view_t offline;
  const char *ssid, *device_id;
  screen_recording_timer_t timer;

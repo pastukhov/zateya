@@ -42,6 +42,8 @@ void voice_settings_factory_defaults(voice_settings_t *settings);
 esp_err_t voice_settings_reset(void);
 uint8_t voice_settings_load_brightness(void);
 esp_err_t voice_settings_save_brightness(uint8_t level);
+uint8_t voice_settings_load_volume(void);
+esp_err_t voice_settings_save_volume(uint8_t percent);
 voice_button_mode_t voice_settings_button_mode_from_stored(uint8_t value);
 bool voice_settings_parse_sleep_timeout(const char *value, uint32_t *seconds);
 bool voice_settings_valid(const voice_settings_t *settings);

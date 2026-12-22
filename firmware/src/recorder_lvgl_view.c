@@ -34,8 +34,8 @@ typedef struct {
 
 static struct {
   lv_obj_t *root;
-  view_item_t labels[15];
-  view_item_t boxes[11];
+  view_item_t labels[17];
+  view_item_t boxes[14];
   unsigned labels_used, boxes_used;
   lv_obj_t *qr;
   lv_obj_t *idle_icon;
@@ -405,14 +405,24 @@ static void core_shade(const screen_render_model_t *m) {
   screen_brightness_restore(&brightness, m->brightness_level);
   char percent[8];
   snprintf(percent, sizeof(percent), "%u%%", screen_brightness_percent(&brightness));
-  label(16, 126, 214, m->brightness_save_failed ? ERROR : TEXT,
-        m->brightness_save_failed ? "Яркость не сохранена" : "Яркость экрана", false);
-  label(232, 127, 72, READY, percent, true);
+  label(16, 126, 91, m->brightness_save_failed ? ERROR : TEXT,
+        m->brightness_save_failed ? "Сбой ярк." : "Яркость", false);
+  label(107, 126, 47, m->brightness_save_failed ? ERROR : READY, percent, true);
   int marker = RECORDER_CORE_SLIDER_X + (SCREEN_BRIGHTNESS_LEVEL_COUNT - 1 - brightness.level) *
               RECORDER_CORE_SLIDER_W / (SCREEN_BRIGHTNESS_LEVEL_COUNT - 1);
   box(RECORDER_CORE_SLIDER_X, RECORDER_CORE_SLIDER_Y, RECORDER_CORE_SLIDER_W + 1, 6, RULE);
   if (marker > RECORDER_CORE_SLIDER_X)
     box(RECORDER_CORE_SLIDER_X, RECORDER_CORE_SLIDER_Y + 1, marker - RECORDER_CORE_SLIDER_X, 4, READY);
+  box(marker - 5, RECORDER_CORE_SLIDER_Y - 6, 11, 18, READY);
+
+  snprintf(percent, sizeof(percent), "%u%%", m->volume_percent);
+  label(164, 126, 94, m->volume_save_failed ? ERROR : TEXT,
+        m->volume_save_failed ? "Сбой звука" : "Громкость", false);
+  label(258, 126, 46, m->volume_save_failed ? ERROR : READY, percent, true);
+  marker = RECORDER_CORE_VOLUME_X + RECORDER_CORE_VOLUME_W * m->volume_percent / 100;
+  box(RECORDER_CORE_VOLUME_X, RECORDER_CORE_SLIDER_Y, RECORDER_CORE_VOLUME_W + 1, 6, RULE);
+  if (marker > RECORDER_CORE_VOLUME_X)
+    box(RECORDER_CORE_VOLUME_X, RECORDER_CORE_SLIDER_Y + 1, marker - RECORDER_CORE_VOLUME_X, 4, READY);
   box(marker - 5, RECORDER_CORE_SLIDER_Y - 6, 11, 18, READY);
   const int wake_x = RECORDER_CORE_SHADE_WAKE_X;
   const int wake_y = RECORDER_CORE_SHADE_WAKE_Y + 2;

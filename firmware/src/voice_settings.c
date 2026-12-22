@@ -13,6 +13,8 @@ static atomic_bool runtime_wake_enabled = true;
 #define WAKE_NVS_KEY "wake_enabled"
 #endif
 static atomic_bool runtime_capsule_toggle = false;
+#define VOLUME_DEFAULT_PERCENT 100u
+#define VOLUME_NVS_KEY "speaker_volume"
 
 bool voice_settings_capsule_toggle(void) { return atomic_load(&runtime_capsule_toggle); }
 
@@ -238,6 +240,18 @@ uint8_t voice_settings_load_brightness(void) {
   return level < SCREEN_BRIGHTNESS_LEVEL_COUNT ? level : 0;
 }
 
+// Keep volume independent of voice-worker configuration snapshots.
+uint8_t voice_settings_load_volume(void) {
+  uint8_t percent = VOLUME_DEFAULT_PERCENT;
+  nvs_handle_t h;
+  if (nvs_open("hermes", NVS_READONLY, &h) == ESP_OK) {
+    if (nvs_get_u8(h, VOLUME_NVS_KEY, &percent) != ESP_OK)
+      percent = VOLUME_DEFAULT_PERCENT;
+    nvs_close(h);
+  }
+  return percent <= VOLUME_DEFAULT_PERCENT ? percent : VOLUME_DEFAULT_PERCENT;
+}
+
 static esp_err_t save_byte_unlocked(const char *key, uint8_t value) {
   nvs_handle_t h;
   esp_err_t err = nvs_open("hermes", NVS_READWRITE, &h);
@@ -266,6 +280,15 @@ esp_err_t voice_settings_save_brightness(uint8_t level) {
   return err;
 }
 
+esp_err_t voice_settings_save_volume(uint8_t percent) {
+  if (percent > VOLUME_DEFAULT_PERCENT) return ESP_ERR_INVALID_ARG;
+  if (!settings_mutex) return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(settings_mutex, portMAX_DELAY);
+  esp_err_t err = reset_pending ? ESP_ERR_INVALID_STATE : save_byte_unlocked(VOLUME_NVS_KEY, percent);
+  xSemaphoreGive(settings_mutex);
+  return err;
+}
+
 esp_err_t voice_settings_toggle_wake(void) {
   if (!settings_mutex) return ESP_ERR_INVALID_STATE;
   xSemaphoreTake(settings_mutex, portMAX_DELAY);
@@ -288,6 +311,9 @@ esp_err_t voice_settings_reset(void) {
     err = save_turn_ids_unlocked("", "");
   }
   if (err == ESP_OK) err = save_byte_unlocked("lcd_brightness", 0);
+#ifdef VOICE_BOARD_CORES3_LITE
+  if (err == ESP_OK) err = save_byte_unlocked(VOLUME_NVS_KEY, VOLUME_DEFAULT_PERCENT);
+#endif
   if (err == ESP_OK) err = save_byte_unlocked("capsule_toggle", 0);
   if (err == ESP_OK) atomic_store(&runtime_capsule_toggle, false);
   // Block stale worker snapshots from restoring credentials before reboot.
@@ -296,10 +322,21 @@ esp_err_t voice_settings_reset(void) {
   return err;
 }
 #else
+static atomic_uchar runtime_volume = VOLUME_DEFAULT_PERCENT;
 uint8_t voice_settings_load_brightness(void) { return 0; }
 esp_err_t voice_settings_save_brightness(uint8_t level) { return level < SCREEN_BRIGHTNESS_LEVEL_COUNT ? ESP_OK : ESP_ERR_INVALID_ARG; }
+uint8_t voice_settings_load_volume(void) { return atomic_load(&runtime_volume); }
+esp_err_t voice_settings_save_volume(uint8_t percent) {
+  if (percent > VOLUME_DEFAULT_PERCENT) return ESP_ERR_INVALID_ARG;
+  atomic_store(&runtime_volume, percent);
+  return ESP_OK;
+}
 esp_err_t voice_settings_save_capsule_toggle(bool toggle) { atomic_store(&runtime_capsule_toggle, toggle); return ESP_OK; }
-esp_err_t voice_settings_reset(void) { atomic_store(&runtime_capsule_toggle, false); return ESP_OK; }
+esp_err_t voice_settings_reset(void) {
+  atomic_store(&runtime_capsule_toggle, false);
+  atomic_store(&runtime_volume, VOLUME_DEFAULT_PERCENT);
+  return ESP_OK;
+}
 esp_err_t voice_settings_load(voice_settings_t *s) {
   if (!s) return ESP_ERR_INVALID_ARG;
   defaults(s);
