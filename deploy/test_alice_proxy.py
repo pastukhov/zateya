@@ -109,6 +109,22 @@ ThreadingHTTPServer(('0.0.0.0', int(sys.argv[1])), Handler).serve_forever()
             time.sleep(.1)
         else:
             raise AssertionError('Proxy and mock backend did not become ready')
+        docker('exec', name+'-semantic', 'python', '-c', '''
+import time
+import urllib.request
+
+deadline = time.monotonic() + 10
+while time.monotonic() < deadline:
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:8091/health/ready', timeout=0.5) as response:
+            if response.status == 200:
+                break
+    except OSError:
+        pass
+    time.sleep(0.1)
+else:
+    raise SystemExit('Mock semantic did not become ready')
+''')
         assert docker('exec', proxy, 'id', '-u') == '101'
         assert docker('exec', proxy, 'cat', '/etc/nginx/templates/default.conf.template') == template.read_text().strip()
         processes = docker('top', proxy, '-eo', 'pid,uid,gid,comm').splitlines()[1:]
