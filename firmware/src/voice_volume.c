@@ -4,12 +4,18 @@
 
 static atomic_uint volume = VOICE_VOLUME_DEFAULT;
 
-/* Q15 gain at +3.5 dB. Codec output is fixed at 100 (+2.5 dB over 95);
- * 50% is approximately the previous combined gain. */
-#define MAX_GAIN_Q15 49029u
+/* Q15 gain at +9.52 dB before limiting. Codec output stays fixed at 100.
+ * 25% approximates firmware 46, and 50% reproduces firmware 47 at 100%. */
+#define MAX_GAIN_Q15 98058u
 #define GAIN_Q15_ONE 32768u
 #define LIMIT_KNEE 28672u
 #define LIMIT_MAX 32767u
+
+/* Include the absolute magnitude of INT16_MIN and rounding in the bound. */
+_Static_assert(MAX_GAIN_Q15 <= (UINT32_MAX - GAIN_Q15_ONE / 2) / 32768u,
+               "PCM gain product must fit in uint32_t");
+_Static_assert(MAX_GAIN_Q15 - LIMIT_KNEE <= UINT32_MAX / (LIMIT_MAX - LIMIT_KNEE),
+               "Limiter product must fit in uint32_t");
 
 void voice_volume_set(uint8_t percent) {
   atomic_store(&volume, percent > 100 ? 100 : percent);
