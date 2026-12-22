@@ -14,11 +14,11 @@ from websockets.asyncio.client import connect
 
 from .realtime_budget import shared_budget
 from .realtime_bridge import bridge
+from .tts.marin_profile import MODEL
 from .server_wake import WakeDetector
 
 logger = logging.getLogger(__name__)
 audio_test_logger = logging.getLogger("uvicorn.error.realtime")
-MODEL = 'gpt-realtime-2.1'
 STANDBY_SECONDS = 300
 KEEPALIVE_SECONDS = 30
 STANDBY_FRAME_BYTES = 640

@@ -57,6 +57,14 @@ def test_duplex_and_interruption(tmp_path):
         running = asyncio.create_task(bridge(device, provider, ledger, tmp_path))
         await provider.input.put({"type": "session.created"})
         update = await provider.output.get()
+        assert update["type"] == "session.update"
+        instructions = update["session"]["instructions"]
+        assert "естественной русской интонацией и правильными ударениями" in instructions
+        assert "названия по-русски, без английского акцента" in instructions
+        assert "используй search_vault" in instructions
+        assert "У тебя нет возможности изменять заметки." in instructions
+        assert update["session"]["audio"]["output"]["voice"] == "marin"
+        assert "низким женским голосом" in instructions
         assert update["session"]["audio"]["input"]["turn_detection"]["create_response"] is False
         await provider.input.put({"type": "session.updated"})
         assert await device.output.get() == "ready"

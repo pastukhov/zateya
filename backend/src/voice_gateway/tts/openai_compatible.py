@@ -37,6 +37,7 @@ from backend.src.voice_gateway.models import TTSResult
 from backend.src.voice_gateway.tts.base import TTSProvider, TTSProviderError
 from backend.src.voice_gateway.tts.config import TTSConfig
 from backend.src.voice_gateway.tts.wav import normalize_wav
+from .marin_profile import ENDPOINT, SOCKET
 from backend.src.voice_gateway.tts.streaming import FiniteWavWriter,MAX_TTS_BYTES
 from backend.src.voice_gateway.usage.models import CallContext, Cost, UsageObservation
 from backend.src.voice_gateway.usage.recorder import UsageRecorder
@@ -59,7 +60,11 @@ class OpenAICompatibleTTS(TTSProvider):
         self._config = config
         # httpx.Timeout(float) applies the same bound to every phase the
         # client supports (connect/read/write/pool) — ТЗ section 31.
-        self._client = client or httpx.Client(timeout=httpx.Timeout(config.timeout))
+        if client is None and config.base_url == ENDPOINT:
+            self._client = httpx.Client(transport=httpx.HTTPTransport(uds=SOCKET),
+                                        trust_env=False, timeout=config.timeout)
+        else:
+            self._client = client or httpx.Client(timeout=httpx.Timeout(config.timeout))
         self._owns_client = client is None
         self._usage_recorder = usage_recorder
 

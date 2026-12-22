@@ -193,7 +193,10 @@ def main():
 
     import uvicorn
     from ..realtime_service import create_app
-    uvicorn.run(create_app(key, review_loop), host='0.0.0.0', port=8091,
+    from contextlib import nullcontext
+    from ..tts.marin_socket import serve_speech
+    with serve_speech(key) if key else nullcontext():
+        uvicorn.run(create_app(key, review_loop), host='0.0.0.0', port=8091,
                 access_log=False, proxy_headers=False, ws='websockets-sansio',
                 ws_max_size=4096, ws_per_message_deflate=False,
                 timeout_graceful_shutdown=5)

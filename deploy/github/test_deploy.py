@@ -209,6 +209,7 @@ def test_production_compose(tmp_path):
     for service in ('backend', 'knowledge-worker', 'knowledge-semantic'):
         assert services[service]['image'] == backend
     assert services['backend']['user'] == '1000:1000'
+    assert services['backend']['environment']['ZATEYA_UNIFIED_SPEECH'] == 'true'
     assert services['backend']['environment']['LLM_API_KEY'] == 'synthetic-backend'
     assert services['knowledge-semantic']['environment'][KEY] == 'synthetic-semantic'
     for service in ('knowledge-worker', 'knowledge-semantic', 'alice-proxy'):
