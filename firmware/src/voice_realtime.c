@@ -1,11 +1,17 @@
 #include "voice_realtime.h"
 #if defined(ESP_PLATFORM) && defined(VOICE_BOARD_CORES3_LITE)
 #include "voice_tls.h"
+#include "voice_ws_tx.h"
+#include "esp_random.h"
+#include "esp_tls_errors.h"
+#include <fcntl.h>
 #include "esp_transport_ssl.h"
 #include "esp_transport_ws.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
+#include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -18,11 +24,15 @@
 #define RX_FRAMES 48
 #define TX_FRAMES 8
 #define WORKER_STACK_BYTES 8192
+#define TX_STALL_MS 4000
 
 
 static QueueHandle_t tx, rx;
 static StaticQueue_t tx_control, rx_control;
 static uint8_t *queue_storage;
+/* Shared only by the single TLS worker. Keep the 8 KiB stack free for TLS. */
+static voice_ws_tx_t *out;
+_Static_assert(FRAME_BYTES == VOICE_WS_MAX_PAYLOAD, "PCM frame size mismatch");
 static StaticTask_t worker_control;
 static StackType_t worker_stack[WORKER_STACK_BYTES / sizeof(StackType_t)];
 static TaskHandle_t worker_task;
@@ -143,7 +153,7 @@ bool voice_realtime_send(const int16_t *pcm) {
   if (!active()) return false;
   if (xQueueSend(tx, pcm, 0) != pdTRUE) {
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-    if ((uint32_t)(now - atomic_load(&last_tx_ms)) >= 1000)
+    if ((uint32_t)(now - atomic_load(&last_tx_ms)) >= TX_STALL_MS)
       return failed(VOICE_REALTIME_ERR_TX_QUEUE, uxQueueMessagesWaiting(tx));
     if (xQueueReceive(tx, discarded_frame, 0) == pdTRUE) {
       portENTER_CRITICAL(&diag_lock);
@@ -195,95 +205,153 @@ static bool command(char *message, size_t length) {
   return true;
 }
 
-static bool dialogue(esp_transport_handle_t ws) {
+static bool begin_frame(voice_ws_tx_t *out, uint8_t opcode, const void *payload, size_t length) {
+  uint8_t mask[4];
+  esp_fill_random(mask, sizeof(mask));
+  return voice_ws_tx_begin(out, opcode, payload, length, mask);
+}
+
+/* Avoid blocking inside mbedTLS after its initial poll, while preserving the
+ * blocking socket semantics expected by ESP-IDF's websocket read parser. */
+static int write_pending(esp_transport_handle_t tls, const voice_ws_tx_t *out) {
+  int writable = esp_transport_poll_write(tls, 0);
+  if (writable <= 0) return writable;
+  int sock = esp_transport_get_socket(tls);
+  int flags = fcntl(sock, F_GETFL, 0);
+  if (flags < 0 || fcntl(sock, F_SETFL, flags | O_NONBLOCK) < 0) return -1;
+  int written = esp_transport_write(tls, (const char *)out->bytes + out->offset,
+                                    out->length - out->offset, 0);
+  if (fcntl(sock, F_SETFL, flags) < 0) return -1;
+  if (written == ESP_TLS_ERR_SSL_WANT_WRITE || written == ESP_TLS_ERR_SSL_WANT_READ)
+    return 0;
+  return written;
+}
+
+static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
+                     bool *safe_close) {
   char frame[FRAME_BYTES + 1];
-  size_t offset = 0;
-  unsigned last_report = 0;
-  int64_t next_report = 0;
+  memset(out, 0, sizeof(*out));
+  uint8_t pong[125];
+  size_t pong_length = 0;
+  bool pong_pending = false, clear_pending = false;
+  unsigned clear_position = 0, last_report = 0;
+  int64_t next_report = 0, last_progress = 0;
+  uint8_t outgoing_opcode = 0;
   int64_t ready_deadline = esp_timer_get_time() + 15000000;
+  *safe_close = true;
   while (!atomic_load(&cancelled)) {
     if (voice_realtime_state() == VOICE_REALTIME_DONE) return true;
     if (!active() && esp_timer_get_time() > ready_deadline)
       return failed(VOICE_REALTIME_ERR_READY_TIMEOUT, 0);
 
-    for (unsigned sent = 0; sent < TX_FRAMES && active() &&
-         xQueueReceive(tx, frame, 0) == pdTRUE; ++sent) {
-      int written = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_BINARY,
-                                              frame, FRAME_BYTES, 1000);
-      if (written != FRAME_BYTES) return failed(VOICE_REALTIME_ERR_TX_WRITE, written);
-      atomic_store(&last_tx_ms, (uint32_t)(esp_timer_get_time() / 1000));
-      portENTER_CRITICAL(&diag_lock);
-      diag.tx_frames++;
-      portEXIT_CRITICAL(&diag_lock);
-    }
-
-    /* Poll briefly for incoming data, then allow time for a split TLS record. */
+    /* Consume incoming data first, even when a write is stalled. */
     int available = esp_transport_poll_read(ws, 10);
     if (available < 0) return failed(VOICE_REALTIME_ERR_POLL, available);
-    if (available == 0) {
+    if (available > 0) {
+      int count = esp_transport_read(ws, frame, FRAME_BYTES, 1000);
+      if (count < 0) return failed(VOICE_REALTIME_ERR_RX_READ, count);
+      int opcode = esp_transport_ws_get_read_opcode(ws);
+      if (opcode == WS_TRANSPORT_OPCODES_CLOSE)
+        return failed(VOICE_REALTIME_ERR_PEER_CLOSE, 0);
+      size_t offset = count;
+      if (count > 0) {
+        int length = esp_transport_ws_get_read_payload_len(ws);
+        if (length <= 0 || length > FRAME_BYTES || !esp_transport_ws_get_fin_flag(ws))
+          return failed(VOICE_REALTIME_ERR_RX_FORMAT, length);
+        while (offset < (size_t)length) {
+          count = esp_transport_read(ws, frame + offset, length - offset, 1000);
+          if (count <= 0) return failed(VOICE_REALTIME_ERR_RX_PARTIAL, count);
+          offset += count;
+        }
+      }
+      if (atomic_load(&cancelled)) return true;
+      if (opcode == WS_TRANSPORT_OPCODES_TEXT && offset) {
+        if (offset == 5 && !memcmp(frame, "clear", 5)) {
+          clear_pending = true;
+          clear_position = played_position();
+        }
+        if (!command(frame, offset)) return false;
+        if (!strcmp(frame, "speaking") || !strcmp(frame, "clear")) {
+          last_report = 0;
+          next_report = 0;
+        }
+      } else if (opcode == WS_TRANSPORT_OPCODES_BINARY) {
+        if (!active() || offset != FRAME_BYTES)
+          return failed(VOICE_REALTIME_ERR_RX_FORMAT, (int)offset);
+        if (xQueueSend(rx, frame, 0) != pdTRUE)
+          return failed(VOICE_REALTIME_ERR_RX_QUEUE, uxQueueMessagesWaiting(rx));
+        portENTER_CRITICAL(&diag_lock);
+        diag.rx_frames++;
+        portEXIT_CRITICAL(&diag_lock);
+      } else if (opcode == WS_TRANSPORT_OPCODES_PING) {
+        if (offset > sizeof(pong)) return failed(VOICE_REALTIME_ERR_RX_FORMAT, offset);
+        memcpy(pong, frame, offset);
+        pong_length = offset;
+        pong_pending = true;
+      }
+    }
+
+    if (atomic_load(&cancelled) || voice_realtime_state() == VOICE_REALTIME_DONE)
+      return true;
+
+    /* Once started, even a zero-byte TLS write may have pending ciphertext.
+     * Retain the same frame and arguments until the entire frame completes. */
+    if (!voice_ws_tx_pending(out)) {
       unsigned position = played_position();
-      if (active() && position != last_report && position > 0 && esp_timer_get_time() >= next_report) {
-        char report[32];
-        int size = snprintf(report, sizeof(report), "played:%u", position);
-        int written = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_TEXT,
-                                                report, size, 1000);
-        if (written != size) return failed(VOICE_REALTIME_ERR_PLAYED_REPORT, written);
+      bool prepared = false;
+      if (clear_pending) {
+        int size = snprintf(frame, sizeof(frame), "played:%u", clear_position);
+        outgoing_opcode = WS_TRANSPORT_OPCODES_TEXT;
+        prepared = begin_frame(out, outgoing_opcode, frame, size);
+        clear_pending = false;
+      } else if (pong_pending) {
+        outgoing_opcode = WS_TRANSPORT_OPCODES_PONG;
+        prepared = begin_frame(out, outgoing_opcode, pong, pong_length);
+        pong_pending = false;
+      } else if (active() && position != last_report && position > 0 &&
+                 esp_timer_get_time() >= next_report) {
+        int size = snprintf(frame, sizeof(frame), "played:%u", position);
+        outgoing_opcode = WS_TRANSPORT_OPCODES_TEXT;
+        prepared = begin_frame(out, outgoing_opcode, frame, size);
         last_report = position;
         next_report = esp_timer_get_time() + 200000;
+      } else if (active() && xQueueReceive(tx, frame, 0) == pdTRUE) {
+        outgoing_opcode = WS_TRANSPORT_OPCODES_BINARY;
+        prepared = begin_frame(out, outgoing_opcode, frame, FRAME_BYTES);
       }
-      continue;
+      if (!prepared) continue;
+      last_progress = esp_timer_get_time();
+      *safe_close = false;
     }
-    offset = 0;
-    int count = esp_transport_read(ws, frame, FRAME_BYTES, 1000);
-    if (count < 0) return failed(VOICE_REALTIME_ERR_RX_READ, count);
-    int opcode = esp_transport_ws_get_read_opcode(ws);
-    if (opcode == WS_TRANSPORT_OPCODES_CLOSE) return failed(VOICE_REALTIME_ERR_PEER_CLOSE, 0);
-    if (!count) {
-      if (opcode == WS_TRANSPORT_OPCODES_PING &&
-          esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_PONG,
-                                    NULL, 0, 1000) < 0) return failed(VOICE_REALTIME_ERR_PONG, 0);
-      continue;
+
+    int written = write_pending(tls, out);
+    voice_ws_tx_result_t result = voice_ws_tx_advance(out, written);
+    if (result == VOICE_WS_TX_ERROR ||
+        (result == VOICE_WS_TX_WAIT && esp_timer_get_time() - last_progress >= TX_STALL_MS * 1000LL)) {
+      voice_realtime_error_t error = outgoing_opcode == WS_TRANSPORT_OPCODES_PONG
+          ? VOICE_REALTIME_ERR_PONG : (outgoing_opcode == WS_TRANSPORT_OPCODES_TEXT
+          ? VOICE_REALTIME_ERR_PLAYED_REPORT : VOICE_REALTIME_ERR_TX_WRITE);
+      return failed(error, written);
     }
-    int length = esp_transport_ws_get_read_payload_len(ws);
-    if (length <= 0 || length > FRAME_BYTES || !esp_transport_ws_get_fin_flag(ws))
-      return failed(VOICE_REALTIME_ERR_RX_FORMAT, length);
-    offset = count;
-    while (offset < (size_t)length) {
-      count = esp_transport_read(ws, frame + offset, length - offset, 1000);
-      if (count <= 0) return failed(VOICE_REALTIME_ERR_RX_PARTIAL, count);
-      offset += count;
-    }
-    if (atomic_load(&cancelled)) return true;
-    if (opcode == WS_TRANSPORT_OPCODES_TEXT) {
-      if (offset == 5 && !memcmp(frame, "clear", 5)) {
-        char report[32];
-        int size = snprintf(report, sizeof(report), "played:%u", played_position());
-        int written = esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_TEXT,
-                                                report, size, 1000);
-        if (written != size) return failed(VOICE_REALTIME_ERR_PLAYED_REPORT, written);
+    if (written > 0) last_progress = esp_timer_get_time();
+    if (result == VOICE_WS_TX_COMPLETE) {
+      *safe_close = true;
+      if (outgoing_opcode == WS_TRANSPORT_OPCODES_BINARY) {
+        atomic_store(&last_tx_ms, (uint32_t)(esp_timer_get_time() / 1000));
+        portENTER_CRITICAL(&diag_lock);
+        diag.tx_frames++;
+        portEXIT_CRITICAL(&diag_lock);
       }
-      if (!command(frame, offset)) return false;
-      if (!strcmp(frame, "speaking") || !strcmp(frame, "clear")) {
-        last_report = 0;
-        next_report = 0;
-      }
-    } else if (opcode == WS_TRANSPORT_OPCODES_BINARY) {
-      if (!active() || offset != FRAME_BYTES)
-        return failed(VOICE_REALTIME_ERR_RX_FORMAT, (int)offset);
-      if (xQueueSend(rx, frame, 0) != pdTRUE)
-        return failed(VOICE_REALTIME_ERR_RX_QUEUE, uxQueueMessagesWaiting(rx));
-      portENTER_CRITICAL(&diag_lock);
-      diag.rx_frames++;
-      portEXIT_CRITICAL(&diag_lock);
-    } else if (opcode == WS_TRANSPORT_OPCODES_PING) {
-      if (esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_PONG,
-                                    frame, length, 1000) != length) return failed(VOICE_REALTIME_ERR_PONG, length);
     }
   }
   return true;
 }
 
 static void run_session(void) {
+  /* Avoid batching 20 ms frames behind the access point's DTIM interval. */
+  wifi_ps_type_t saved_ps = WIFI_PS_NONE;
+  bool restore_ps = esp_wifi_get_ps(&saved_ps) == ESP_OK &&
+                    saved_ps != WIFI_PS_NONE && esp_wifi_set_ps(WIFI_PS_NONE) == ESP_OK;
   bool success = false;
   esp_transport_handle_t tls = esp_transport_ssl_init();
   esp_transport_handle_t ws = tls ? esp_transport_ws_init(tls) : NULL;
@@ -310,10 +378,18 @@ static void run_session(void) {
       } else if (status != 101) {
         voice_realtime_note_error(VOICE_REALTIME_ERR_UPGRADE, status);
       } else {
-        success = dialogue(ws);
+        int fd = esp_transport_get_socket(tls);
+        int on = 1;
+        if (fd >= 0 && setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) != 0)
+          ESP_LOGW("voice_realtime", "TCP_NODELAY unavailable");
+        bool safe_close;
+        success = dialogue(ws, tls, &safe_close);
         if (!success) atomic_store(&state, VOICE_REALTIME_ERROR);
-        esp_transport_ws_send_raw(ws, WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_CLOSE,
-                                  NULL, 0, 100);
+        if (safe_close) {
+          memset(out, 0, sizeof(*out));
+          if (begin_frame(out, WS_TRANSPORT_OPCODES_CLOSE, NULL, 0))
+            (void)write_pending(tls, out);
+        }
       }
     }
     esp_transport_close(ws);
@@ -322,6 +398,8 @@ static void run_session(void) {
     voice_realtime_note_error(VOICE_REALTIME_ERR_TRANSPORT_ALLOC, 0);
   }
   if (tls) esp_transport_destroy(tls);
+  if (restore_ps && esp_wifi_set_ps(saved_ps) != ESP_OK)
+    ESP_LOGW("voice_realtime", "Wi-Fi power save restore failed");
   memset(headers, 0, sizeof(headers));
   if (atomic_load(&cancelled)) atomic_store(&state, VOICE_REALTIME_IDLE);
   else if (!success) atomic_store(&state, VOICE_REALTIME_ERROR);
@@ -376,7 +454,7 @@ bool voice_realtime_start(const voice_settings_t *settings) {
     *separator = 0;
   }
   if (!queue_storage) {
-    queue_storage = heap_caps_malloc((TX_FRAMES + RX_FRAMES + 1) * FRAME_BYTES,
+    queue_storage = heap_caps_malloc((TX_FRAMES + RX_FRAMES + 1) * FRAME_BYTES + sizeof(*out),
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!queue_storage) {
       diag_finish();
@@ -385,6 +463,7 @@ bool voice_realtime_start(const voice_settings_t *settings) {
     tx = xQueueCreateStatic(TX_FRAMES, FRAME_BYTES, queue_storage, &tx_control);
     rx = xQueueCreateStatic(RX_FRAMES, FRAME_BYTES, queue_storage + TX_FRAMES * FRAME_BYTES,
                             &rx_control);
+    out = (voice_ws_tx_t *)(queue_storage + (TX_FRAMES + RX_FRAMES + 1) * FRAME_BYTES);
     discarded_frame = queue_storage + (TX_FRAMES + RX_FRAMES) * FRAME_BYTES;
   }
   if (!tx || !rx) { diag_finish(); return failed(VOICE_REALTIME_ERR_QUEUE_ALLOC, 0); }
