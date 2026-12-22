@@ -109,3 +109,12 @@ def test_asr_correction_requires_unique_nearby_title(tmp_path):
     assert reader.search('Патогония')['retrieved_pages'][0]['path'] == 'one.md'
     write(tmp_path, 'two.md', '# Патегония\nПлан.')
     assert not reader.search('Патогония')['retrieved_pages']
+
+
+def test_realtime_search_excludes_opted_out_sources_even_via_links(tmp_path):
+    write(tmp_path,'open.md','# Маяк\n[[closed]] и [[offline]]')
+    for path, flag in [('closed', 'private: true'), ('offline', 'ai_review: false'),
+                       ('broken', 'private: [true')]:
+        write(tmp_path,path+'.md','---\n'+flag+'\n---\n# Маяк\nСекрет.')
+    result = VaultRetrieval(tmp_path, exclude_private=True).search('Маяк')
+    assert [page['path'] for page in result['retrieved_pages']] == ['open.md']

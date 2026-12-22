@@ -2,14 +2,15 @@
 
 import asyncio
 import base64
-from contextlib import asynccontextmanager, closing, nullcontext
+from contextlib import asynccontextmanager, nullcontext
 import json
 from pathlib import Path
 import secrets
-import sqlite3
 import time
 import tempfile
 from types import SimpleNamespace
+
+from backend.src.voice_gateway.realtime_budget import shared_budget as _shared_budget
 
 MODEL = 'gpt-realtime-2.1'
 RATE = 24000
@@ -22,26 +23,6 @@ RESERVATION = 2 * (128000 * 32 + 32000 * 64)
 def _pcm(data):
     if not isinstance(data, bytes) or len(data) % 2 or not 4800 <= len(data) <= MAX_INPUT:
         raise ValueError('Expected PCM16 mono 24 kHz, between 100 ms and 60 seconds')
-
-
-def _shared_budget(path):
-    if path is None:
-        raise ValueError('Existing shared budget required')
-    path = Path(path).absolute()
-    if path.name != 'semantic.sqlite' or not path.is_file() or path.resolve() != path:
-        raise ValueError('Existing shared budget required')
-    from backend.src.voice_gateway.knowledge.audit_budget import Budget, _APPLICATION_ID
-    try:
-        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-            if db.execute('PRAGMA application_id').fetchone()[0] != _APPLICATION_ID:
-                raise ValueError
-            # A freshly initialized audit ledger cannot stand in for shared accounting.
-            imports = {row[0] for row in db.execute('SELECT source FROM audit_imports')}
-            if not {'17419889297', '17420819763'} <= imports:
-                raise ValueError
-    except (sqlite3.Error, ValueError):
-        raise ValueError('Existing shared budget required') from None
-    return Budget(path.parent / 'unused-vault', path, 100_000_000, None)
 
 
 def _synthetic_retrieval(question):

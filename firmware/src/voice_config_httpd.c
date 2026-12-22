@@ -6,9 +6,12 @@
 #include "voice_diagnostics.h"
 
 #ifdef ESP_PLATFORM
-#ifdef VOICE_BOARD_CAPSULE
+#if defined(VOICE_BOARD_CAPSULE) || defined(VOICE_BOARD_CORES3_LITE)
 #include "voice_ota.h"
 #include "voice_ota_release.h"
+#ifdef VOICE_BOARD_CORES3_LITE
+#include "voice_realtime.h"
+#endif
 #endif
 #include <stdio.h>
 #include <stdatomic.h>
@@ -539,6 +542,10 @@ static esp_err_t h_config_get(httpd_req_t *req) {
                           queue.card_ready ? "true" : "false", queue.pending, queue.blocked_count);
 #endif
 #ifdef VOICE_BOARD_CORES3_LITE
+  used += (size_t)snprintf(body + used, sizeof(body) - used,
+                          ",\"ota_release\":%lu,\"boot_pending\":%s,\"realtime_state\":%d",
+                          (unsigned long)VOICE_OTA_RELEASE_SEQ,
+                          voice_ota_boot_pending() ? "true" : "false", (int)voice_realtime_state());
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"brightness_level\":%u",
                           (unsigned)board_brightness_saved());
 #endif

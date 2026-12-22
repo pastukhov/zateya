@@ -279,6 +279,14 @@ static void shade_handle(void) {
 }
 
 static void core_status(const screen_render_model_t *m, int height) {
+  if (m->realtime_state) {
+    label(16, 44, 288, ERROR, "Живой диалог", true);
+    label(16, 100, 288, TEXT, m->realtime_state == 1 ? "Подключение" :
+          m->realtime_state == 3 ? "Ответ · микрофон включён" :
+          m->realtime_state == 2 ? "Микрофон включён" : "Завершение", true);
+    control(16, 174, 288, 44, SURFACE, ERROR, "Остановить");
+    return;
+  }
   shade_handle();
   if (m->state != STATE_IDLE || m->wake_status >= 2 || !m->touch_ready)
     label(16, 33, 288, accent(m), m->view.title, true);
@@ -405,7 +413,10 @@ static void core_shade(const screen_render_model_t *m) {
 
   control(RECORDER_CORE_SHADE_WIFI_X, RECORDER_CORE_SHADE_BUTTON_Y,
           RECORDER_CORE_SHADE_WIFI_W, RECORDER_CORE_SHADE_BUTTON_H, SURFACE,
-          m->shade_actions_allowed ? TEXT : MUTED, "Настройка Wi-Fi");
+          m->shade_actions_allowed ? TEXT : MUTED, "Wi-Fi");
+  control(RECORDER_CORE_SHADE_REALTIME_X, RECORDER_CORE_SHADE_BUTTON_Y,
+          RECORDER_CORE_SHADE_REALTIME_W, RECORDER_CORE_SHADE_BUTTON_H, SURFACE,
+          m->realtime_available ? TEXT : MUTED, "Диалог");
 }
 
 static void stick_settings(const screen_render_model_t *m, int width, int height, const char *percent) {
@@ -553,7 +564,9 @@ void recorder_lvgl_view(const screen_render_model_t *m, int width, int height) {
   s_view.labels_used = s_view.boxes_used = 0;
   s_view.qr_used = s_view.idle_icon_used = s_view.battery_icon_used = false;
 
-  if (m->touch_input && m->shade) {
+  if (m->touch_input && m->realtime_state) {
+    core_status(m, height);
+  } else if (m->touch_input && m->shade) {
     core_shade(m);
   } else if (m->settings_menu) {
     screen_brightness_t brightness = {0};

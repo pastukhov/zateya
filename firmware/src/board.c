@@ -273,6 +273,15 @@ esp_err_t board_brightness_save(uint8_t level) {
   return result;
 }
 
+#ifdef VOICE_BOARD_CORES3_LITE
+static bool s_realtime_tap, s_realtime_available;
+static int s_realtime_state;
+bool board_ui_realtime_tap(void) { return s_realtime_tap; }
+void board_ui_realtime_status(int status, bool available) {
+  s_realtime_state = status;
+  s_realtime_available = available;
+}
+#endif
 bool board_ui_menu_open(void) { return s_recorder_ui.settings; }
 bool board_ui_voice_key_allowed(void) { return recorder_ui_voice_key_allowed(&s_recorder_ui); }
 bool board_ui_voice_touch_down(void) { return s_voice_tap; }
@@ -281,6 +290,7 @@ void board_ui_tick(bool can_open_settings, uint32_t now_ms) {
   recorder_ui_command_t command;
 #ifdef VOICE_BOARD_CORES3_LITE
   s_voice_tap = false;
+  s_realtime_tap = false;
   s_shade_actions_allowed = can_open_settings;
   unsigned points;
   int x, y;
@@ -292,10 +302,13 @@ void board_ui_tick(bool can_open_settings, uint32_t now_ms) {
     .voice_visible = s_voice_visible,
     .setup = s_setup_visible,
     .settings_allowed = s_shade_actions_allowed,
+    .realtime_available = s_realtime_available,
+    .realtime_active = s_realtime_state != 0,
   };
   command = recorder_ui_touch(&s_recorder_ui, points, x, y, now_ms, context);
   /* The zero-debounce Core button driver sees one press edge for a completed
    * tap and a release on the next loop. Toggle dictation consumes the edges. */
+  s_realtime_tap = command.kind == RECORDER_UI_REALTIME;
   s_voice_tap = command.kind == RECORDER_UI_VOICE_TAP;
 #else
   bool key1 = hw_button_raw();
@@ -428,6 +441,10 @@ void board_display_update(state_t state, uint32_t now_ms,
     .hold_mode=app_button_hold_mode(),.wake_status=wake_status,
     .ssid=s_setup_ssid,.device_id=s_screen_device_id,.timer=recording_timer,.rotation=rotation};
   model.touch_input = BOARD_TOUCH_INPUT;
+#ifdef VOICE_BOARD_CORES3_LITE
+  model.realtime_state = s_realtime_state;
+  model.realtime_available = s_realtime_available;
+#endif
   model.offline = offline;
   model.touch_ready = (offline.card_ready || (backend_status != 0 && s_wifi_connected)) &&
       !diag_busy && !ota_busy && !ota_pending;
@@ -454,7 +471,7 @@ void board_display_update(state_t state, uint32_t now_ms,
     model.battery_percent, model.usb, model.charging, model.setup, model.hold_mode,
     diag_busy, ota_busy, ota_pending, ota_percent, wake_status, model.touch_ready,
     model.settings_menu, model.shade, model.shade_actions_allowed, model.focus, model.brightness_level, model.brightness_save_failed,
-    model.wake_enabled, model.wake_save_failed,
+    model.wake_enabled, model.wake_save_failed, model.realtime_state, model.realtime_available,
     offline.card_ready, offline.just_saved, offline.storage_error, offline.delivery_blocked,
     offline.pending, recording_timer.warning,
   };

@@ -42,8 +42,9 @@ def canonical_link(vault, path):
 
 class VaultRetrieval:
     def __init__(self,vault,*,max_files=3000,max_file_bytes=524288,max_total_bytes=8_000_000,
-                 max_results=8,max_context_chars=16000,max_scan_seconds=2.0):
+                 max_results=8,max_context_chars=16000,max_scan_seconds=2.0,exclude_private=False):
         self.vault=Path(vault).resolve()
+        self.exclude_private = exclude_private
         self.max_files,self.max_file_bytes,self.max_total_bytes=max_files,max_file_bytes,max_total_bytes
         self.max_results,self.max_context_chars=max_results,max_context_chars
         self.max_scan_seconds=max_scan_seconds
@@ -83,6 +84,11 @@ class VaultRetrieval:
                     text=raw.decode('utf-8')
                 except (OSError,UnicodeDecodeError):
                     skipped+=1;continue
+                if self.exclude_private:
+                    from .live_review import _private
+                    if _private(text):
+                        skipped += 1
+                        continue
                 title=Path(name).stem;aliases=[]
                 if text.startswith('---\n') and '\n---\n' in text[:8192]:
                     try:

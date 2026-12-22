@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import signal
 import threading
 import time
 
@@ -164,18 +163,11 @@ def cycle(vault, state, key, *, transport=None, retry=False):
                     budget=client.budget.snapshot())
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--retry-failed', action='store_true', help='retry one interrupted document')
-    args = parser.parse_args()
+def review_loop(key, stop, retry_failed=False):
     state, vault = Path('/data/index'), Path('/vault')
-    key = os.environ.pop('ZATEYA_AUDIT_OPENAI_KEY', None)
-    stop = threading.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stop.set())
     while not stop.is_set():
         try:
-            status = cycle(vault, state, key, retry=args.retry_failed)
+            status = cycle(vault, state, key, retry=retry_failed)
         except Exception as exc:
             code = str(exc) if isinstance(exc, ValueError) else ''
             status = dict(error=code if code in {
@@ -184,11 +176,27 @@ def main():
                 'invalid_response', 'incomplete_response', 'truncated_index'} else 'unavailable')
         status['finished'] = time.time()
         print(json.dumps(status), flush=True)
-        if args.retry_failed:
+        if retry_failed:
             return int('error' in status)
         _write(state / 'live-status.json', status)
         stop.wait(2 if status.get('pending') else 45)
     return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--retry-failed', action='store_true', help='retry one interrupted document')
+    args = parser.parse_args()
+    key = os.environ.pop('ZATEYA_AUDIT_OPENAI_KEY', None)
+    if args.retry_failed:
+        return review_loop(key, threading.Event(), True)
+
+    import uvicorn
+    from ..realtime_service import create_app
+    uvicorn.run(create_app(key, review_loop), host='0.0.0.0', port=8091,
+                access_log=False, proxy_headers=False, ws='websockets-sansio',
+                ws_max_size=4096, ws_per_message_deflate=False,
+                timeout_graceful_shutdown=5)
 
 
 if __name__ == '__main__':

@@ -21,6 +21,7 @@ static bool in_span(int value, int start, int width) {
 
 static recorder_touch_area_t touch_area(const recorder_ui_t *ui, int x, int y,
                                        recorder_touch_context_t context) {
+  if (context.realtime_active) return RECORDER_TOUCH_REALTIME;
   if (ui->shade) {
     if (in_span(y, RECORDER_CORE_SLIDER_Y - 9, 24) && in_span(x, 16, 288))
       return RECORDER_TOUCH_SLIDER;
@@ -32,6 +33,10 @@ static recorder_touch_area_t touch_area(const recorder_ui_t *ui, int x, int y,
         in_span(y, RECORDER_CORE_SHADE_BUTTON_Y, RECORDER_CORE_SHADE_BUTTON_H) &&
         in_span(x, RECORDER_CORE_SHADE_WIFI_X, RECORDER_CORE_SHADE_WIFI_W))
       return RECORDER_TOUCH_WIFI;
+    if (context.realtime_available &&
+        in_span(y, RECORDER_CORE_SHADE_BUTTON_Y, RECORDER_CORE_SHADE_BUTTON_H) &&
+        in_span(x, RECORDER_CORE_SHADE_REALTIME_X, RECORDER_CORE_SHADE_REALTIME_W))
+      return RECORDER_TOUCH_REALTIME;
     return RECORDER_TOUCH_SHADE_GESTURE;
   }
   if (y < RECORDER_CORE_EDGE_H) return RECORDER_TOUCH_SHADE_GESTURE;
@@ -96,6 +101,11 @@ recorder_ui_command_t recorder_ui_touch(recorder_ui_t *ui, unsigned points, int 
                                   RECORDER_UI_BRIGHTNESS_REVERT, ui->slider_level};
   if (!context.interactive || ui->tap_moved || now_ms - ui->touch_ms > TAP_MAX_MS)
     return (recorder_ui_command_t){0};
+  if (released == RECORDER_TOUCH_REALTIME &&
+      (context.realtime_active || context.realtime_available)) {
+    ui->shade = false;
+    return (recorder_ui_command_t){.kind = RECORDER_UI_REALTIME};
+  }
   if (released == RECORDER_TOUCH_VOICE &&
       touch_area(ui, ui->touch_x, ui->touch_y, context) == RECORDER_TOUCH_VOICE)
     return (recorder_ui_command_t){.kind = RECORDER_UI_VOICE_TAP};
