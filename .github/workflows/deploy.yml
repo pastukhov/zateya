@@ -72,7 +72,8 @@ jobs:
 
           push_with_retry() {
             local attempt output status
-            for attempt in 1 2 3; do
+            local -a delays=(5 15 30 60)
+            for ((attempt=0; attempt<=${#delays[@]}; attempt++)); do
               if output=$("$@" 2>&1); then
                 printf '%s\n' "$output"
                 return 0
@@ -80,10 +81,10 @@ jobs:
                 status=$?
               fi
               printf '%s\n' "$output" >&2
-              if (( attempt == 3 )) || ! grep -Fxq 'unknown blob' <<< "$output"; then
+              if (( attempt == ${#delays[@]} )) || ! grep -Fxq 'unknown blob' <<< "$output"; then
                 return "$status"
               fi
-              sleep 5
+              sleep "${delays[attempt]}"
             done
           }
 
