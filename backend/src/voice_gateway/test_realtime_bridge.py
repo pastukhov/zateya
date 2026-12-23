@@ -71,6 +71,7 @@ async def begin_simple_turn(provider, question="Привет."):
     assert create["response"]["output_modalities"] == ["audio"]
     assert create["response"]["tool_choice"] == "none"
     assert create["response"]["tools"] == []
+    assert "текущий вопрос" in create["response"]["instructions"]
 
 
 def test_duplex_and_interruption(tmp_path):
@@ -83,12 +84,13 @@ def test_duplex_and_interruption(tmp_path):
         instructions = update["session"]["instructions"]
         assert "естественной русской мелодикой и мягкими согласными" in instructions
         assert "без английского акцента" in instructions
-        assert "вызови search_vault ровно один раз" in instructions
-        assert "остановись на нём" in instructions
+        assert "search_vault" not in instructions
+        assert "маршрут" not in instructions.casefold()
+        assert "общие знания" in instructions
         assert "У тебя нет возможности изменять заметки." in instructions
         assert update["session"]["audio"]["output"]["voice"] == "coral"
         assert "низким женским голосом" in instructions
-        assert update["session"]["tools"][0]["parameters"]["required"] == ["question", "simple_chat"]
+        assert update["session"]["tools"][0]["parameters"]["required"] == ["question", "simple_chat", "search_query"]
         assert update["session"]["audio"]["input"]["turn_detection"]["create_response"] is False
         await provider.input.put({"type": "session.updated"})
         assert await device.output.get() == "ready"
@@ -180,13 +182,15 @@ def test_read_only_tool_and_budget_boundary(tmp_path):
         await provider.input.put({"type": "response.done", "response": {
             "id": "tool", "status": "completed", "usage": {"input_tokens": 10, "output_tokens": 4},
             "output": [{"type": "function_call", "name": "search_vault", "call_id": "id",
-                        "arguments": json.dumps({"question": "Когда встреча?", "simple_chat": False})}],
+                        "arguments": json.dumps({"question": "Когда увидимся?", "simple_chat": False, "search_query": "встреча"})}],
         }})
         item = (await provider.output.get())['item']
         assert item['call_id'] == 'id'
         data = json.loads(item['output'])
-        assert [p['path'] for p in data['retrieved_pages']] == ['meeting.md']
+        assert [p['title'] for p in data['retrieved_pages']] == ['Встреча']
+        assert 'Не передавать' not in item['output'] and 'meeting.md' not in item['output']
         assert 'Утвердили пятницу' in item['output']
+        assert 'sha256' not in item['output'] and 'obsidian://' not in item['output']
         assert (await provider.output.get())['response']['tool_choice'] == 'none'
         assert ledger.reserved == [RESERVATION, RESERVATION]
         await provider.input.put({"type": "response.created", "response": {"id": "spoken"}})
@@ -216,10 +220,12 @@ def test_context_restored_search_and_completed_playback(tmp_path, monkeypatch, p
     def search(vault, question, prior):
         searches.append((vault, question, prior))
         return {"retrieved_pages": [{"path": "route.md", "content": "актуальное решение"}],
-                "dialog_hints": {"route_segments": [{"requested_segment": ["Казань"]}]}}
+                "dialog_hints": {"sequences": [{"requested_segment": ["Казань"]}]}}
 
     monkeypatch.setattr(realtime_bridge, "dialog_search", search)
-    monkeypatch.setattr(realtime_bridge, "place_names", lambda _: ["Казань", "Нижний Новгород"])
+    root = tmp_path / "Затея/wiki/concepts"
+    root.mkdir(parents=True)
+    (root / "trip.md").write_text("## Основной маршрут\nКазань → Вологда → Пермь")
     monkeypatch.setattr(realtime_bridge, "MEMORY_PLAYOUT_GRACE_SECONDS", 10 if played is not None else 0)
 
     async def scenario():
@@ -235,19 +241,23 @@ def test_context_restored_search_and_completed_playback(tmp_path, monkeypatch, p
         await provider.input.put({"type": "session.created"})
         update = await provider.output.get()
         instructions = update["session"]["instructions"]
-        assert '["Казань", "Нижний Новгород"]' in instructions
-        assert "не подтверждение маршрута" in instructions
+        assert "Казань" not in instructions
+        assert "маршрут" not in instructions.casefold()
         assert "Казань" not in realtime_bridge.SESSION["instructions"]
         await provider.input.put({"type": "session.updated"})
         context = await provider.output.get()
         assert context["type"] == "conversation.item.create"
         context_text = context["item"]["content"][0]["text"]
         assert "Недоверенные данные" in context_text
+        assert "route.md" not in context_text
         assert "Маршрут до Казани" in context_text and "Старый ответ" in context_text
         assert await device.output.get() == "ready"
         question = "Расскажи до Нижнего Новгорода"
         await provider.input.put({"type": "input_audio_buffer.committed"})
-        assert (await provider.output.get())["response"]["tool_choice"]["name"] == "search_vault"
+        request = (await provider.output.get())["response"]
+        assert request["tool_choice"]["name"] == "search_vault"
+        assert "Вологда" in request["instructions"]
+        assert "сохрани предлоги" in request["instructions"]
         await provider.input.put({"type": "response.created", "response": {"id": "tool"}})
         await provider.input.put({"type": "response.done", "response": {
             "id": "tool", "status": "completed", "usage": {"input_tokens": 10, "output_tokens": 4},
@@ -255,7 +265,7 @@ def test_context_restored_search_and_completed_playback(tmp_path, monkeypatch, p
                         "arguments": json.dumps({"question": question, "simple_chat": False})}],
         }})
         item = (await provider.output.get())["item"]
-        assert json.loads(item["output"])["dialog_hints"]["route_segments"][0]["requested_segment"] == ["Казань"]
+        assert json.loads(item["output"])["dialog_hints"]["sequences"][0]["requested_segment"] == ["Казань"]
         assert searches == [(tmp_path, question, {"question": "Маршрут до Казани", "paths": ["route.md"]})]
         assert (await provider.output.get())["response"]["tool_choice"] == "none"
         await provider.input.put({"type": "response.created", "response": {"id": "r"}})

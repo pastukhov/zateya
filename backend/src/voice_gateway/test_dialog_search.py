@@ -34,13 +34,13 @@ def test_route_to_phnom_penh_uses_primary_direction(tmp_path):
     question = "Расскажи маршрут до Пномпеня"
     result = dialog_search(tmp_path, question, None)
     assert result["retrieved_pages"][0]["path"] == primary
-    hints = result["dialog_hints"]["route_segments"]
+    hints = result["dialog_hints"]["sequences"]
     assert hints
     assert hints[0]["path"] == primary
     assert hints[0]["direction"] == "до"
     assert hints[0]["requested_segment"] == ["Хошимин", "Пномпень"]
     assert hints[0]["after"][0] == "Сиануквиль"
-    assert all(hint["primary_route"] for hint in hints)
+    assert all(hint["primary"] for hint in hints)
 
 
 def test_destination_followup_with_asr_variant_and_topic_switch(tmp_path):
@@ -50,11 +50,11 @@ def test_destination_followup_with_asr_variant_and_topic_switch(tmp_path):
     for destination in ("Сиануквиль", "Сянаквиль"):
         result = dialog_search(tmp_path, f"Расскажи про {destination}", context)
         hints = result["dialog_hints"]
-        assert hints["used_prior_search"]
-        assert hints["resolved_location"] == "Сиануквиль"
+        assert not hints["used_prior_search"]
+        assert hints["resolved_term"] == "Сиануквиль"
         assert any(p["title"] == "Сиануквиль" for p in result["retrieved_pages"])
-        assert hints["route_segments"][0]["path"] == primary
-        assert hints["route_segments"][0]["before"][-1] == "Пномпень"
+        assert not hints["sequences"]
+        assert result["retrieved_pages"][0]["title"] == "Сиануквиль"
 
     switched = dialog_search(tmp_path, "Что с прошивкой микрофона?", context)
     assert not switched["dialog_hints"]["used_prior_search"]
@@ -66,7 +66,7 @@ def test_route_after_boundary_and_missing_private_history(tmp_path):
     question = "Расскажи маршрут до Пномпеня"
     context = prior(question, dialog_search(tmp_path, question))
     result = dialog_search(tmp_path, "Маршрут после Пномпеня", context)
-    hint = result["dialog_hints"]["route_segments"][0]
+    hint = result["dialog_hints"]["sequences"][0]
     assert hint["direction"] == "после"
     assert hint["requested_segment"] == ["Сиануквиль", "острова", "Кампот"]
 
@@ -76,7 +76,7 @@ def test_route_after_boundary_and_missing_private_history(tmp_path):
                           {"question": "Тайный маршрут", "paths": [secret]})
     assert not hidden["dialog_hints"]["used_prior_search"]
     assert secret not in {page["path"] for page in hidden["retrieved_pages"]}
-    assert hidden["dialog_hints"]["resolved_location"] is None
+    assert hidden["dialog_hints"]["resolved_term"] is None
 
 
 def test_managed_knowledge_is_scanned_before_unrelated_folders(tmp_path):
@@ -88,3 +88,43 @@ def test_managed_knowledge_is_scanned_before_unrelated_folders(tmp_path):
     result = VaultRetrieval(tmp_path, exclude_private=True, prioritize_zateya=True,
                             max_files=1).search("Основной маршрут до Пномпеня")
     assert result["retrieved_pages"][0]["path"] == "Затея/wiki/concepts/primary.md"
+
+
+def test_new_subject_followup_and_return(tmp_path):
+    primary = route_fixture(tmp_path)
+    write(tmp_path, "host.md", "---\naliases: [Домашний сервер]\n---\n# Узел\nТребуется заменить вентилятор.")
+    first = prior("Маршрут до Пномпеня", dialog_search(tmp_path, "Маршрут до Пномпеня"))
+    host = dialog_search(tmp_path, "Домашний сервер", first)
+    assert host["retrieved_pages"][0]["path"] == "host.md"
+    assert primary not in [p["path"] for p in host["retrieved_pages"]]
+    follow = dialog_search(tmp_path, "Какие с ним проблемы?", prior("Домашний сервер", host))
+    assert follow["retrieved_pages"][0]["path"] == "host.md"
+    back = dialog_search(tmp_path, "После Пномпеня", prior("Домашний сервер", host))
+    assert back["dialog_hints"]["sequences"][0]["requested_segment"][0] == "Сиануквиль"
+
+
+def test_arbitrary_ordered_process_and_independent_description(tmp_path):
+    write(tmp_path, "steps.md", "# Релиз\n## Основной процесс\nСборка → Тестирование → Публикация")
+    write(tmp_path, "term.md", "# Тестирование\nПроверка поведения системы.")
+    result = dialog_search(tmp_path, "Этапы релиза до тестирования")
+    assert result["dialog_hints"]["sequences"][0]["requested_segment"] == ["Сборка", "Тестирование"]
+    detail = dialog_search(tmp_path, "Расскажи про тестирование", prior("Этапы релиза", result))
+    assert detail["retrieved_pages"][0]["path"] == "term.md"
+    assert not detail["dialog_hints"]["sequences"]
+
+
+def test_named_boundary_vs_general_knowledge():
+    from .dialog_search import known_boundary as check
+    assert check("Расскажи маршрут до Пномпеня", ["Пномпень"])
+    assert check("Назови этапы до тестирования", ["Тестирование"])
+    assert not check("Что такое тестирование?", ["Тестирование"])
+    assert not check("Кто жил до нашей эры?", ["Тестирование"])
+    assert not check("Без заметок расскажи до Пномпеня", ["Пномпень"])
+
+
+def test_explicit_return_overrides_immediately_previous_subject(tmp_path):
+    write(tmp_path, "hardware.md", "# Сервер\nНужен новый диск.")
+    write(tmp_path, "books.md", "# Читательский клуб\nВ пятницу обсуждаем Обломова.")
+    context = prior("Сервер", dialog_search(tmp_path, "Сервер"))
+    back = dialog_search(tmp_path, "Вернёмся к книгам. Что там читают? Читательский клуб", context)
+    assert [page["path"] for page in back["retrieved_pages"]] == ["books.md"]
