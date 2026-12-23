@@ -1,4 +1,4 @@
-"""Read-only retrieval with bounded conversation and route hints."""
+"""Read-only retrieval with bounded conversation and sequence hints."""
 from __future__ import annotations
 
 import re
@@ -7,17 +7,14 @@ from difflib import SequenceMatcher
 from .knowledge.retrieval import VaultRetrieval, terms
 
 _ARROWS = re.compile(r"\s*(?:→|⟶|->)\s*")
-_PRIMARY_ROUTE = re.compile(r"^(?:основной|принятый|утверждённый|утвержденный|окончательный) маршрут", re.I)
-_ROUTE = re.compile(r"маршрут|\bпуть\b|дорог[ауеи]|доеха|добрат", re.I)
+_PRIMARY = re.compile(r"^(?:основн|принят|утвержд|окончательн|согласован|итог)", re.I)
 _BOUNDARY = re.compile(
-    r"\b(до|после|от|из)\s+([^,.!?;:\n]+)", re.I
+    r"\b(до|после|перед)\s+([^,.!?;:\n]+)", re.I
 )
-_FOLLOWUP = re.compile(r"\b(?:там|дальше|далее|него|неё|них|тогда|этом|этой)\b", re.I)
+_FOLLOWUP = re.compile(r"\b(?:ним|ней|него|этого|этим|них|там|дальше|далее|неё|тогда|этом|этой)\b", re.I)
 _FILLER = set(terms(
-    "расскажи расскажите рассказывать рассказывать подробнее подробней "
-    "объясни напомни опиши пожалуйста про расскажи город место маршрут "
-    "поездка путь дорога расскажешь пункт остановка какие города "
-    "интересного известно ещё далее дальше после"
+    "расскажи расскажите рассказывать подробнее подробней объясни напомни "
+    "опиши пожалуйста про расскажешь какие интересного известно ещё далее дальше после"
 ))
 
 
@@ -33,13 +30,13 @@ def _label(text):
     return text.strip(" *\t")
 
 
-def _routes(pages):
+def _sequences(pages):
     for page in pages:
         primary = False
         for line in page["content"].splitlines():
             heading = re.match(r"^#{1,6} (.+)", line)
             if heading:
-                primary = bool(_PRIMARY_ROUTE.match(heading[1]))
+                primary = bool(_PRIMARY.match(heading[1]))
                 continue
             if line == "…":
                 primary = False
@@ -53,8 +50,8 @@ def _routes(pages):
             yield page["path"], line, stops, primary
 
 
-def _match_location(question, choices, *, fuzzy):
-    """Match an explicitly named location, including inflected ASR forms."""
+def _match_term(question, choices, *, fuzzy):
+    """Match an explicitly named term, including inflected ASR forms."""
     query = _entity_terms(question)
     if not query:
         return None
@@ -68,7 +65,7 @@ def _match_location(question, choices, *, fuzzy):
         if key == joined or words == query:
             score = 1.0
         elif len(words) > 1 and set(query).issubset(words):
-            # A shortened name must still be unambiguous in the route.
+            # A shortened name must still be unambiguous in the sequence.
             score = 0.94
         elif fuzzy and min(len(key), len(joined)) >= 5:
             if abs(len(key) - len(joined)) > 4:
@@ -91,7 +88,7 @@ def _match_location(question, choices, *, fuzzy):
     return ranked[0][1]
 
 
-def _route_boundary(question):
+def _boundary(question):
     match = _BOUNDARY.search(question)
     if match is None:
         return None
@@ -101,16 +98,25 @@ def _route_boundary(question):
     return match[1].casefold(), destination
 
 
-def _route_hints(question, pages, *, route_requested, location=None):
-    if not route_requested and not location:
+def skip_notes(question):
+    return bool(re.search(r"(?i)\b(?:без (?:моих )?заметок|не (?:ищи|смотри|заглядывай) в (?:моих )?заметк)", question))
+
+
+def known_boundary(question, vocabulary):
+    """A named limit from personal terminology can disambiguate a short request."""
+    boundary = _boundary(question)
+    return bool(boundary and not skip_notes(question)
+                and _match_term(boundary[1], vocabulary, fuzzy=False))
+
+
+def _sequence_hints(question, pages):
+    boundary = _boundary(question)
+    if not boundary:
         return []
-    boundary = _route_boundary(question) if route_requested else None
+    direction, named = boundary
     hints = []
-    for path, source, stops, primary in _routes(pages):
-        named = boundary[1] if boundary else location
-        if not named:
-            continue
-        stop = _match_location(named, stops, fuzzy=True)
+    for path, source, stops, primary in _sequences(pages):
+        stop = _match_term(named, stops, fuzzy=True)
         if stop is None:
             continue
         for index, name in enumerate(stops):
@@ -119,19 +125,17 @@ def _route_hints(question, pages, *, route_requested, location=None):
             before, after = stops[:index], stops[index + 1:]
             hint = {
                 "path": path, "source": source, "boundary": stop,
-                "before": before, "after": after, "primary_route": primary,
+                "before": before, "after": after, "primary": primary,
             }
-            if boundary:
-                direction = boundary[0]
-                hint["direction"] = direction
-                if direction == "до":
-                    hint["requested_segment"] = [*before, stop]
-                elif direction == "после":
-                    hint["requested_segment"] = after
-                else:
-                    hint["requested_segment"] = [stop, *after]
+            hint["direction"] = direction
+            if direction == "до":
+                hint["requested_segment"] = [*before, stop]
+            elif direction == "после":
+                hint["requested_segment"] = after
+            else:
+                hint["requested_segment"] = before
             hints.append(hint)
-    primary_hints = [hint for hint in hints if hint["primary_route"]]
+    primary_hints = [hint for hint in hints if hint["primary"]]
     return (primary_hints or hints)[:4]
 
 
@@ -142,48 +146,37 @@ def dialog_search(vault, question, prior_search=None):
     again through VaultRetrieval. Explicit new topics do not inherit old terms.
     """
     reader = VaultRetrieval(
-        vault, exclude_private=True, prioritize_zateya=True, max_scan_seconds=6.0
+        vault, exclude_private=True, prioritize_zateya=True, max_scan_seconds=6.0,
+        max_context_chars=6000, max_results=5,
     )
+    # A return explicitly skips the immediately preceding topic. The semantic
+    # query already resolves the requested earlier subject from dialogue history.
+    if re.search(r"(?i)\b(?:верн[её]мся|возвращаясь|вернись|перейд[её]м|сменим тему)\b", question):
+        prior_search = None
     prior = prior_search or {}
     prior_question = prior.get("question", "")
-    prior_route = bool(_ROUTE.search(prior_question))
-    route_requested = bool(_ROUTE.search(question))
-    entity = _entity_terms(question)
     continuation = bool(prior_question and (
-        not entity or (_FOLLOWUP.search(question) and len(entity) <= 1)
+        _FOLLOWUP.search(question) or not _entity_terms(question)
     ))
-
-    location = None
+    resolved = None
     use_prior = False
 
     def refine(query, pages):
-        nonlocal location, use_prior, route_requested
-        choices = [stop for _, _, stops, _primary in _routes(pages) for stop in stops]
-        if choices:
-            location = _match_location(query, choices, fuzzy=True)
-        use_prior = bool(pages and (continuation or location is not None))
-        if use_prior and prior_route and _route_boundary(query):
-            route_requested = True
-        if location:
-            query += " " + location
-        if continuation and use_prior:
-            query += " " + prior_question
-        if route_requested or (location and use_prior and prior_route):
-            # The main route heading and accepted decisions outrank draft variants.
-            query += " основной маршрут"
+        nonlocal resolved, use_prior
+        # A previous mention can correct a name without making the previous
+        # page the answer to a new question about that name.
+        choices = [page["title"] for page in pages]
+        choices.extend(label for _, _, items, _ in _sequences(pages) for label in items)
+        resolved = _match_term(query.split(". ", 1)[0], choices, fuzzy=True)
+        use_prior = bool(pages and continuation)
+        if resolved:
+            query += " " + resolved
         return query, prior if use_prior else None
 
     result = reader.search(question, prior_search, refine=refine)
-    if location is None and not route_requested:
-        # A standalone destination question can be located on a retrieved route.
-        choices = [stop for _, _, stops, _primary in _routes(result["retrieved_pages"]) for stop in stops]
-        location = _match_location(question, choices, fuzzy=False)
     result["dialog_hints"] = {
         "used_prior_search": use_prior,
-        "resolved_location": location,
-        "route_segments": _route_hints(
-            question, result["retrieved_pages"],
-            route_requested=route_requested, location=location,
-        ),
+        "resolved_term": resolved,
+        "sequences": _sequence_hints(question, result["retrieved_pages"]),
     }
     return result

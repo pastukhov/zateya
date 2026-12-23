@@ -1,16 +1,16 @@
-"""Small pronunciation vocabulary from public primary itineraries in the wiki."""
+"""Bounded terms for speech recognition from non-private concept pages."""
 import os
 import re
 import stat
 from contextlib import ExitStack
 from itertools import islice
 
-from .dialog_search import _routes
+from .dialog_search import _sequences
 from .knowledge.live_review import _private
 
 
-def place_names(vault):
-    """Expose just place labels, never full pages or free-form instructions."""
+def recognition_terms(vault):
+    """Collect individual names across documents, without preserving their order."""
     names = {}
     remaining = 1_000_000
     flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
@@ -37,13 +37,16 @@ def place_names(vault):
                     continue
                 if _private(text) or re.search(r"(?im)^status: *['\"]?(draft|archived|superseded)\b", text):
                     continue
-                for _, _, stops, primary in _routes([dict(path=name, content=text)]):
-                    if primary:
-                        for stop in stops:
-                            if re.fullmatch(r"[А-ЯЁA-Z][а-яёА-ЯЁa-zA-Z-]{1,30}(?: [А-ЯЁA-Z][а-яёА-ЯЁa-zA-Z-]{1,30}){0,2}", stop):
-                                names[stop] = None
-                                if len(names) >= 24:
-                                    return list(names)
+                labels = re.findall(r"(?m)^# (.+)$|\[\[([^]\n]+)\]\]", text)
+                phrases = [heading or link.split("|")[-1].split("/")[-1] for heading, link in labels]
+                sequences = _sequences([dict(path=name, content=text)])
+                candidates = [term for _, _, items, _ in sequences for term in items]
+                candidates.extend(phrases)
+                words = re.findall(r"(?<!\w)[А-ЯЁA-Z][а-яёА-ЯЁa-zA-Z0-9-]{2,30}(?!\w)", " ".join(candidates))
+                for word in list(dict.fromkeys(words))[:12]:
+                    names[word] = None
+                if len(names) >= 64:
+                    break
     except OSError:
         return []
-    return list(names)
+    return sorted(names)[:64]

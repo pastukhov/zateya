@@ -158,21 +158,22 @@ class VaultRetrieval:
             if len(matches)==1:
                 query.add(matches[0])
         decision_question=bool(re.search(r'заплан|решил|выбр|последовательност|порядок|порядке|принят|решени|окончательн|основн',question.casefold()))
-        route_question = bool(re.search(r'маршрут|\bпуть\b', question.casefold()))
-        route_terms = query - set(terms(
-            'расскажи опиши поясни напомни основной маршрут путь поездка запланировал запланировали города'
-        ))
-        def primary_route(text):
-            if not route_question or not route_terms:
+        # Match the requested boundary in a primary ordered list, regardless
+        # of subject. Ordinary descriptions keep the usual title ranking.
+        boundary = re.search(r'(?i)\b(?:до|после|перед)\s+([^,.!?;:]+)', question)
+        boundary_terms = set(terms(boundary[1])) if boundary else set()
+
+        def primary_sequence(text):
+            if not boundary_terms:
                 return False
-            for match in re.finditer(
-                r'(?mis)^#{1,6} (?:основной|принятый|утверждённый|утвержденный|окончательный)'
-                r' маршрут[^\n]*\n(.*?)(?=^#{1,6} |\Z)', text
-            ):
-                if any(('→' in line or '->' in line) and route_terms & set(terms(line))
-                       for line in match[1].splitlines()):
+            main = False
+            for line in text.splitlines():
+                if line.startswith('#'):
+                    main = bool(re.match(r'(?i)^#{1,6} (основн|принят|утвержд|окончательн|согласован|итог)', line))
+                elif main and ('→' in line or '->' in line or '⟶' in line) and boundary_terms & set(terms(line)):
                     return True
             return False
+
         # Explicit follow-up about a decision borrows the previous search terms.
         contextual=bool(old and (re.search(r'\b(них|там|этот|этой|него|последовательности|порядке)\b',question.casefold())))
         wanted=query | (old if contextual else set())
@@ -184,10 +185,7 @@ class VaultRetrieval:
             if not score:
                 continue
             status = statuses.get(path)
-            if route_question and route_terms & headlines[path]:
-                score += 12  # A named place merits evidence in its own right.
-            if direct and primary_route(record[4]) and status not in ('draft', 'superseded', 'archived'):
-                # Explicit route section with a named destination outranks generic drafts.
+            if direct and primary_sequence(record[4]) and status not in ('draft', 'superseded', 'archived'):
                 score += 40
             if decision_question and direct:
                 if status in ('approved', 'confirmed', 'accepted', 'final'):
@@ -246,6 +244,7 @@ class VaultRetrieval:
                 truncated=True;break
             def relevance(passage):
                 score=len(wanted & set(terms(passage)))
+                if boundary_terms and primary_sequence(passage):score+=45
                 if decision_question and re.search(r'(?im)^#{1,6} (?:основн|окончательн|принят|подтвержд|итог)',passage):
                     score+=45
                 if decision_question and '→' in passage:score+=5
