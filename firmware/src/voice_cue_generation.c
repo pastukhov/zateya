@@ -142,6 +142,17 @@ bool voice_cue_generation_commit(voice_cue_store_t *s,const voice_cue_generation
   char file[256];snprintf(file,sizeof(file),"%s/active-generation.json",s->root);
   return write_file(file,(const uint8_t*)manifest,strlen(manifest));
 }
+bool voice_cue_generation_read(voice_cue_store_t *s,const voice_cue_generation_t *g,
+                               unsigned i,uint8_t *data,size_t capacity) {
+  char file[256];
+  if(!g||!data||!path(s,g->id,i,file)||!g->size[i]||g->size[i]>capacity)return false;
+  FILE *f=fopen(file,"rb");
+  if(!f)return false;
+  size_t n=fread(data,1,g->size[i],f);
+  bool valid=n==g->size[i]&&fgetc(f)==EOF&&!ferror(f);
+  fclose(f);
+  return valid&&hash_matches(s,data,n,g->sha[i]);
+}
 bool voice_cue_generation_load(voice_cue_store_t *s,voice_cue_generation_t *g) {
   if(!s||!g)return false;
   char file[256];snprintf(file,sizeof(file),"%s/active-generation.json",s->root);
@@ -155,16 +166,11 @@ bool voice_cue_generation_load(voice_cue_store_t *s,voice_cue_generation_t *g) {
   if(valid)valid=voice_cue_generation_parse(manifest,g);
   free(manifest);
   for(unsigned i=0;valid&&i<VOICE_CUE_COUNT;i++) {
-    if(!path(s,g->id,i,file)) {valid=false;break;}
-    f=fopen(file,"rb");
     uint8_t *data=alloc(g->size[i]);
-    if(!f||!data) {if(f)fclose(f);free(data);valid=false;break;}
-    n=fread(data,1,g->size[i],f);
-    valid=n==g->size[i]&&fgetc(f)==EOF&&!ferror(f);
-    fclose(f);
-    if(valid)valid=hash_matches(s,data,n,g->sha[i])&&voice_cue_generation_validate_profile(data,n,g->rate[i],g->channels[i],NULL);
+    valid=voice_cue_generation_read(s,g,i,data,g->size[i])&&
+          voice_cue_generation_validate_profile(data,g->size[i],g->rate[i],g->channels[i],NULL);
     if(!valid) {free(data);break;}
-    g->bank.slots[i]=(voice_cue_slot_t){.pcm=data,.size=n,.codec=VOICE_CUE_MP3};
+    g->bank.slots[i]=(voice_cue_slot_t){.pcm=data,.size=g->size[i],.codec=VOICE_CUE_MP3};
   }
   if(!valid)voice_cue_generation_free(g);
   return valid;
@@ -196,7 +202,7 @@ bool voice_cue_generation_has_space(voice_cue_store_t *s,const voice_cue_generat
   closedir(d);
   return total<=s->limit;
 }
-void voice_cue_generation_clean(voice_cue_store_t *s,const char *active) {
+void voice_cue_generation_clean(voice_cue_store_t *s,const char *active,const char *candidate) {
   if(!s||!active||(*active&&!hex(active)))return;
   DIR *d=opendir(s->root);
   if(!d)return;
@@ -211,7 +217,7 @@ void voice_cue_generation_clean(voice_cue_store_t *s,const char *active) {
       bool complete=!strcmp(entry->d_name,expected);
       char temp[144];snprintf(temp,sizeof(temp),"%s.part",expected);
       bool staging=!strcmp(entry->d_name,temp);
-      if(!staging&&(!complete||!strncmp(id,active,64)))continue;
+      if(!staging&&(!complete||!strcmp(id,active)||(candidate&&!strcmp(id,candidate))))continue;
       char file[400];
       int written=snprintf(file,sizeof(file),"%s/%s",s->root,entry->d_name);
       if(written>0&&(size_t)written<sizeof(file))unlink(file);

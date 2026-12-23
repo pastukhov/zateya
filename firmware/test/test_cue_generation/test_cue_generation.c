@@ -58,11 +58,29 @@ static void atomic_generation(void) {
  }
  TEST_ASSERT_TRUE(voice_cue_generation_commit(&store,&next,"new-complete"));
  TEST_ASSERT_TRUE(active_is("new-complete"));
- voice_cue_generation_clean(&store,next.id);
+ voice_cue_generation_clean(&store,next.id,NULL);
  char path[256];snprintf(path,sizeof(path),"%s/%s_listening.mp3",root,old.id);
  TEST_ASSERT_TRUE(access(path,F_OK)!=0);
  snprintf(path,sizeof(path),"%s/%s_listening.mp3",root,next.id);
  TEST_ASSERT_EQUAL_INT(0,access(path,F_OK));
+}
+static void resume_only_verified_candidate(void) {
+ voice_cue_generation_t old,next;
+ uint8_t a[40]={1},b[48]={2},buffer[48]={0};
+ prepare(&old,'a',a,sizeof(a));prepare(&next,'b',b,sizeof(b));
+ TEST_ASSERT_TRUE(voice_cue_generation_write(&store,&old,0));
+ TEST_ASSERT_TRUE(voice_cue_generation_write(&store,&next,0));
+ voice_cue_generation_clean(&store,old.id,next.id);
+ TEST_ASSERT_TRUE(voice_cue_generation_read(&store,&old,0,buffer,sizeof(a)));
+ TEST_ASSERT_TRUE(voice_cue_generation_read(&store,&next,0,buffer,sizeof(b)));
+ TEST_ASSERT_EQUAL_MEMORY(b,buffer,sizeof(b));
+ TEST_ASSERT_FALSE(voice_cue_generation_read(&store,&next,1,buffer,sizeof(b)));
+ TEST_ASSERT_FALSE(voice_cue_generation_read(&store,&next,0,buffer,sizeof(b)-1));
+ next.sha[0][0]='f';
+ TEST_ASSERT_FALSE(voice_cue_generation_read(&store,&next,0,buffer,sizeof(b)));
+ voice_cue_generation_clean(&store,old.id,NULL);
+ next.sha[0][0]='0';
+ TEST_ASSERT_FALSE(voice_cue_generation_read(&store,&next,0,buffer,sizeof(b)));
 }
 static void insufficient_space(void) {
  voice_cue_generation_t g;uint8_t data[40]={1};prepare(&g,'a',data,sizeof(data));
@@ -106,6 +124,7 @@ static void full_reload_and_corruption(void) {
  for(unsigned i=0;i<VOICE_CUE_COUNT;i++)TEST_ASSERT_TRUE(voice_cue_generation_write(&store,&g,i));
  TEST_ASSERT_TRUE(voice_cue_generation_commit(&store,&g,manifest));
  TEST_ASSERT_TRUE(voice_cue_generation_load(&store,&loaded));
+ TEST_ASSERT_EQUAL_UINT(sizeof(data),loaded.bank.slots[0].size);
  TEST_ASSERT_EQUAL_STRING(g.id,loaded.id);
  for(unsigned i=0;i<VOICE_CUE_COUNT;i++)TEST_ASSERT_EQUAL_UINT(VOICE_CUE_MP3,loaded.bank.slots[i].codec);
  voice_cue_generation_free(&loaded);
@@ -115,7 +134,7 @@ static void full_reload_and_corruption(void) {
  for(unsigned i=0;i<VOICE_CUE_COUNT;i++)TEST_ASSERT_NULL(loaded.bank.slots[i].pcm);
 }
 #endif
-int main(void) {UNITY_BEGIN();RUN_TEST(atomic_generation);RUN_TEST(insufficient_space);RUN_TEST(hash_failure);
+int main(void) {UNITY_BEGIN();RUN_TEST(atomic_generation);RUN_TEST(resume_only_verified_candidate);RUN_TEST(insufficient_space);RUN_TEST(hash_failure);
 #ifdef VOICE_CUE_HOST_JSON
 RUN_TEST(full_reload_and_corruption);
 #endif

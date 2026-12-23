@@ -11,6 +11,7 @@
 #include "voice_ota_release.h"
 #ifdef VOICE_BOARD_CORES3_LITE
 #include "voice_realtime.h"
+#include "voice_cue_cache.h"
 #include "voice_audio_test.h"
 #include "voice_volume.h"
 #endif
@@ -551,6 +552,11 @@ static esp_err_t h_config_get(httpd_req_t *req) {
                           voice_ota_boot_pending() ? "true" : "false", (int)voice_realtime_state());
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"volume_percent\":%u",
                           (unsigned)voice_volume_get());
+  char cue_generation[65];
+  voice_cue_cache_generation(cue_generation);
+  int cue_length=snprintf(body + used,sizeof(body) - used,",\"cue_generation\":\"%s\"",cue_generation);
+  if(cue_length<0 || (size_t)cue_length>=sizeof(body)-used)return ESP_FAIL;
+  used+=(size_t)cue_length;
   audio_test_stats_t test = audio_test_stats();
   board_wifi_stats_t wifi = board_wifi_stats();
   voice_test_link_stats_t link = test.link_started ? voice_realtime_test_stats() :

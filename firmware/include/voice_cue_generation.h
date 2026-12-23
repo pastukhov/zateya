@@ -17,7 +17,8 @@ bool voice_cue_generation_load(voice_cue_store_t *,voice_cue_generation_t *);
 bool voice_cue_generation_write(voice_cue_store_t *,const voice_cue_generation_t *,unsigned);
 bool voice_cue_generation_commit(voice_cue_store_t *,const voice_cue_generation_t *,const char *);
 bool voice_cue_generation_has_space(voice_cue_store_t *,const voice_cue_generation_t *);
-void voice_cue_generation_clean(voice_cue_store_t *,const char *);
+bool voice_cue_generation_read(voice_cue_store_t *,const voice_cue_generation_t *,unsigned,uint8_t *,size_t);
+void voice_cue_generation_clean(voice_cue_store_t *,const char *active,const char *candidate);
 bool voice_cue_generation_validate_profile(const uint8_t *,size_t,unsigned,unsigned,bool (*)(void));
 bool voice_cue_generation_validate(const uint8_t *,size_t,bool (*)(void));
 #endif

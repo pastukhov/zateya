@@ -82,7 +82,7 @@ static int fetch(const char *path,uint8_t *out,size_t cap) {
  char url[320];int n=snprintf(url,sizeof(url),"%s%s",base,path);
  if(n<0 || n>=sizeof(url) || !allowed())return -1;
  esp_http_client_config_t config={.url=url,
-   .timeout_ms=1500,.disable_auto_redirect=true};
+   .timeout_ms=5000,.disable_auto_redirect=true};
  esp_http_client_handle_t c=voice_tls_client_init(&config);if(!c)return -1;
  esp_http_client_set_header(c,"X-Device-Id",device);
  esp_http_client_set_header(c,"Authorization",auth);
@@ -165,7 +165,7 @@ static bool refresh_generation(void) {
  if(valid) {
   valid=allowed()&&voice_ota_storage_begin();
   if(valid) {
-   if(atomic_load(&idle))voice_cue_generation_clean(persistent,active_generation);
+   if(atomic_load(&idle))voice_cue_generation_clean(persistent,active_generation,generation->id);
    valid=atomic_load(&idle)&&voice_cue_generation_has_space(persistent,generation);
    voice_ota_storage_end();
   }
@@ -176,6 +176,13 @@ static bool refresh_generation(void) {
   uint8_t *data=heap_caps_malloc(generation->size[i],MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
   if(!data) {valid=false;break;}
   generation->bank.slots[i]=(voice_cue_slot_t){.pcm=data,.size=generation->size[i],.codec=VOICE_CUE_MP3};
+  /* Resume an interrupted set only after checking the exact length and SHA.
+   * Keep the storage lease out of the network wait. */
+  if(!allowed()||!voice_ota_storage_begin()) {valid=false;break;}
+  bool cached=voice_cue_generation_read(persistent,generation,i,data,generation->size[i]);
+  if(cached)valid=voice_cue_generation_validate_profile(data,generation->size[i],generation->rate[i],generation->channels[i],validation_allowed);
+  voice_ota_storage_end();
+  if(cached)continue;
   n=fetch(path,data,generation->size[i]);
   uint8_t digest[32];char actual[65];
   valid=n==(int)generation->size[i]&&mbedtls_sha256(data,generation->size[i],digest,0)==0;
@@ -208,7 +215,7 @@ static bool refresh_generation(void) {
     memset(pending_disk,0,sizeof(pending_disk));
    }
    xSemaphoreGive(mutex);
-   if(valid)voice_cue_generation_clean(persistent,active_generation);
+   if(valid)voice_cue_generation_clean(persistent,active_generation,NULL);
    voice_ota_storage_end();
   }
  }
@@ -226,7 +233,7 @@ static void worker(void *arg) {
   int64_t current=esp_timer_get_time();
   if(allowed()&&current>=next_generation) {
    next_generation=current+60000000;
-   (void)refresh_generation();
+   if(!refresh_generation()&&persistent)next_generation=esp_timer_get_time()+15000000;
   }
   if(active_generation[0]) {vTaskDelay(pdMS_TO_TICKS(1000));continue;}
   for(unsigned i=0;i<VOICE_CUE_COUNT && atomic_load(&idle) && !voice_ota_busy();i++){
