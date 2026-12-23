@@ -1,0 +1,26 @@
+name: Reconcile OpenAI billing
+on:
+  workflow_dispatch:
+    inputs:
+      certificate:
+        description: Base64 public PEM certificate for the encrypted report
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    environment: zateya-production
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Query project costs and usage
+        env:
+          PUBLIC_CERT: ${{ inputs.certificate }}
+          BILLING_KEY: ${{ secrets.ZATEYA_OPENAI_ADMIN_KEY }}
+          PROJECT_KEY: ${{ secrets.ZATEYA_AUDIT_OPENAI_KEY }}
+        run: python3 -I deploy/github/billing.py
