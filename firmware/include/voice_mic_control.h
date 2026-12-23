@@ -1,15 +1,14 @@
 #pragma once
 #include <stdbool.h>
-#include <stdint.h>
 #include <stddef.h>
+#include <stdint.h>
 
-#define VOICE_MIC_TAIL_MS 300u
+typedef enum {
+  VOICE_MIC_NORMAL,
+  VOICE_MIC_OVERLAP_SILENT,
+  VOICE_MIC_OVERLAP_SIGNAL
+} voice_mic_frame_t;
 
-/* Standby stays live. Duplex is muted while the speaker has work or while
- * previously submitted speaker PCM can still be audible. */
-bool voice_mic_control_muted(bool duplex, bool speaking, unsigned queued,
-                             bool has_dma_write, uint32_t last_dma_ms, uint32_t now_ms);
-
-/* Preserve frame duration while discarding its captured audio. */
-bool voice_mic_control_frame(int16_t *pcm, size_t samples, bool duplex,
-                             bool captured_muted, bool muted_now);
+/* Capture is always full duplex. The speaker flag only classifies diagnostics. */
+voice_mic_frame_t voice_mic_copy(int16_t *dest, const int16_t *pcm, size_t samples,
+                                 bool speaking);

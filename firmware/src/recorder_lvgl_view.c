@@ -285,7 +285,7 @@ static void core_status(const screen_render_model_t *m, int height) {
     const char *title = audio_test ? "Проверка звука" : "Живой диалог";
     const char *caption = status == 1 ? "Подключение" :
           status == 2 ? "Микрофон включён" :
-          status == 3 ? "Ответ. Микрофон на паузе" :
+          status == 3 ? "Говорю. Можно перебить" :
           status == 6 ? "Жду слово Затея" :
           status == 7 ? "1/2 Память" :
           status == 8 ? "2/2 WebSocket" :
