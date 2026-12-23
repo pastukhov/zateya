@@ -112,6 +112,7 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None):
     outcome = "error"
     echo = EchoFilter()
     input_frames = output_frames = 0
+    searches = general = search_failures = 0
     speech_started_during_playback = 0
     playout_until = 0.0
     sending_pcm = False
@@ -372,6 +373,7 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None):
                         if not all(isinstance(path, str) for path in paths):
                             raise ValueError
                     except Exception:
+                        search_failures += 1
                         result = {"error": "Поиск недоступен", "retrieved_pages": []}
                         paths = []
                     tasks.remove(search_task)
@@ -525,9 +527,11 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None):
                         simple = False
                     current_turn = DialogTurn(question, "", simple_chat=simple)
                     if simple:
+                        general += 1
                         await send_search_result(call_id, {"retrieved_pages": [], "simple_chat": True})
                         await create_response(tools_allowed=False)
                     else:
+                        searches += 1
                         search_call_id = call_id
                         # Preserve the spoken scope and use the reformulation for recall.
                         lookup = question if not query.strip() else question + ". " + query.strip()
@@ -587,7 +591,9 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None):
             provider_task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         logger.info("Realtime bridge ended outcome=%s stage=%s input_frames=%d output_frames=%d "
-                    "speech_started_during_playback=%d echo_suppressed=%d",
+                    "speech_started_during_playback=%d echo_suppressed=%d "
+                    "phase=%s searches=%d general=%d search_failures=%d",
                     outcome, stage, input_frames, output_frames,
-                    speech_started_during_playback, echo.suppressed)
+                    speech_started_during_playback, echo.suppressed,
+                    response_phase or "setup", searches, general, search_failures)
         # Without a verified response completion the full reservation stays charged.
