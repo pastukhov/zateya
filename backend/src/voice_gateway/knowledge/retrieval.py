@@ -42,25 +42,49 @@ def canonical_link(vault, path):
 
 class VaultRetrieval:
     def __init__(self,vault,*,max_files=3000,max_file_bytes=524288,max_total_bytes=8_000_000,
-                 max_results=8,max_context_chars=16000,max_scan_seconds=2.0,exclude_private=False):
+                 max_results=8,max_context_chars=16000,max_scan_seconds=2.0,exclude_private=False,
+                 prioritize_zateya=False):
         self.vault=Path(vault).resolve()
         self.exclude_private = exclude_private
+        self.prioritize_zateya = prioritize_zateya
         self.max_files,self.max_file_bytes,self.max_total_bytes=max_files,max_file_bytes,max_total_bytes
         self.max_results,self.max_context_chars=max_results,max_context_chars
         self.max_scan_seconds=max_scan_seconds
 
-    def search(self,question,prior=None,*,expanded=False):
+    def _walk(self):
+        if self.prioritize_zateya:
+            # fwalk itself checks the top directory and refuses symlink roots
+            # with follow_symlinks=False, so this does not bypass the safe scan.
+            try:
+                yield from os.fwalk(self.vault / "Затея", follow_symlinks=False)
+            except OSError:
+                pass
+        for folder, dirs, files, descriptor in os.fwalk(self.vault, follow_symlinks=False):
+            if self.prioritize_zateya and Path(folder) == self.vault:
+                dirs[:] = [name for name in dirs if name != "Затея"]
+            yield folder, dirs, files, descriptor
+
+    def search(self,question,prior=None,*,expanded=False,refine=None):
         start=time.monotonic(); query=set(terms(question)); old=set(terms((prior or {}).get('question','')))
         prior_paths=set((prior or {}).get('paths',[])[:8])
         statuses = {}
         by_name = {}
         scanned=0;total=0;entries=0;truncated=False;skipped=0;documents={};headlines={};bodies={};categories={}
-        for folder,dirs,files,descriptor in os.fwalk(self.vault,follow_symlinks=False):
+        for folder,dirs,files,descriptor in self._walk():
             entries+=len(dirs)
             if entries>20000 or time.monotonic()-start>self.max_scan_seconds:
                 truncated=True;break
             dirs[:]=sorted(d for d in dirs if not d.startswith('.') and d.casefold() not in EXCLUDED)
-            for name in sorted(files):
+            relative_folder = (Path(folder).relative_to(self.vault)).as_posix()
+            if self.prioritize_zateya:
+                # The managed knowledge pages precede raw ideas and recordings.
+                priority = {"wiki": 0, "ideas": 1, "builds": 2} if relative_folder == "Затея" else (
+                    {"concepts": 0} if relative_folder == "Затея/wiki" else {}
+                )
+                dirs.sort(key=lambda name: (priority.get(name, 3), name))
+            for name in sorted(files, key=lambda name: (
+                (Path(relative_folder) / name).as_posix() not in prior_paths, name
+            ) if self.prioritize_zateya else name):
                 entries+=1
                 if scanned>=self.max_files or entries>20000 or total>=self.max_total_bytes or time.monotonic()-start>self.max_scan_seconds:
                     truncated=True;break
@@ -116,6 +140,15 @@ class VaultRetrieval:
                 documents[relative]=record
                 headlines[relative]=headline; bodies[relative]=body
             if truncated and (scanned>=self.max_files or entries>20000 or total>=self.max_total_bytes or time.monotonic()-start>self.max_scan_seconds):break
+        if refine is not None:
+            # The caller can refine an ASR query using only current, permitted
+            # prior notes already read by this scan. Never reopen paths from history.
+            prior_pages = [dict(path=path, title=documents[path][3], content=documents[path][4])
+                           for path in sorted(prior_paths & documents.keys())]
+            question, prior = refine(question, prior_pages)
+            query = set(terms(question))
+            old = set(terms((prior or {}).get('question', '')))
+            prior_paths = set((prior or {}).get('paths', [])[:8])
         # Correct only unrecognized words to unambiguous nearby indexed terms.
         vocabulary=set().union(*headlines.values()) if headlines else set()
         for word in sorted(query-vocabulary)[:24]:
@@ -125,6 +158,21 @@ class VaultRetrieval:
             if len(matches)==1:
                 query.add(matches[0])
         decision_question=bool(re.search(r'заплан|решил|выбр|последовательност|порядок|порядке|принят|решени|окончательн|основн',question.casefold()))
+        route_question = bool(re.search(r'маршрут|\bпуть\b', question.casefold()))
+        route_terms = query - set(terms(
+            'расскажи опиши поясни напомни основной маршрут путь поездка запланировал запланировали города'
+        ))
+        def primary_route(text):
+            if not route_question or not route_terms:
+                return False
+            for match in re.finditer(
+                r'(?mis)^#{1,6} (?:основной|принятый|утверждённый|утвержденный|окончательный)'
+                r' маршрут[^\n]*\n(.*?)(?=^#{1,6} |\Z)', text
+            ):
+                if any(('→' in line or '->' in line) and route_terms & set(terms(line))
+                       for line in match[1].splitlines()):
+                    return True
+            return False
         # Explicit follow-up about a decision borrows the previous search terms.
         contextual=bool(old and (re.search(r'\b(них|там|этот|этой|него|последовательности|порядке)\b',question.casefold())))
         wanted=query | (old if contextual else set())
@@ -135,8 +183,13 @@ class VaultRetrieval:
             if path in prior_paths:score+=2
             if not score:
                 continue
+            status = statuses.get(path)
+            if route_question and route_terms & headlines[path]:
+                score += 12  # A named place merits evidence in its own right.
+            if direct and primary_route(record[4]) and status not in ('draft', 'superseded', 'archived'):
+                # Explicit route section with a named destination outranks generic drafts.
+                score += 40
             if decision_question and direct:
-                status = statuses.get(path)
                 if status in ('approved', 'confirmed', 'accepted', 'final'):
                     score += 8
                 elif status in ('draft', 'superseded', 'archived'):
