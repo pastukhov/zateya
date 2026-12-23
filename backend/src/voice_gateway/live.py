@@ -17,14 +17,14 @@ from .dialog_memory import DialogTurn
 from .dialog_search import dialog_search
 from .echo_filter import EchoFilter
 from .realtime_bridge import FRAME_BYTES, FRAME_SECONDS, PCM_FORMAT, ProviderLost
-from .tts.marin_profile import STYLE
+from .tts.marin_profile import STYLE, VOICE
 
 URL = "wss://api.openai.com/v1/live/sessions"
 logger = logging.getLogger("uvicorn.error.realtime")
 SESSION = {
     "model": "gpt-live-1.2",
     "speech_eagerness": "medium",
-    "audio": {"format": PCM_FORMAT, "output": {"voice": "shimmer"}},
+    "audio": {"format": PCM_FORMAT, "output": {"voice": VOICE}},
     "delegation": {"type": "client"},
     "instructions": (
         "Ты Затея. " + STYLE + " Отвечай кратко. Дождись вопроса. "
@@ -116,14 +116,44 @@ async def delegate(key, budget, vault, question, context, semantic):
                     for c in item["content"] if c["type"] == "output_text")
 
 
-async def playback(device, frames, echo):
+class FrameClock:
+    """Keep the original PCM timeline separate from the next allowed write."""
+
+    def __init__(self):
+        self.target = None
+
+    def advance(self, now):
+        # Catch up within the device's 16-frame prefill. Never flush an
+        # unbounded backlog into its 48-frame queue after a long stall.
+        if self.target is None or now - self.target > 16 * FRAME_SECONDS:
+            self.target = now
+        self.target += FRAME_SECONDS
+        return max(self.target, now + FRAME_SECONDS / 2)
+
+
+class Gaps:
+    """Largest inter-arrival gap in milliseconds. Never retain audio."""
+
+    def __init__(self):
+        self.last = None
+        self.maximum = 0
+
+    def mark(self):
+        now = time.monotonic()
+        if self.last is not None:
+            self.maximum = max(self.maximum, round(1000 * (now - self.last)))
+        self.last = now
+
+
+async def playback(device, frames, echo, output_gaps):
+    clock = FrameClock()
     speaking = False
     tail = 0
     due = 0
     while True:
         pcm = await frames.get()
         await asyncio.sleep(max(0, due - time.monotonic()))
-        due = max(due + FRAME_SECONDS, time.monotonic() + .018)
+        due = clock.advance(time.monotonic())
         # Live also streams silence. Keep the mic open without playing idle noise.
         if np.max(np.abs(np.frombuffer(pcm, dtype="<i2").astype(np.int32))) > 40:
             tail = 20
@@ -132,10 +162,12 @@ async def playback(device, frames, echo):
                 await device.send_text("speaking")
                 speaking = True
             await device.send_bytes(pcm)
+            output_gaps.mark()
             echo.reference(pcm)
             tail -= 1
         elif speaking:
             await device.send_text("listening")
+            output_gaps.last = None
             speaking = False
 
 
@@ -144,6 +176,7 @@ async def live_bridge(device, provider, budget, vault, *, key, history=(), remem
         await asyncio.wait_for(provider.send(json.dumps(dict(type=kind, **fields))), 3)
 
     echo = EchoFilter()
+    mic_gaps, provider_gaps, output_gaps = Gaps(), Gaps(), Gaps()
     frames = asyncio.Queue(maxsize=250)
     transcript = Transcript()
     partial = bytearray()
@@ -199,8 +232,8 @@ async def live_bridge(device, provider, budget, vault, *, key, history=(), remem
             await send("session.thinking.append", event_id=uuid.uuid4().hex,
                        delegation_id=None, content="История: " + json.dumps(prior, ensure_ascii=False)[-400:])
         await device.send_text("ready")
-        logger.info("Live started model=gpt-live-1.2 voice=shimmer")
-        player = spawn(playback(device, frames, echo))
+        logger.info("Live started model=%s voice=%s", SESSION["model"], VOICE)
+        player = spawn(playback(device, frames, echo, output_gaps))
         mic = spawn(device.receive())
         remote = spawn(provider.recv())
         lookup = None
@@ -229,6 +262,7 @@ async def live_bridge(device, provider, budget, vault, *, key, history=(), remem
                     if pcm is not None:
                         if len(pcm) != FRAME_BYTES:
                             raise ValueError("Invalid PCM")
+                        mic_gaps.mark()
                         await send("session.input_audio.append",
                                    audio=base64.b64encode(echo.filter(pcm)).decode())
                     mic = spawn(device.receive())
@@ -242,6 +276,7 @@ async def live_bridge(device, provider, budget, vault, *, key, history=(), remem
                         logger.warning("Live provider rejected event")
                         raise ValueError("Live event rejected")
                     if kind == "session.output_audio.delta":
+                        provider_gaps.mark()
                         partial.extend(base64.b64decode(event["delta"], validate=True))
                         while len(partial) >= FRAME_BYTES:
                             if frames.full():
@@ -263,6 +298,9 @@ async def live_bridge(device, provider, budget, vault, *, key, history=(), remem
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if ready:
+            logger.info("Live audio max_gap_ms mic=%d provider=%d playback=%d",
+                        mic_gaps.maximum, provider_gaps.maximum, output_gaps.maximum)
         if ready and not closed:
             try:
                 async with asyncio.timeout(15):
