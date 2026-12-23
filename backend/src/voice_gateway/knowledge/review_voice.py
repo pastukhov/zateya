@@ -108,3 +108,17 @@ class VoiceReview:
             return 'Вопрос изменился. Спросите, какие есть противоречия.'
         self.prompts.pop(key, None)
         return f'Решение сохранено. {reason}'
+
+
+def parse_command(text):
+    text = text.strip()
+    review = command(text)
+    if review:
+        return review
+    if re.fullmatch(r"подтверждаю запись[.!]?", text, re.I):
+        return "confirm", ""
+    if re.fullmatch(r"отмена[.!]?", text, re.I):
+        return "cancel", ""
+    match = re.fullmatch(r"(запомни|дополни предыдущую мысль)(?:\s*[:,—–-]\s*|\s+)(.+)", text, re.I)
+    if match and match[2].strip(" .?!,"):
+        return ("capture" if match[1].lower() == "запомни" else "append", match[2].strip())
