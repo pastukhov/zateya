@@ -88,7 +88,7 @@ def test_duplex_and_interruption(tmp_path):
         assert "маршрут" not in instructions.casefold()
         assert "общие знания" in instructions
         assert "У тебя нет возможности изменять заметки." in instructions
-        assert update["session"]["audio"]["output"]["voice"] == "coral"
+        assert update["session"]["audio"]["output"]["voice"] == "shimmer"
         assert "низким женским голосом" in instructions
         assert update["session"]["tools"][0]["parameters"]["required"] == ["question", "simple_chat", "search_query"]
         assert update["session"]["audio"]["input"]["turn_detection"]["create_response"] is False

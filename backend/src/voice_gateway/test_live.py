@@ -107,3 +107,26 @@ def test_stop_during_lookup(tmp_path, monkeypatch):
         await task
         assert stopped.is_set() and ledger.settled == [(1, 12500)]
     asyncio.run(asyncio.wait_for(scenario(), 2))
+
+
+def test_all_spoken_profiles_match_live():
+    from .live import SESSION
+    from .tts import marin_profile, marin_speech
+    assert SESSION["audio"]["output"]["voice"] == marin_speech.VOICE == "shimmer"
+    for codec in ("pcm", "mp3"):
+        assert marin_profile.profile(codec).voice == "shimmer"
+
+
+def test_recover_short_delivery_delay_without_burst_or_permanent_lag():
+    from .live import FrameClock
+    clock = FrameClock()
+    assert clock.advance(.98) == pytest.approx(1.0)
+    now = 1.1
+    for _ in range(10):
+        following = clock.advance(now)
+        assert following - now >= .00999
+        now = following
+    assert now == pytest.approx(1.2)
+    assert clock.advance(now) == pytest.approx(1.22)
+    # A long idle interval must not make a new sentence play at twice the rate.
+    assert clock.advance(20.) == pytest.approx(20.02)
