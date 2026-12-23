@@ -402,8 +402,20 @@ def test_completed_tool_call_racing_vad_is_closed_without_search(tmp_path, monke
     asyncio.run(asyncio.wait_for(scenario(), 3))
 
 
-def test_missing_mandatory_tool_fails_without_answer(tmp_path):
-    from .realtime_bridge import RealtimeBridgeError
+@pytest.mark.parametrize("status,arguments,reason", [
+    ("completed", [], "missing_call"),
+    ("completed", ["private-text"], "invalid_arguments"),
+    ("completed", ['{"question":"","simple_chat":false}'], "invalid_arguments"),
+    ("completed", ["{}", "{}"], "multiple_calls"),
+    ("failed", [], "failed"),
+    ("incomplete", [], "incomplete"),
+])
+def test_bad_tool_turn_resumes_without_unverified_answer(tmp_path, status, arguments, reason, caplog, monkeypatch):
+    import logging
+    logger = logging.getLogger("uvicorn.error.realtime")
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    caplog.set_level("INFO", logger=logger.name)
 
     async def scenario():
         device, provider, ledger = Device(), Provider(), Ledger()
@@ -416,13 +428,30 @@ def test_missing_mandatory_tool_fails_without_answer(tmp_path):
         await provider.output.get()
         await provider.input.put({"type": "response.created", "response": {"id": "tool"}})
         await provider.input.put({"type": "response.done", "response": {
-            "id": "tool", "status": "completed", "usage": {"input_tokens": 10, "output_tokens": 4},
+            "id": "tool", "status": status, "usage": {"input_tokens": 10, "output_tokens": 4},
+            "output": [{"type": "function_call", "name": "search_vault",
+                        "arguments": value, "call_id": str(i)} for i, value in enumerate(arguments)],
         }})
-        with pytest.raises(RealtimeBridgeError, match="Mandatory search call missing"):
-            await running
+        done = asyncio.create_task(device.output.get())
+        await asyncio.wait([running, done], return_when=asyncio.FIRST_COMPLETED)
+        assert not running.done(), "bad recognition ended the conversation"
+        assert await done == "listening"
+        for i in range(len(arguments)):
+            item = (await provider.output.get())["item"]
+            assert item["call_id"] == str(i) and "error" in json.loads(item["output"])
+        assert provider.output.empty() and device.output.empty()
         assert ledger.settled == [(1, 576)]
         assert ledger.reserved == [RESERVATION]
-        assert device.output.empty()
+        assert "reason=" + reason in caplog.text
+        assert "private-text" not in caplog.text
+        await begin_simple_turn(provider)
+        await provider.input.put({"type": "response.created", "response": {"id": "spoken"}})
+        await provider.input.put({"type": "response.done", "response": {
+            "id": "spoken", "status": "completed", "usage": {"input_tokens": 1, "output_tokens": 1},
+        }})
+        assert await device.output.get() == "listening"
+        await device.input.put({"type": "websocket.receive", "text": "done"})
+        await running
 
     asyncio.run(asyncio.wait_for(scenario(), 2))
 
