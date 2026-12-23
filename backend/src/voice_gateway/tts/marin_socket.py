@@ -71,9 +71,20 @@ class _SpeechServer(socketserver.ThreadingUnixStreamServer):
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
             try:
+                deadline = time.monotonic() + 0.1
                 request.settimeout(0.1)
                 request.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
                                 b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+                # Closing during a POST write can mask the 503 with a broken
+                # pipe. Signal EOF, then discard in-flight bytes until close.
+                request.shutdown(socket.SHUT_WR)
+                remaining = _MAX_BODY + 8192
+                while remaining and (wait := deadline - time.monotonic()) > 0:
+                    request.settimeout(wait)
+                    chunk = request.recv(min(remaining, 4096))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
             except OSError:
                 pass
             finally:

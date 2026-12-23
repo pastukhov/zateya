@@ -171,3 +171,17 @@ def test_total_timeout_closes_trickling_headers(path):
             assert slow.recv(1) == b""
         with client(path) as http:
             assert http.post("/audio/speech", json=payload()).status_code == 200
+
+
+def test_busy_socket_accepts_in_flight_body_after_early_response(path):
+    audio = Audio()
+    with serve_speech("unused", socket_path=path, audio=audio, max_workers=1) as server:
+        with server.slots, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(2)
+            peer.connect(os.fspath(path))
+            peer.sendall(b"POST /audio/speech HTTP/1.1\r\nContent-Length: 2\r\n\r\n")
+            assert peer.recv(512).startswith(b"HTTP/1.1 503 ")
+            # A POST client may still be writing when the server rejects it.
+            peer.sendall(b"{}")
+            assert peer.recv(1) == b""
+    assert audio.calls == []
