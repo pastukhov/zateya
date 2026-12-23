@@ -12,6 +12,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 from websockets.asyncio.client import connect
 
+from .live import live_bridge, URL as LIVE_URL
 from .realtime_budget import shared_budget
 from .realtime_bridge import bridge, ProviderLost
 from websockets.exceptions import ConnectionClosed, InvalidStatus
@@ -242,7 +243,25 @@ class _Stopped(Exception):
     pass
 
 
-def create_app(key, review_loop=None):
+class _LiveSocket:
+    """Firmware accepts ready only while connecting, including after wake."""
+
+    def __init__(self, socket):
+        self.socket = socket
+        self.ready = False
+
+    def __getattr__(self, name):
+        return getattr(self.socket, name)
+
+    async def send_text(self, message):
+        if message == "ready" and self.ready:
+            message = "listening"
+        await self.socket.send_text(message)
+        if message == "ready":
+            self.ready = True
+
+
+def create_app(key, review_loop=None, *, live=False):
     memory = DialogMemory()
     vectors = DialogVectors(key)
 
@@ -316,9 +335,11 @@ def create_app(key, review_loop=None):
                 if ws.headers.get("x-zateya-wake") == "1" and not await standby(ws):
                     await finish(ws, "done", 1000)
                     return
+                if live:
+                    ws = _LiveSocket(ws)
                 for attempt in range(3):
                     stream = ws
-                    if attempt:
+                    if attempt and (not live or ws.ready):
                         await ws.send_text("clear")
                         stream = _ResumingSocket(ws)
                     try:
@@ -326,11 +347,13 @@ def create_app(key, review_loop=None):
                             await asyncio.sleep(.2 * attempt)
                         with shared_budget(Path("/data/index/semantic.sqlite")) as budget:
                             async with connect(
-                                f"wss://api.openai.com/v1/realtime?model={MODEL}",
+                                LIVE_URL if live else f"wss://api.openai.com/v1/realtime?model={MODEL}",
                                 additional_headers={"Authorization": f"Bearer {key}"},
                                 proxy=None, open_timeout=6, close_timeout=2, logger=provider_logger,
                             ) as provider:
-                                await bridge(stream, provider, budget, Path("/vault"),
+                                exchange = live_bridge if live else bridge
+                                options = {"key": key} if live else {}
+                                await exchange(stream, provider, budget, Path("/vault"), **options,
                                              history=memory.history(device), semantic=vectors,
                                              remember=lambda turn: memory.remember(device, turn))
                         break
