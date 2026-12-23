@@ -503,24 +503,47 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None):
                 elif response_phase == "search":
                     calls = [item for item in response.get("output", [])
                              if item.get("type") == "function_call"]
-                    if (response.get("status") != "completed" or len(calls) != 1
-                            or calls[0].get("name") != "search_vault"):
-                        raise RealtimeBridgeError("Mandatory search call missing")
-                    call = calls[0]
-                    try:
-                        args = json.loads(call["arguments"])
-                        question = args["question"]
-                        simple = args["simple_chat"]
-                        query = args.get("search_query", "")
-                        if not isinstance(query, str) or len(query) > 300:
-                            query = ""
-                        call_id = call["call_id"]
-                        if (not isinstance(question, str) or not question.strip()
-                                or len(question) > MAX_QUESTION_CHARS or type(simple) is not bool
-                                or not isinstance(call_id, str) or not call_id):
-                            raise ValueError
-                    except (KeyError, ValueError, TypeError):
-                        raise RealtimeBridgeError("Invalid mandatory search request") from None
+                    reason = None
+                    status = response.get("status")
+                    if status != "completed":
+                        reason = status if status in ("failed", "incomplete", "cancelled") else "other_status"
+                    elif not calls:
+                        reason = "missing_call"
+                    elif len(calls) != 1:
+                        reason = "multiple_calls"
+                    elif calls[0].get("name") != "search_vault":
+                        reason = "unexpected_tool"
+                    else:
+                        call = calls[0]
+                        try:
+                            args = json.loads(call["arguments"])
+                            question = args["question"]
+                            simple = args["simple_chat"]
+                            query = args.get("search_query", "")
+                            if not isinstance(query, str) or len(query) > 300:
+                                query = ""
+                            call_id = call["call_id"]
+                            if (not isinstance(question, str) or not question.strip()
+                                    or len(question) > MAX_QUESTION_CHARS or type(simple) is not bool
+                                    or not isinstance(call_id, str) or not call_id):
+                                raise ValueError
+                        except (KeyError, ValueError, TypeError):
+                            reason = "invalid_arguments"
+                    if reason:
+                        # Usage was settled above. Never synthesize a guess or
+                        # automatically bill another attempt for this input.
+                        logger.warning("Realtime turn skipped phase=search reason=%s", reason)
+                        closed = set()
+                        for call in calls:
+                            key = call.get("call_id")
+                            if isinstance(key, str) and key and key not in closed:
+                                closed.add(key)
+                                await send_search_result(key, {"error": "Реплика пропущена"})
+                        await device_text("listening")
+                        tasks.remove(provider_task)
+                        provider_task = asyncio.create_task(read_provider())
+                        tasks.add(provider_task)
+                        continue
                     if skip_notes(question):
                         simple = True
                     elif simple and known_boundary(question, vocabulary):
