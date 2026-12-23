@@ -23,7 +23,7 @@ def stubs(monkeypatch):
         opened.append((url, options))
         yield object()
 
-    async def exchange(socket, provider, budget, vault):
+    async def exchange(socket, provider, budget, vault, *, history=(), remember=None):
         await socket.send_text("ready")
         assert await socket.receive_bytes() == bytes(960)
 
@@ -240,6 +240,39 @@ def test_realtime_is_exclusive_and_releases_session(stubs):
         assert len(opened) == 2
         assert opened[0][1]["additional_headers"] == {"Authorization": "Bearer synthetic"}
         assert auth.await_count == 2
+
+
+def test_realtime_memory_isolated_by_authorized_device_and_app(stubs, monkeypatch):
+    from .dialog_memory import DialogTurn
+
+    observations = []
+
+    async def exchange(socket, provider, budget, vault, *, history, remember):
+        device = socket.headers["x-device-id"]
+        observations.append((device, history))
+        remember(DialogTurn("question " + device, "answer " + device, ("route.md",)))
+        await socket.send_text("ready")
+
+    monkeypatch.setattr(service, "bridge", exchange)
+
+    def session(client, device):
+        headers = {**HEADERS, "X-Device-Id": device}
+        with client.websocket_connect(PATH, headers=headers) as socket:
+            assert socket.receive_text() == "ready"
+            assert socket.receive_text() == "done"
+
+    with TestClient(service.create_app("synthetic")) as client:
+        session(client, "a")
+        session(client, "b")
+        session(client, "a")
+    with TestClient(service.create_app("synthetic")) as client:
+        session(client, "a")
+    assert observations == [
+        ("a", ()),
+        ("b", ()),
+        ("a", (DialogTurn("question a", "answer a", ("route.md",)),)),
+        ("a", ()),
+    ]
 
 
 def test_realtime_fails_closed_without_ledger(stubs, monkeypatch, tmp_path):

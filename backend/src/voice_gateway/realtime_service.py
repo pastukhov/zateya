@@ -14,11 +14,13 @@ from websockets.asyncio.client import connect
 
 from .realtime_budget import shared_budget
 from .realtime_bridge import bridge
+from .dialog_memory import DialogMemory
 from .tts.marin_profile import MODEL
 from .server_wake import WakeDetector
 
 logger = logging.getLogger(__name__)
 audio_test_logger = logging.getLogger("uvicorn.error.realtime")
+provider_logger = logging.Logger("dialog_transport", level=logging.CRITICAL + 1)
 STANDBY_SECONDS = 300
 KEEPALIVE_SECONDS = 30
 STANDBY_FRAME_BYTES = 640
@@ -203,15 +205,26 @@ async def audio_test(ws):
 
 
 def create_app(key, review_loop=None):
+    memory = DialogMemory()
+
+    async def expire_context():
+        while True:
+            await asyncio.sleep(30)
+            memory.prune()
+
     @asynccontextmanager
     async def lifespan(app):
         stop = threading.Event()
         if review_loop:
             thread = threading.Thread(target=review_loop, args=(key, stop), daemon=True)
             thread.start()
+        expiry = asyncio.create_task(expire_context())
         try:
             yield
         finally:
+            expiry.cancel()
+            await asyncio.gather(expiry, return_exceptions=True)
+            memory.clear()
             stop.set()
             if review_loop:
                 await asyncio.to_thread(thread.join, 4)
@@ -268,9 +281,11 @@ def create_app(key, review_loop=None):
                     async with connect(
                         f"wss://api.openai.com/v1/realtime?model={MODEL}",
                         additional_headers={"Authorization": f"Bearer {key}"},
-                        proxy=None, open_timeout=10, close_timeout=2,
+                        proxy=None, open_timeout=10, close_timeout=2, logger=provider_logger,
                     ) as provider:
-                        await bridge(ws, provider, budget, Path("/vault"))
+                        await bridge(ws, provider, budget, Path("/vault"),
+                                     history=memory.history(device),
+                                     remember=lambda turn: memory.remember(device, turn))
             except WebSocketDisconnect:
                 return
             except Exception as exc:
