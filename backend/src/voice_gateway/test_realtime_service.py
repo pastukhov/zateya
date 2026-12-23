@@ -501,3 +501,19 @@ def test_provider_recovery_is_bounded_and_discards_old_audio(stubs, monkeypatch)
                 ws.send_bytes(bytes([i]))
             assert ws.receive_text() == "error"
     assert samples == [b'\x00', b'\x01', b'\x02'] and len(opened) == 3
+
+
+def test_live_reconnect_sends_ready_once(stubs, monkeypatch):
+    _, opened = stubs
+
+    async def exchange(socket, provider, budget, vault, *, key, **kwargs):
+        assert key == "synthetic"
+        await socket.send_text("ready")
+        if len(opened) == 1:
+            raise ConnectionResetError
+
+    monkeypatch.setattr(service, "live_bridge", exchange)
+    with TestClient(service.create_app("synthetic", live=True)) as client:
+        with client.websocket_connect(PATH, headers=HEADERS) as ws:
+            assert [ws.receive_text() for _ in range(4)] == ["ready", "clear", "listening", "done"]
+    assert [url for url, _ in opened] == ["wss://api.openai.com/v1/live/sessions"] * 2
