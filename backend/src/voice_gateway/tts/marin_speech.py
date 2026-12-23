@@ -8,7 +8,7 @@ import time
 
 from websockets.sync.client import connect
 
-from ..realtime_budget import shared_budget
+from ..realtime_budget import shared_budget, metered_cost
 from ..cues.cache import CUE_TEXTS
 from .marin_profile import MODEL, STYLE, VOICE
 
@@ -46,18 +46,7 @@ def usage_cost(usage):
         or type(outputs) is not int or not 0 <= outputs <= MAX_OUTPUT_TOKENS
     ):
         return None
-    cost = inputs * 4 + outputs * 64
-    details = usage.get("output_token_details")
-    if isinstance(details, dict):
-        text = details.get("text_tokens")
-        audio = details.get("audio_tokens")
-        if (
-            type(text) is int and 0 <= text <= outputs
-            and type(audio) is int and 0 <= audio <= outputs - text
-        ):
-            # Unknown or unclassified output tokens retain the higher rate.
-            cost -= text * (64 - 24)
-    return cost
+    return metered_cost(usage, text_input=True)
 
 
 def _spoken_words(text):
@@ -79,6 +68,7 @@ def speech_pcm(text, key, *, connect_fn=None, budget_factory=None):
     open_budget = shared_budget if budget_factory is None else budget_factory
     try:
         with open_budget(BUDGET_PATH) as budget:
+            budget.source = "speech"
             reservation, reason = budget.reserve(RESERVATION)
             if reason or reservation is None:
                 raise SpeechSynthesisError("Speech budget unavailable")

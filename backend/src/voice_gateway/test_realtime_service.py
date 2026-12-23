@@ -23,7 +23,7 @@ def stubs(monkeypatch):
         opened.append((url, options))
         yield object()
 
-    async def exchange(socket, provider, budget, vault, *, history=(), remember=None):
+    async def exchange(socket, provider, budget, vault, *, history=(), remember=None, semantic=None):
         await socket.send_text("ready")
         assert await socket.receive_bytes() == bytes(960)
 
@@ -247,7 +247,7 @@ def test_realtime_memory_isolated_by_authorized_device_and_app(stubs, monkeypatc
 
     observations = []
 
-    async def exchange(socket, provider, budget, vault, *, history, remember):
+    async def exchange(socket, provider, budget, vault, *, history, remember, semantic=None):
         device = socket.headers["x-device-id"]
         observations.append((device, history))
         remember(DialogTurn("question " + device, "answer " + device, ("route.md",)))
@@ -457,3 +457,47 @@ def test_standby_heartbeat_and_no_fallback(stubs, monkeypatch):
             socket.send_text("done")
             assert socket.receive_text() == "done"
     assert not opened
+
+
+def test_reconnect_after_provider_loss_preserves_device_history(stubs, monkeypatch):
+    from .dialog_memory import DialogTurn
+    _, opened = stubs
+    seen = []
+
+    async def exchange(socket, provider, budget, vault, *, history, remember, **kwargs):
+        seen.append(history)
+        if not history:
+            remember(DialogTurn("первый", "ответ"))
+            raise ConnectionResetError("sensitive")
+        await socket.send_text("ready")
+
+    monkeypatch.setattr(service, "bridge", exchange)
+    with TestClient(service.create_app("synthetic")) as client:
+        with client.websocket_connect(PATH, headers=HEADERS) as ws:
+            assert ws.receive_text() == "clear"
+            assert ws.receive_text() == "ready"
+            assert ws.receive_text() == "done"
+    assert seen == [(), (DialogTurn("первый", "ответ"),)]
+    assert len(opened) == 2
+
+
+def test_provider_recovery_is_bounded_and_discards_old_audio(stubs, monkeypatch):
+    _, opened = stubs
+    samples = []
+
+    async def exchange(socket, provider, budget, vault, **kwargs):
+        await socket.send_text("ready")
+        samples.append(await socket.receive_bytes())
+        raise ConnectionResetError
+
+    monkeypatch.setattr(service, "bridge", exchange)
+    with TestClient(service.create_app("synthetic")) as client:
+        with client.websocket_connect(PATH, headers=HEADERS) as ws:
+            for i in range(3):
+                if i:
+                    assert ws.receive_text() == "clear"
+                    ws.send_bytes(b"old")
+                assert ws.receive_text() == "ready"
+                ws.send_bytes(bytes([i]))
+            assert ws.receive_text() == "error"
+    assert samples == [b'\x00', b'\x01', b'\x02'] and len(opened) == 3
