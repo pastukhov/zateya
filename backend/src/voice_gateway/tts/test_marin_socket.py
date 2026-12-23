@@ -126,7 +126,9 @@ def test_capacity_is_bounded_and_disconnect_closes_iterator(path):
         def render(self, text, response_format):
             try:
                 yield b"ab"
-                assert release.wait(2)
+                # Keep the slot occupied until the second HTTP request finishes.
+                # Its client timeout bounds the wait and finally always releases it.
+                release.wait()
                 for _ in range(512):
                     yield b"cd" * 32768
             finally:
