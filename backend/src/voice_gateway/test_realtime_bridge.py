@@ -163,7 +163,12 @@ def test_audio_framing_and_clear_after_response_done(tmp_path):
     asyncio.run(asyncio.wait_for(scenario(), 2))
 
 
-def test_read_only_tool_and_budget_boundary(tmp_path):
+def test_read_only_tool_and_budget_boundary(tmp_path, monkeypatch, caplog):
+    import logging
+    logger = logging.getLogger("uvicorn.error.realtime")
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    caplog.set_level("INFO", logger=logger.name)
     (tmp_path / 'meeting.md').write_text('# Встреча\nУтвердили пятницу.')
     (tmp_path / 'private.md').write_text('---\nprivate: true\n---\n# Встреча\nНе передавать.')
 
@@ -204,6 +209,9 @@ def test_read_only_tool_and_budget_boundary(tmp_path):
         assert ledger.settled == [(1, 576), (2, 672)]
 
     asyncio.run(asyncio.wait_for(scenario(), 3))
+    assert "phase=answer searches=1 general=0 search_failures=0" in caplog.text
+    assert "увидимся" not in caplog.text and "meeting.md" not in caplog.text
+
 
 
 @pytest.mark.parametrize("played,stored", [(20, False), (40, True), (None, True)])
@@ -510,3 +518,4 @@ def test_audio_clock_absorbs_send_latency_and_does_not_burst(tmp_path, monkeypat
     with caplog.at_level("INFO", logger=logger.name):
         asyncio.run(asyncio.wait_for(scenario(), 3))
     assert "speech_started_during_playback=1" in caplog.text
+    assert "phase=answer searches=0 general=1 search_failures=0" in caplog.text
