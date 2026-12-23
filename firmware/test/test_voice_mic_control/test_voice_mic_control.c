@@ -1,51 +1,40 @@
 #include <unity.h>
 #include "voice_mic_control.h"
+#include "voice_ws_tx.h"
 #include "../test_main/fakes/hw_fakes.c"
 
 void setUp(void) {}
 void tearDown(void) {}
 
-static void test_speaking_and_buffer_keep_duplex_muted(void) {
-  TEST_ASSERT_TRUE(voice_mic_control_muted(true, true, 0, false, 0, 1000));
-  TEST_ASSERT_TRUE(voice_mic_control_muted(true, false, 1, false, 0, 1000));
-  TEST_ASSERT_FALSE(voice_mic_control_muted(true, false, 0, false, 0, 1000));
+static void test_interruption_survives_queue_and_tls_retry(void) {
+  int16_t input[480] = {0}, queued[480];
+  input[479] = -1234;
+  TEST_ASSERT_EQUAL(VOICE_MIC_OVERLAP_SIGNAL, voice_mic_copy(queued, input, 480, true));
+  TEST_ASSERT_EQUAL_MEMORY(input, queued, sizeof(input));
+  voice_ws_tx_t tx = {0};
+  uint8_t mask[] = {7, 9, 2, 1};
+  TEST_ASSERT_TRUE(voice_ws_tx_begin(&tx, 2, queued, sizeof(queued), mask));
+  TEST_ASSERT_EQUAL(VOICE_WS_TX_WAIT, voice_ws_tx_advance(&tx, 0));
+  TEST_ASSERT_EQUAL(VOICE_WS_TX_PROGRESS, voice_ws_tx_advance(&tx, 30));
+  for (size_t i = 0; i < sizeof(input); ++i)
+    TEST_ASSERT_EQUAL_UINT8(((uint8_t *)input)[i], tx.bytes[8+i] ^ mask[i%4]);
 }
 
-static void test_tail_after_dma_write(void) {
-  TEST_ASSERT_TRUE(voice_mic_control_muted(true, false, 0, true, 500, 500));
-  TEST_ASSERT_TRUE(voice_mic_control_muted(true, false, 0, true, 500, 799));
-  TEST_ASSERT_FALSE(voice_mic_control_muted(true, false, 0, true, 500, 800));
-}
-
-static void test_standby_is_never_muted(void) {
-  TEST_ASSERT_FALSE(voice_mic_control_muted(false, true, 6, true, 500, 501));
-}
-
-static void test_tail_across_clock_wrap(void) {
-  TEST_ASSERT_TRUE(voice_mic_control_muted(true, false, 0, true, UINT32_MAX - 100, 198));
-  TEST_ASSERT_FALSE(voice_mic_control_muted(true, false, 0, true, UINT32_MAX - 100, 199));
-}
-
-static void test_latched_capture_is_silence_even_after_gate_reopens(void) {
-  int16_t pcm[480];
-  for (size_t i = 0; i < 480; ++i) pcm[i] = -1234;
-  TEST_ASSERT_TRUE(voice_mic_control_frame(pcm, 480, true, true, false));
-  for (size_t i = 0; i < 480; ++i) TEST_ASSERT_EQUAL_INT16(0, pcm[i]);
-  pcm[0] = 1234;
-  TEST_ASSERT_FALSE(voice_mic_control_frame(pcm, 320, false, true, true));
-  TEST_ASSERT_EQUAL_INT16(1234, pcm[0]);
-  TEST_ASSERT_FALSE(voice_mic_control_frame(pcm, 480, true, false, false));
-  TEST_ASSERT_EQUAL_INT16(1234, pcm[0]);
-  TEST_ASSERT_TRUE(voice_mic_control_frame(pcm, 480, true, false, true));
-  TEST_ASSERT_EQUAL_INT16(0, pcm[0]);
+static void test_silence_listening_and_standby(void) {
+  int16_t input[480] = {0}, queued[480] = {0};
+  TEST_ASSERT_EQUAL(VOICE_MIC_OVERLAP_SILENT, voice_mic_copy(queued, input, 480, true));
+  input[0] = 1234;
+  TEST_ASSERT_EQUAL(VOICE_MIC_NORMAL, voice_mic_copy(queued, input, 480, false));
+  TEST_ASSERT_EQUAL_MEMORY(input, queued, sizeof(input));
+  queued[320] = 4321;
+  TEST_ASSERT_EQUAL(VOICE_MIC_NORMAL, voice_mic_copy(queued, input, 320, false));
+  TEST_ASSERT_EQUAL_MEMORY(input, queued, 320 * sizeof(*input));
+  TEST_ASSERT_EQUAL_INT16(4321, queued[320]);
 }
 
 int main(void) {
   UNITY_BEGIN();
-  RUN_TEST(test_speaking_and_buffer_keep_duplex_muted);
-  RUN_TEST(test_tail_after_dma_write);
-  RUN_TEST(test_standby_is_never_muted);
-  RUN_TEST(test_tail_across_clock_wrap);
-  RUN_TEST(test_latched_capture_is_silence_even_after_gate_reopens);
+  RUN_TEST(test_interruption_survives_queue_and_tls_retry);
+  RUN_TEST(test_silence_listening_and_standby);
   return UNITY_END();
 }

@@ -157,7 +157,7 @@ static void sender_task(void *arg) {
           break;
         }
         memcpy(sender_pcm, reference + snapshot.sent * FRAME_BYTES, FRAME_BYTES);
-        if (voice_realtime_send(sender_pcm, VOICE_REALTIME_SAMPLES, false)) {
+        if (voice_realtime_send(sender_pcm, VOICE_REALTIME_SAMPLES)) {
           uint32_t now = clock_ms();
           portENTER_CRITICAL(&stats_lock);
           if (stats.sent && now - last_enqueue > stats.enqueue_gap_ms) {
