@@ -5,6 +5,7 @@ import logging
 import os
 from pathlib import Path
 import threading
+import uuid
 from time import monotonic_ns
 
 import httpx
@@ -42,6 +43,23 @@ async def authorize(device, authorization):
             headers={"Authorization": authorization, "X-Device-Id": device},
         )
         return response.status_code == 204
+
+
+def live_submitter(device, authorization):
+    session = uuid.uuid4().hex
+    port = int(os.environ.get("VOICE_BIND_PORT", "8080"))
+
+    async def submit(sequence, text):
+        async with httpx.AsyncClient(trust_env=False, timeout=12) as client:
+            response = await client.post(
+                f"http://backend:{port}/api/voice/live/command",
+                headers={"Authorization": authorization, "X-Device-Id": device},
+                json={"session": session, "sequence": sequence, "text": text},
+            )
+            response.raise_for_status()
+            return response.json()["reply"]
+
+    return submit
 
 
 async def finish(ws, message, code):
@@ -352,7 +370,7 @@ def create_app(key, review_loop=None, *, live=False):
                                 proxy=None, open_timeout=6, close_timeout=2, logger=provider_logger,
                             ) as provider:
                                 exchange = live_bridge if live else bridge
-                                options = {"key": key} if live else {}
+                                options = {"key": key, "submit": live_submitter(device, authorization)} if live else {}
                                 await exchange(stream, provider, budget, Path("/vault"), **options,
                                              history=memory.history(device), semantic=vectors,
                                              remember=lambda turn: memory.remember(device, turn))

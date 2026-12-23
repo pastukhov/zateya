@@ -366,6 +366,32 @@ class KnowledgeStore:
                     "recent_sources_truncated": truncated,
                     "schema": (self._read("schema.md") or SCHEMA.encode()).decode()[:6000], "pages": pages}
 
+    def _infer_link(self, body):
+        """Read-only links never grant editor access or change the active topic."""
+        text = body.casefold()
+        if "[[затея/wiki/" in text or re.search(r"\bне (?:связыва|привязыва|относ|добавля)", text):
+            return None
+        match = None
+        for path in self._path("wiki/concepts").glob("*.md"):
+            relative = path.relative_to(self.root).as_posix()
+            if not re.fullmatch(r"wiki/concepts/[a-z0-9-]+[.]md", relative):
+                continue
+            try:
+                info = metadata(self._read(relative) or b"")
+            except KnowledgeConflict:
+                continue
+            if info.get("type") not in ("concepts", "topic"):
+                continue
+            aliases = info.get("aliases", [])
+            aliases = aliases if isinstance(aliases, list) else [aliases]
+            if any(isinstance(name, str) and len(name.strip()) >= 5
+                   and re.search(r"(?<!\w)" + re.escape(name.strip().casefold()) + r"(?!\w)", text)
+                   for name in [info.get("title"), *aliases]):
+                if match:
+                    return None
+                match = relative
+        return match
+
     def publish(
         self, source_id: str, device: str, note, context: dict, reply: str,
         *, awaiting_clarification: bool = False,
@@ -494,6 +520,27 @@ class KnowledgeStore:
                     meta.pop("category", None)
                     if topic and organization.membership:
                         meta["category"] = topic[:-3]
+                if relative.startswith("ideas/"):
+                    if organization:
+                        linked = topic if organization.membership else None
+                    elif not before:
+                        linked = self._infer_link(body)
+                    else:
+                        linked = None
+                    if organization or not before:
+                        # Keep manually added secondary topics when category changes.
+                        links = old.get("topics", [])
+                        links = list(links) if isinstance(links, list) else [links]
+                        if organization and old.get("category"):
+                            previous_link = f"[[Затея/{str(old['category']).removesuffix('.md')}]]"
+                            links = [link for link in links if link != previous_link]
+                        if linked:
+                            link = f"[[Затея/{linked[:-3]}]]"
+                            if link not in links:
+                                links.append(link)
+                        meta["topics"] = links
+                elif relative.startswith("wiki/"):
+                    meta.setdefault("status", "draft")
                 refs = "\n\n## Источники\n\n" + "\n".join(f"- [[Затея/sources/{s}|Голосовая запись]]" for s in sources)
                 content = markdown(meta, title, body + refs)
                 changes.append({"path": relative, "before": before.decode() if before else None,
@@ -553,7 +600,7 @@ class KnowledgeStore:
                     if not organization.title or topic_path != topic:
                         raise KnowledgeConflict("new topic needs title")
                     meta = {"id": topic_path[:-3], "type": "topic", "title": organization.title,
-                            "created": date, "tags": []}
+                            "created": date, "tags": [], "status": "draft"}
                     body = "\n# " + organization.title + "\n"
                 if topic_path == topic and organization.rename:
                     if before is None or not (set(proposal.evidence_sources) & set(meta.get("sources", []))):

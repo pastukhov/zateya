@@ -176,3 +176,26 @@ def test_recorder_pcm_to_decision_and_tts(tmp_path, scenario):
             assert knowledge.completed_operation('mic', job['request_id']) == 'query'
         assert exchange.pending()[0]['reason'] == 'встреча в пять.'
     asyncio.run(speak())
+
+
+def test_live_review_requires_confirmation_and_fresh_quotes(scenario, tmp_path):
+    from ..live_knowledge import Conversation, execute, parse_command
+    vault, _, processor, exchange, question, _ = scenario
+    state = Conversation()
+
+    def say(text):
+        return execute(processor, tmp_path, "mic", "session", state, text, parse_command(text))
+
+    assert say("Какие противоречия?") == question["question"]
+    assert "Подтверждаю" in say("Решение по противоречию — оба варианта.")
+    assert not exchange.pending()
+    page = vault / "Затея/ideas/a.md"
+    original = page.read_bytes()
+    page.write_text("Изменено")
+    assert "изменился" in say("Подтверждаю запись")
+    assert not exchange.pending()
+    page.write_bytes(original)
+    assert say("Какие противоречия?") == question["question"]
+    say("Решение по противоречию — оба варианта.")
+    assert "Решение сохранено" in say("Подтверждаю запись")
+    assert exchange.pending()[0]["status"] == "alternative"

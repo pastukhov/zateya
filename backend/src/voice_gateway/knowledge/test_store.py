@@ -620,3 +620,15 @@ def test_truncated_snapshot_cannot_replace_ordinary_note(store):
     with pytest.raises(KnowledgeConflict, match='cannot rewrite truncated page'):
         store.publish(second, 'mic', note(second, 'amend', first, pages=False), context, '')
     assert (store.root / 'ideas/Идеи.md').read_bytes() == before
+
+
+def test_automatic_links_are_conservative(store):
+    directory = store.root / "wiki/concepts"
+    directory.mkdir(parents=True)
+    data = "---\ntype: topic\ntitle: Чайная карта\naliases: [Зелёный чай]\n---\n"
+    (directory / "tea.md").write_text(data)
+    assert store._infer_link("Зелёный чай.") == "wiki/concepts/tea.md"
+    assert not store._infer_link("Не связывай с темой Зелёный чай")
+    assert not store._infer_link("Зелёный чайник")
+    (directory / "second.md").write_text(data)
+    assert not store._infer_link("Зелёный чай.")

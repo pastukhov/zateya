@@ -326,6 +326,8 @@ def create_app(
             "updates": git_sync.last_result.get("updates", 0),
         }) if git_sync is not None else None,
     )
+    from .live_knowledge import install_commands
+    install_commands(app, shared_text_processor, device_tokens, root)
     install_diagnostic_routes(app, diagnostics_store, device_tokens)
     install_firmware_routes(
         app, Path(os.environ.get("FIRMWARE_RELEASE_ROOT", "/data/firmware")),

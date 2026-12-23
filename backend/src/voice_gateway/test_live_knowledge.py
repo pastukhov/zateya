@@ -1,0 +1,90 @@
+import asyncio
+
+import httpx
+from .app import create_app
+from .config import SecurityConfig
+
+from .knowledge.store import KnowledgeStore, metadata
+from .knowledge.review_voice import parse_command
+
+
+def test_only_explicit_commands():
+    for text in ("Не запомни это", "Он сказал запомни текст", "Да", "Подтверждаю",
+                 "Что ты запомнила?", "Отмени запись", "Запомни?"):
+        assert not parse_command(text)
+    assert parse_command("Запомни, зелёный чай.")
+    assert parse_command("Какие есть противоречия?")
+
+
+def test_confirmed_device_commands(tmp_path, monkeypatch):
+    store = KnowledgeStore(tmp_path, tmp_path / "state")
+    topic = store.root / "wiki/concepts/tea.md"
+    topic.parent.mkdir(parents=True)
+    original = "---\ntype: concepts\ntitle: Зелёный чай\n---\nАвторский текст"
+    topic.write_text(original)
+    monkeypatch.setenv("VOICE_KNOWLEDGE_ENABLED", "true")
+    monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(tmp_path))
+    monkeypatch.setenv("ZATEYA_REVIEW_DIR", str(tmp_path / "absent"))
+    monkeypatch.setenv("VOICE_DEVICE_TOKENS", '{"mic":"test"}')
+    app = create_app(tmp_path, agent=object(), security=SecurityConfig(api_key="different", auth_enabled=True))
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            async def send(n, text, session="a"):
+                return await client.post("/api/voice/live/command",
+                                         json=dict(session=session * 32, sequence=n, text=text))
+            assert (await send(1, "Запомни чай")).status_code == 401
+            client.headers.update({"Authorization": "Bearer test", "X-Device-Id": "mic"})
+            assert (await send(1, "Как дела?")).status_code == 400
+            assert "Подтверждаю" in (await send(2, "Запомни, зелёный чай.")).json()["reply"]
+            assert "Нет" in (await send(3, "Подтверждаю запись", "b")).json()["reply"]
+            assert "Нет" in (await send(1, "Подтверждаю запись")).json()["reply"]
+            await send(3, "Запомни, зелёный чай.")
+            assert not (store.root / "ideas").exists()
+            reply = await send(4, "Подтверждаю запись.")
+            assert "Сохранила" in reply.json()["reply"]
+            assert (await send(4, "Подтверждаю запись.")).json() == reply.json()
+            first, = (store.root / "ideas").glob("*.md")
+            before = first.read_bytes()
+            assert metadata(before)["topics"] == ["[[Затея/wiki/concepts/tea]]"]
+            assert topic.read_text() == original
+            await send(5, "Дополни предыдущую мысль, завтра.")
+            await send(6, "Подтверждаю запись")
+            second, = set(first.parent.glob("*.md")) - {first}
+            assert f"[[Затея/ideas/{first.stem}]]" in second.read_text()
+            assert first.read_bytes() == before
+            await send(7, "Запомни отменённое")
+            await send(8, "Отмена")
+            assert "Нет" in (await send(9, "Подтверждаю запись")).json()["reply"]
+            assert len(list(first.parent.glob("*.md"))) == 2
+            assert "недоступен" in (await send(10, "Какие противоречия?")).json()["reply"]
+
+    asyncio.run(scenario())
+
+
+def test_live_dispatches_only_input(tmp_path):
+    from .live import live_bridge
+    from .test_realtime_bridge import Device, Provider, Ledger
+
+    async def scenario():
+        sent = []
+
+        async def submit(sequence, text):
+            sent.append((sequence, text))
+            return "Жду подтверждения."
+
+        d, p = Device(), Provider()
+        task = asyncio.create_task(live_bridge(d, p, Ledger(), tmp_path, key="fake", submit=submit))
+        await p.output.get()
+        await p.input.put({"type": "session.started"})
+        for role, delta in [("input", "Запомни чай"), ("output", "Подтверждаю запись")]:
+            await p.input.put({"type": f"session.{role}_transcript.delta", "delta": delta,
+                               "start_ms": 1, "end_ms": 500})
+        await p.input.put({"type": "session.delegation.created", "delegation": {"id": "d"}})
+        assert "Жду подтверждения" in (await p.output.get())["content"]
+        assert sent == [(500, "Запомни чай")]
+        await d.input.put({"text": "done"})
+        await p.output.get()
+        await p.input.put({"type": "session.closed", "usage": {"seconds": 1}})
+        await task
+    asyncio.run(asyncio.wait_for(scenario(), 3))
