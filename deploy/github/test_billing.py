@@ -35,3 +35,24 @@ def test_no_guessing_or_silent_zero():
     assert not report["matched"]
     assert report["errors"]["costs"] == 403
     assert "costs" not in report
+
+
+def test_usage_tier_preserves_key_scope_and_falls_back():
+    def read(path, query):
+        if path.endswith("api_keys"):
+            return {"data": []}
+        if path.endswith("costs"):
+            assert "service_tier" not in query["group_by"]
+            return {"data": []}
+        assert query["group_by"][:3] == ["project_id", "api_key_id", "model"]
+        item = {"project_id": "proj"}
+        if "service_tier" in query["group_by"]:
+            if reject:
+                raise billing.Unavailable(400)
+            item["service_tier"] = "example"
+        return {"data": [{"start_time": 10, "results": [item]}]}
+
+    for reject in (False, True):
+        report = billing.collect(read, "proj", "unused", 1, 100)
+        assert ("service_tier" in report["usage_groups"]) == (not reject)
+        assert report["usage"][0].get("service_tier") == (None if reject else "example")

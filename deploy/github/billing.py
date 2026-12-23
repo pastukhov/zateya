@@ -58,7 +58,7 @@ def buckets(read, path, query, project, identity):
                     continue
                 kid = item.get("api_key_id")
                 row = dict(day=bucket["start_time"], ours=(kid == identity if kid and identity else None))
-                for field in ("line_item", "model", "input_tokens", "input_cached_tokens",
+                for field in ("line_item", "model", "service_tier", "input_tokens", "input_cached_tokens",
                               "output_tokens", "num_model_requests", "amount", "list_amount"):
                     if field in item:
                         row[field] = item[field]
@@ -78,7 +78,11 @@ def collect(read, project, key, start, end):
         identity = None
     report["matched"] = bool(identity)
     for name, endpoint, group in (("costs", "costs", "line_item"), ("usage", "usage/completions", "model")):
-        for groups in (["project_id", "api_key_id", group], ["project_id", group], ["project_id"]):
+        keyed = ["project_id", "api_key_id", group]
+        options = [keyed, ["project_id", group], ["project_id"]]
+        if name == "usage":
+            options.insert(0, [*keyed, "service_tier"])
+        for groups in options:
             query = dict(start_time=start, end_time=end, bucket_width="1d",
                          project_ids=[project], group_by=groups, limit=7)
             try:
