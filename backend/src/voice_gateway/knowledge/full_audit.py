@@ -135,8 +135,8 @@ def _parallel(items, operation, progress):
 
 def _save(client, state, report):
     # Publish a complete snapshot only after the final source check.
-    with client.budget._transaction():
-        db = client.budget.db
+    with client.cache._transaction():
+        db = client.cache.db
         for table, rows in (('audit_claims', report['claims']), ('audit_decisions', report['assessments'])):
             db.execute(f'CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, record TEXT NOT NULL)')
             db.execute(f'DELETE FROM {table}')
@@ -155,8 +155,6 @@ def run(vault, state, *, execute=False, key=None, transport=None):
     if not execute:
         return dict(stats, stage='preview')
 
-    if transport is None and not (state / 'semantic.sqlite').is_file():
-        raise ValueError('missing_ledger')
     with Client(vault, state, key, transport) as client, _directory(vault, ()) as root:
         def progress(done, total):
             stats.update(done=done, total=total, **client.snapshot())
@@ -215,8 +213,8 @@ def run(vault, state, *, execute=False, key=None, transport=None):
             _save(client, state, dict(summary=stats, claims=records, assessments=results))
         except Exception as exc:
             reason = str(exc) if isinstance(exc, ValueError) else ''
-            allowed = {'request_failed', 'usage_unknown', 'estimate_exceeded', 'incomplete_response',
-                       'invalid_response', 'invalid_cached_response', 'budget_exhausted', 'changed_source'}
+            allowed = {'request_failed', 'incomplete_response',
+                       'invalid_response', 'invalid_cached_response', 'changed_source'}
             stats.update(stop_reason=reason if reason in allowed else 'audit_failed', **client.snapshot())
         _write(state / 'audit-progress.json', stats)
         return stats
@@ -230,7 +228,7 @@ def main():
         stats = run(Path('/vault'), Path('/data/index'), execute=args.execute,
                     key=os.environ.pop('ZATEYA_AUDIT_OPENAI_KEY', None))
     except Exception as exc:
-        known = {'missing_ledger', 'missing_audit_key', 'audit_state_unavailable', 'missing_index', 'wrong_index',
+        known = {'missing_audit_key', 'audit_state_unavailable', 'missing_index', 'wrong_index',
                  'index_not_ready', 'truncated_index', 'changed_source', 'empty_index'}
         stats = dict(stop_reason=str(exc) if str(exc) in known else 'audit_unavailable')
     print(json.dumps(stats))

@@ -3,15 +3,8 @@ import base64
 
 import pytest
 
-from .live import live_bridge, Transcript, voice_cost, luna_cost
+from .live import live_bridge, Transcript
 from .test_realtime_bridge import Device, Provider, Ledger
-
-
-def test_usage():
-    assert voice_cost(0) == 12500
-    assert voice_cost(61) == 50834
-    assert luna_cost({"input_tokens": 1000, "output_tokens": 100}) == 175
-    assert luna_cost({}) is None
 
 
 def test_overlapping_transcripts():
@@ -44,14 +37,14 @@ def test_simultaneous_pcm_and_final_usage(tmp_path):
         await p.input.put({"type": "session.usage.updated", "usage": {"seconds": 12}})
         await d.input.put({"text": "done"})
         assert (await p.output.get())["type"] == "session.close"
-        assert not ledger.settled
+        assert not ledger.events
         await p.input.put({"type": "session.closed", "usage": {"seconds": 18}})
         await task
-        assert ledger.settled == [(1, 15000)]
+        assert ledger.events == [("live", {"seconds": 18})]
     asyncio.run(asyncio.wait_for(scenario(), 2))
 
 
-def test_incomplete_close_does_not_restart_or_bill_as_zero(tmp_path):
+def test_incomplete_close_is_reported_without_restart(tmp_path):
     async def scenario():
         d, p, ledger = Device(), Provider(), Ledger()
         await p.input.put({"type": "session.started"})
@@ -66,16 +59,8 @@ def test_incomplete_close_does_not_restart_or_bill_as_zero(tmp_path):
 
         p.recv = receive
         await live_bridge(d, p, ledger, tmp_path, key="fake")
-        assert ledger.reserved == [50000] and not ledger.settled
+        assert ledger.events == [("live", None)]
     asyncio.run(asyncio.wait_for(scenario(), 2))
-
-
-def test_no_budget_no_start(tmp_path):
-    p, ledger = Provider(), Ledger()
-    ledger.reserve = lambda amount: (None, "budget_exhausted")
-    with pytest.raises(ValueError):
-        asyncio.run(live_bridge(Device(), p, ledger, tmp_path, key="fake"))
-    assert p.output.empty()
 
 
 def test_stop_during_lookup(tmp_path, monkeypatch):
@@ -105,7 +90,7 @@ def test_stop_during_lookup(tmp_path, monkeypatch):
             pass
         await p.input.put({"type": "session.closed", "usage": {"seconds": 1}})
         await task
-        assert stopped.is_set() and ledger.settled == [(1, 12500)]
+        assert stopped.is_set() and ledger.events == [("live", {"seconds": 1})]
     asyncio.run(asyncio.wait_for(scenario(), 2))
 
 

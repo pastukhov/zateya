@@ -93,7 +93,7 @@ def test_no_automatic_paid_retry(live):
         run(lambda req: httpx.Response(502))
     again = run()
     assert again['requests'] == 0 and again['seen']['failed'] == 1
-    assert again['budget']['reserved_micro_usd'] > 0
+    assert 'budget' not in again
     assert run(retry=True)['questions'] == 1
 
 

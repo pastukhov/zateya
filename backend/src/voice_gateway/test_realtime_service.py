@@ -1,4 +1,4 @@
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -23,13 +23,13 @@ def stubs(monkeypatch):
         opened.append((url, options))
         yield object()
 
-    async def exchange(socket, provider, budget, vault, *, history=(), remember=None, semantic=None):
+    async def exchange(socket, provider, stats, vault, *, history=(), remember=None, semantic=None):
         await socket.send_text("ready")
         assert await socket.receive_bytes() == bytes(960)
 
     monkeypatch.setattr(service, "authorize", auth)
     monkeypatch.setattr(service, "connect", connect)
-    monkeypatch.setattr(service, "shared_budget", lambda _: nullcontext(Mock()))
+    monkeypatch.setattr(service, "ModelUsage", Mock())
     monkeypatch.setattr(service, "bridge", exchange)
     return auth, opened
 
@@ -64,10 +64,10 @@ def test_audio_test_denies_unauthorized_devices(stubs):
         assert not opened
 
 
-def test_audio_test_echo_and_drain_without_provider_or_budget(stubs, monkeypatch):
+def test_audio_test_echo_and_drain_without_provider_or_stats(stubs, monkeypatch):
     auth, opened = stubs
-    budget = Mock(side_effect=AssertionError("Audio test opened ledger"))
-    monkeypatch.setattr(service, "shared_budget", budget)
+    stats = Mock(side_effect=AssertionError("Audio test opened ledger"))
+    monkeypatch.setattr(service, "ModelUsage", stats)
     auth.return_value = True
     with TestClient(service.create_app(None)) as client:
         with client.websocket_connect(AUDIO_TEST_PATH, headers=HEADERS) as socket:
@@ -84,7 +84,7 @@ def test_audio_test_echo_and_drain_without_provider_or_budget(stubs, monkeypatch
             assert socket.receive_text() == "done"
             assert socket.receive()["type"] == "websocket.close"
     auth.assert_awaited_once_with("recorder", "Bearer synthetic")
-    budget.assert_not_called()
+    stats.assert_not_called()
     assert not opened
 
 
@@ -247,7 +247,7 @@ def test_realtime_memory_isolated_by_authorized_device_and_app(stubs, monkeypatc
 
     observations = []
 
-    async def exchange(socket, provider, budget, vault, *, history, remember, semantic=None):
+    async def exchange(socket, provider, stats, vault, *, history, remember, semantic=None):
         device = socket.headers["x-device-id"]
         observations.append((device, history))
         remember(DialogTurn("question " + device, "answer " + device, ("route.md",)))
@@ -275,15 +275,6 @@ def test_realtime_memory_isolated_by_authorized_device_and_app(stubs, monkeypatc
     ]
 
 
-def test_realtime_fails_closed_without_ledger(stubs, monkeypatch, tmp_path):
-    _, opened = stubs
-    monkeypatch.setattr(service, "shared_budget", Mock(side_effect=ValueError("private")))
-    with TestClient(service.create_app("synthetic")) as client:
-        with client.websocket_connect(PATH, headers=HEADERS) as socket:
-            assert socket.receive_text() == "error"
-        assert not opened
-
-
 def test_realtime_peer_disconnect_never_sends_after_disconnect(stubs, monkeypatch, caplog):
     import asyncio
     import json
@@ -307,9 +298,6 @@ def test_realtime_peer_disconnect_never_sends_after_disconnect(stubs, monkeypatc
 
     monkeypatch.setattr(service, "bridge", bridge)
     monkeypatch.setattr(service, "connect", connect)
-    monkeypatch.setattr(service, "shared_budget",
-                        lambda _: nullcontext(Mock(expired=Mock(return_value=False))))
-
     async def scenario():
         sent = []
         disconnected = False
@@ -379,23 +367,23 @@ def test_standby_wake_boundary(stubs, monkeypatch):
     _, opened = stubs
     detector = Mock(feed=Mock(return_value=True))
     monkeypatch.setattr(service, "WakeDetector", Mock(return_value=detector))
-    budget = Mock(side_effect=lambda _: nullcontext(Mock()))
-    monkeypatch.setattr(service, "shared_budget", budget)
+    stats = Mock()
+    monkeypatch.setattr(service, "ModelUsage", stats)
     with TestClient(service.create_app("synthetic")) as client:
         with client.websocket_connect(PATH, headers=WAKE_HEADERS) as socket:
             assert socket.receive_text() == "standby"
-            budget.assert_not_called()
+            stats.assert_not_called()
             assert not opened
             for _ in range(5):
                 socket.send_bytes(b"\x05" * 640)
             assert socket.receive_text() == "wake"
             detector.feed.assert_called_once_with(b"\x05" * 3200)
-            budget.assert_not_called()
+            stats.assert_not_called()
             assert not opened
             socket.send_bytes(b"\x07" * 640)
             socket.send_text("paused")
             assert socket.receive_text() == "ready"
-            budget.assert_called_once()
+            stats.assert_called_once()
             assert len(opened) == 1
             socket.send_bytes(bytes(960))
             assert socket.receive_text() == "done"
@@ -405,14 +393,14 @@ def test_standby_session_expires_without_cloud(stubs, monkeypatch):
     _, opened = stubs
     monkeypatch.setattr(service, "WakeDetector", Mock())
     monkeypatch.setattr(service, "STANDBY_SECONDS", 0.02)
-    budget = Mock(side_effect=AssertionError("standby opened ledger"))
-    monkeypatch.setattr(service, "shared_budget", budget)
+    stats = Mock(side_effect=AssertionError("standby opened ledger"))
+    monkeypatch.setattr(service, "ModelUsage", stats)
     with TestClient(service.create_app("synthetic")) as client:
         with client.websocket_connect(PATH, headers=WAKE_HEADERS) as socket:
             assert socket.receive_text() == "standby"
             assert socket.receive_text() == "done"
             assert socket.receive()["type"] == "websocket.close"
-    budget.assert_not_called()
+    stats.assert_not_called()
     assert not opened
 
 
@@ -422,8 +410,8 @@ def test_standby_failures_stay_local(stubs, monkeypatch, failure):
     monkeypatch.setattr(service, "WakeDetector", Mock(return_value=Mock(feed=Mock(return_value=True))))
     monkeypatch.setattr(service, "FRAME_TIMEOUT", 0.05)
     monkeypatch.setattr(service, "PAUSE_TIMEOUT", 0.05)
-    budget = Mock(side_effect=AssertionError("standby opened ledger"))
-    monkeypatch.setattr(service, "shared_budget", budget)
+    stats = Mock(side_effect=AssertionError("standby opened ledger"))
+    monkeypatch.setattr(service, "ModelUsage", stats)
     with TestClient(service.create_app("synthetic")) as client:
         with client.websocket_connect(PATH, headers=WAKE_HEADERS) as socket:
             assert socket.receive_text() == "standby"
@@ -437,7 +425,7 @@ def test_standby_failures_stay_local(stubs, monkeypatch, failure):
                 assert socket.receive_text() == "wake"
             assert socket.receive_text() == "error"
             assert socket.receive()["type"] == "websocket.close"
-    budget.assert_not_called()
+    stats.assert_not_called()
     assert not opened
 
 
@@ -464,7 +452,7 @@ def test_reconnect_after_provider_loss_preserves_device_history(stubs, monkeypat
     _, opened = stubs
     seen = []
 
-    async def exchange(socket, provider, budget, vault, *, history, remember, **kwargs):
+    async def exchange(socket, provider, stats, vault, *, history, remember, **kwargs):
         seen.append(history)
         if not history:
             remember(DialogTurn("первый", "ответ"))
@@ -485,7 +473,7 @@ def test_provider_recovery_is_bounded_and_discards_old_audio(stubs, monkeypatch)
     _, opened = stubs
     samples = []
 
-    async def exchange(socket, provider, budget, vault, **kwargs):
+    async def exchange(socket, provider, stats, vault, **kwargs):
         await socket.send_text("ready")
         samples.append(await socket.receive_bytes())
         raise ConnectionResetError
@@ -506,7 +494,7 @@ def test_provider_recovery_is_bounded_and_discards_old_audio(stubs, monkeypatch)
 def test_live_reconnect_sends_ready_once(stubs, monkeypatch):
     _, opened = stubs
 
-    async def exchange(socket, provider, budget, vault, *, key, **kwargs):
+    async def exchange(socket, provider, stats, vault, *, key, **kwargs):
         assert key == "synthetic"
         await socket.send_text("ready")
         if len(opened) == 1:

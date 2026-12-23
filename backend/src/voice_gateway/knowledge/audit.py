@@ -445,22 +445,13 @@ def main(argv=None, *, transport=None) -> int:
     parser.add_argument('--max-pairs', type=int, action=_StoreOnce)
     parser.add_argument('--openai', action=_StoreOnce, nargs=0)
     parser.add_argument('--model', action=_StoreOnce)
-    parser.add_argument('--input-usd-per-million', action=_StoreOnce)
-    parser.add_argument('--output-usd-per-million', action=_StoreOnce)
-    parser.add_argument('--budget-usd', action=_StoreOnce)
-    parser.add_argument('--expires-at', action=_StoreOnce)
-    parser.add_argument('--budget-db', action=_StoreOnce)
     try:
         args = parser.parse_args(argv)
-        paid_options = (args.model, args.input_usd_per_million, args.output_usd_per_million,
-                        args.budget_usd, args.expires_at, args.budget_db)
         if args.openai:
-            if not all(paid_options):
-                raise ValueError('All OpenAI budget and model options are required')
             from .audit_openai import OpenAIConfig, compare_candidates
-            config = OpenAIConfig.from_args(args, os.environ.get('ZATEYA_AUDIT_OPENAI_KEY'))
+            config = OpenAIConfig(args.model, os.environ.get('ZATEYA_AUDIT_OPENAI_KEY'))
             config.validate()
-        elif any(value is not None for value in paid_options):
+        elif args.model is not None:
             raise ValueError('OpenAI options require --openai')
         max_pairs = 20 if args.max_pairs is None else args.max_pairs
         report = audit(args.vault, args.scope, max_pairs=max_pairs)

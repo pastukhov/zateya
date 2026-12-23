@@ -1,5 +1,4 @@
 import asyncio
-from pathlib import Path
 
 import pytest
 
@@ -15,14 +14,12 @@ def test_realtime_duplex():
     assert report['input_bytes'] == len(pcm) * 2
     assert report['output_bytes'] > 0
     assert report['completed_responses'] == 1
-    assert report['spent_micro_usd'] == 0
+    assert "spent_micro_usd" not in report
 
 
-def test_live_requires_existing_shared_budget(tmp_path):
-    with pytest.raises(ValueError, match='shared budget'):
-        asyncio.run(run_realtime(b'\x00\x00' * 4800, live=True, api_key='dummy',
-                                 ledger_path=tmp_path / 'semantic.sqlite', synthetic_pcm=True))
-    assert not list(tmp_path.iterdir())
+def test_live_requires_explicit_synthetic_pcm():
+    with pytest.raises(ValueError, match='synthetic PCM'):
+        asyncio.run(run_realtime(bytes(9600), live=True, api_key='fixture'))
 
 
 @pytest.mark.parametrize('bad', [b'', b'a', b'\0' * 100])
@@ -31,28 +28,10 @@ def test_bad_pcm(bad):
         asyncio.run(run_realtime(bad))
 
 
-def test_exhausted_budget_prevents_connection(tmp_path):
-    import sqlite3
-    from backend.src.voice_gateway.knowledge.audit_budget import Budget
-    ledger = tmp_path / "semantic.sqlite"
-    with Budget(tmp_path / "vault", ledger, 100_000_000, None) as budget:
-        budget.reserve(100_000_000)
-    with sqlite3.connect(ledger) as db:
-        db.execute("CREATE TABLE audit_imports (source TEXT PRIMARY KEY)")
-        db.executemany("INSERT INTO audit_imports VALUES (?)", [("17419889297",), ("17420819763",)])
-    with pytest.raises(ValueError, match="budget_exhausted"):
-        asyncio.run(run_realtime(bytes(4800), live=True, api_key="fixture",
-                                 ledger_path=ledger, synthetic_pcm=True))
-
-
-def test_zero_usage_after_audio_is_not_a_free_turn():
-    from .realtime import _upper_cost
+def test_incomplete_usage_preserves_known_tokens():
+    from .realtime import _usage_summary
     valid = dict(input_tokens=2, output_tokens=3, total_tokens=5)
-    assert _upper_cost([valid, valid]) == 512
-    for invalid in [None, dict(input_tokens=0, output_tokens=0, total_tokens=0),
-                    dict(input_tokens=1, output_tokens=0, total_tokens=1)]:
-        with pytest.raises(ValueError):
-            _upper_cost([valid, invalid])
+    assert _usage_summary([valid, None]) == dict(input_tokens=2, output_tokens=3, unknown_usage_requests=1)
 
 
 def test_no_success_when_second_response_is_silent(monkeypatch):
@@ -74,7 +53,7 @@ def test_duplex_with_synthetic_decision():
     report = asyncio.run(run_realtime(bytes(9600), retrieval=True))
     assert report["interrupted"] and report["duplex"]
     assert report["completed_responses"] == 1
-    assert report["spent_micro_usd"] == 0
+    assert "spent_micro_usd" not in report
     evidence = report["retrieval"]
     assert evidence["citation_verified"]
     assert any(item["path"] == "Встреча.md" and item["quote"] == "Решили провести встречу в пятницу."

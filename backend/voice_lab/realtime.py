@@ -2,7 +2,7 @@
 
 import asyncio
 import base64
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import secrets
@@ -10,14 +10,11 @@ import time
 import tempfile
 from types import SimpleNamespace
 
-from backend.src.voice_gateway.realtime_budget import shared_budget as _shared_budget
 
 MODEL = 'gpt-realtime-2.1'
 RATE = 24000
 MAX_INPUT = RATE * 2 * 60
 CHUNK = 1920
-# Two responses, using the model's entire context/output limits at audio rates.
-RESERVATION = 2 * (128000 * 32 + 32000 * 64)
 
 
 def _pcm(data):
@@ -275,81 +272,57 @@ async def _virtual_client(ws, pcm):
         pass
 
 
-async def run_realtime(pcm: bytes, *, live=False, api_key=None, ledger_path=None,
+async def run_realtime(pcm: bytes, *, live=False, api_key=None,
                        synthetic_pcm=False, retrieval=False):
-    """Run isolated loopback duplex test; live requires approved synthetic fixtures and ledger."""
+    """Run isolated loopback duplex test; live requires approved synthetic fixtures."""
     _pcm(pcm)
     if live and retrieval:
         raise ValueError("Synthetic retrieval is available only in the emulator")
     if live and (not api_key or not synthetic_pcm):
         raise ValueError('Live requires an explicit key and synthetic PCM confirmation')
-    budget_context = _shared_budget(ledger_path) if live else nullcontext()
-    with budget_context as budget:
-        report = dict(mode='live' if live else 'emulator', input_bytes=0, output_bytes=0,
-                      interrupted=False, duplex=False, completed_responses=0,
-                      spent_micro_usd=0, _usage=[])
-        reservation = None
-        if budget and budget.snapshot()['remaining_micro_usd'] < RESERVATION:
-            raise ValueError('budget_exhausted')
-        from websockets.asyncio.server import serve
-        from websockets.asyncio.client import connect
-
-        claimed = False
-
-        token = secrets.token_urlsafe(24)
-        outcome = asyncio.get_running_loop().create_future()
-
-        async def handler(ws):
-            nonlocal claimed, reservation
-            if ws.request.path != '/' + token or claimed:
-                await ws.close(code=1008)
-                return
-            claimed = True
-            try:
-                async with _provider(live, api_key, connect, retrieval) as provider:
-                    # Reserve once, after handshake but before the first billable audio.
-                    if budget:
-                        reservation, stop = budget.reserve(RESERVATION)
-                        if stop:
-                            raise ValueError(stop)
-                    await _bridge(ws, provider, pcm, report)
-                outcome.set_result(None)
-            except Exception:
-                outcome.set_result('Realtime session failed')
-                await ws.close(code=1011)
-
-        started = time.monotonic()
-        async with asyncio.timeout(90):
-            async with serve(handler, '127.0.0.1', 0, max_size=MAX_INPUT) as server:
-                port = server.sockets[0].getsockname()[1]
-                async with connect(f'ws://127.0.0.1:{port}/{token}', proxy=None) as ws:
-                    await _virtual_client(ws, pcm)
-                if await outcome:
-                    raise RuntimeError('Realtime session failed')
-        if retrieval and not report.get('retrieval', {}).get('citation_verified'):
-            raise RuntimeError("Synthetic retrieval did not complete")
-        report['elapsed_ms'] = round((time.monotonic() - started) * 1000)
-        usage = report.pop('_usage')
-        if budget:
-            actual = _upper_cost(usage)
-            report['input_tokens'] = sum(item['input_tokens'] for item in usage)
-            report['output_tokens'] = sum(item['output_tokens'] for item in usage)
-            budget.settle(reservation, actual)
-            report['spent_micro_usd'] = actual
-        return report
+    report = dict(mode='live' if live else 'emulator', input_bytes=0, output_bytes=0,
+                  interrupted=False, duplex=False, completed_responses=0,
+                  _usage=[])
+    from websockets.asyncio.server import serve
+    from websockets.asyncio.client import connect
+    claimed = False
+    token = secrets.token_urlsafe(24)
+    outcome = asyncio.get_running_loop().create_future()
+    async def handler(ws):
+        nonlocal claimed
+        if ws.request.path != '/' + token or claimed:
+            await ws.close(code=1008)
+            return
+        claimed = True
+        try:
+            async with _provider(live, api_key, connect, retrieval) as provider:
+                await _bridge(ws, provider, pcm, report)
+            outcome.set_result(None)
+        except Exception:
+            outcome.set_result('Realtime session failed')
+            await ws.close(code=1011)
+    started = time.monotonic()
+    async with asyncio.timeout(90):
+        async with serve(handler, '127.0.0.1', 0, max_size=MAX_INPUT) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with connect(f'ws://127.0.0.1:{port}/{token}', proxy=None) as ws:
+                await _virtual_client(ws, pcm)
+            if await outcome:
+                raise RuntimeError('Realtime session failed')
+    if retrieval and not report.get('retrieval', {}).get('citation_verified'):
+        raise RuntimeError("Synthetic retrieval did not complete")
+    report['elapsed_ms'] = round((time.monotonic() - started) * 1000)
+    usage = report.pop('_usage')
+    if live:
+        report.update(_usage_summary(usage))
+    return report
 
 
-def _upper_cost(usage):
-    if len(usage) != 2 or any(
-        not isinstance(item, dict) or any(
-            type(item.get(key)) is not int or item[key] <= 0
-            for key in ('input_tokens', 'output_tokens', 'total_tokens'))
-        or item['input_tokens'] + item['output_tokens'] != item['total_tokens']
-        for item in usage
-    ):
-        raise ValueError('Usage uncertain; reservation retained')
-    # Charge all tokens at the upper audio rates, including cached and text tokens.
-    actual = sum(item['input_tokens'] * 32 + item['output_tokens'] * 64 for item in usage)
-    if actual > RESERVATION:
-        raise ValueError('Usage exceeds reservation')
-    return actual
+def _usage_summary(usage):
+    valid = [item for item in usage if isinstance(item, dict)
+             and all(type(item.get(k)) is int and item[k] > 0
+                     for k in ('input_tokens', 'output_tokens', 'total_tokens'))
+             and item['input_tokens'] + item['output_tokens'] == item['total_tokens']]
+    return dict(input_tokens=sum(item['input_tokens'] for item in valid),
+                output_tokens=sum(item['output_tokens'] for item in valid),
+                unknown_usage_requests=len(usage) - len(valid))

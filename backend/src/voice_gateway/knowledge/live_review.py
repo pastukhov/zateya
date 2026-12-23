@@ -96,10 +96,10 @@ def _questions(db, texts):
 
 def cycle(vault, state, key, *, transport=None, retry=False):
     if not (state / 'semantic.sqlite').is_file():
-        raise ValueError('missing_ledger')
+        raise ValueError('missing_audit_state')
     exchange = Exchange()
     with Client(vault, state, key, transport) as client:
-        db = client.budget.db
+        db = client.cache.db
         db.execute('SELECT id FROM audit_claims LIMIT 1')
         db.execute('''CREATE TABLE IF NOT EXISTS live_seen(
             path TEXT PRIMARY KEY, sha TEXT NOT NULL, status TEXT NOT NULL)''')
@@ -121,7 +121,7 @@ def cycle(vault, state, key, *, transport=None, retry=False):
                 texts[path] = text
         seen = dict(db.execute('SELECT path,status FROM live_seen'))
         if not seen and texts:
-            with client.budget._transaction():
+            with client.cache._transaction():
                 db.executemany("INSERT INTO live_seen VALUES(?,?,'baseline')",
                                [(p, docs[p].sha256) for p in texts])
             seen = dict.fromkeys(texts, 'baseline')
@@ -142,7 +142,7 @@ def cycle(vault, state, key, *, transport=None, retry=False):
                 verify = {path} | {c['path'] for item in items for c in item['citations']}
                 if any(_read(vault, p) != texts[p] for p in verify):
                     raise ValueError('changed_source')
-                with client.budget._transaction():
+                with client.cache._transaction():
                     db.executemany('INSERT INTO live_claims VALUES(?)',
                                    [(json.dumps(c, ensure_ascii=False),) for c in claims])
                     reviews = sync(db, [(item, 'open', item['reason']) for item in items])
@@ -152,15 +152,14 @@ def cycle(vault, state, key, *, transport=None, retry=False):
             except Exception:
                 db.execute("UPDATE live_seen SET status='failed' WHERE path=?", (path,))
                 raise
-            # Reopen the ledger between documents and deliver pending decisions.
+            # Reopen the cache between documents and deliver pending decisions.
             break
         questions = list(_questions(db, texts))
         exchange.offer(questions)
         seen = dict(db.execute('SELECT path,status FROM live_seen'))
         counts = Counter(seen.values())
         return dict(documents=len(texts), seen=dict(counts), questions=len(questions),
-                    requests=client.requests, pending=sum(p not in seen for p in texts),
-                    budget=client.budget.snapshot())
+                    pending=sum(p not in seen for p in texts), **client.snapshot())
 
 
 def review_loop(key, stop, retry_failed=False):
@@ -171,8 +170,8 @@ def review_loop(key, stop, retry_failed=False):
         except Exception as exc:
             code = str(exc) if isinstance(exc, ValueError) else ''
             status = dict(error=code if code in {
-                'missing_ledger', 'missing_audit_key', 'index_not_ready', 'changed_source',
-                'audit_state_unavailable', 'budget_exhausted', 'request_failed',
+                'missing_audit_state', 'missing_audit_key', 'index_not_ready', 'changed_source',
+                'audit_state_unavailable', 'request_failed',
                 'invalid_response', 'incomplete_response', 'truncated_index'} else 'unavailable')
         status['finished'] = time.time()
         print(json.dumps(status), flush=True)

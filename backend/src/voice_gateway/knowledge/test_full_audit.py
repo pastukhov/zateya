@@ -57,7 +57,10 @@ def test_audit_repeat_change_delete(scenario):
         assert citation['link'].startswith('obsidian://')
     again = execute()
     assert again['requests'] == 0 and again['cached'] == 4
-    assert first['budget'] == again['budget']
+    assert first['input_tokens'] == 800 and again['input_tokens'] == 0
+    assert 'budget' not in first
+    with sqlite3.connect(state / 'model-usage.sqlite') as db:
+        assert db.execute('SELECT sum(responses) FROM usage').fetchone() == (4,)
     (folder / 'private-a.md').write_text('Ворота дома заперты.')
     with pytest.raises(ValueError, match='changed_source'):
         execute()

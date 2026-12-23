@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
-from decimal import Decimal
 from itertools import combinations
 import json
 import math
@@ -23,12 +21,7 @@ _QUESTION = 'Найди противоречия в моих заметках'
 _SCOPE = 'notes'
 _MAX_PAIRS = 20
 _POOL_PAIRS = 100
-_BUDGET = Decimal('1.996518')
-_EXPIRES_AT = datetime(2026, 12, 31, tzinfo=timezone.utc)
-_RATES = {
-    'gpt-5.4-mini': (Decimal('0.75'), Decimal('4.5')),
-    'gpt-5.4': (Decimal('2.5'), Decimal('15')),
-}
+_MODELS = ('gpt-5.4-mini', 'gpt-5.4')
 
 
 def _pair_id(pages):
@@ -151,7 +144,7 @@ def _model_report(dataset, candidates, comparison, elapsed_ms):
         status='incomplete' if stop or unprocessed else 'complete',
         stop_reason=stop, elapsed_ms=elapsed_ms, scope_incomplete=comparison['incomplete'],
         requests=comparison['requests'], input_tokens=comparison['input_tokens'],
-        output_tokens=comparison['output_tokens'], estimated_micro_usd=comparison['estimated_micro_usd'],
+        output_tokens=comparison['output_tokens'],
         unknown_usage_requests=comparison['unknown_usage_requests'],
         processed_pairs=len(processed), unprocessed_pairs=sorted(unprocessed),
         exact_citation_pairs=len(exact_pairs), nonexact_citation_pairs=sorted(processed - exact_pairs),
@@ -185,12 +178,10 @@ def _run(configs, *, transport=None):
                     models[config.model] = dict(status='incomplete', stop_reason='comparison_failed',
                                                 elapsed_ms=round((perf_counter() - start) * 1000, 3))
                     report['status'] = 'incomplete'
-                    report['budget'] = None
                     return report
                 models[config.model] = _model_report(
                     DATASETS[name], candidates, comparison, round((perf_counter() - start) * 1000, 3),
                 )
-                report['budget'] = comparison['budget']
                 if models[config.model]['status'] == 'incomplete':
                     report['status'] = 'incomplete'
                     return report
@@ -200,25 +191,18 @@ def _run(configs, *, transport=None):
 def main(argv=None, *, transport=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--live', action='store_true')
-    parser.add_argument('--budget-db', type=Path)
     args = parser.parse_args(argv)
     if args.live:
         if transport is None:
-            parser.error('Paid pilot retired. Use knowledge.full_audit with the shared ledger.')
-        if args.budget_db is None or not args.budget_db.is_absolute():
-            parser.error('--live requires an absolute --budget-db path')
+            parser.error('Paid pilot retired. Use knowledge.full_audit with the shared cache.')
         key = os.environ.get('ZATEYA_AUDIT_OPENAI_KEY')
-        configs = [OpenAIConfig(model, key, *rates, _BUDGET, _EXPIRES_AT, args.budget_db,
-                                numbered_evidence=True)
-                   for model, rates in _RATES.items()]
+        configs = [OpenAIConfig(model, key, numbered_evidence=True) for model in _MODELS]
         try:
             for config in configs:
                 config.validate()
         except ValueError as exc:
             parser.error(str(exc))
     else:
-        if args.budget_db is not None:
-            parser.error('--budget-db requires --live')
         configs = []
     report = _run(configs, transport=transport)
     print(json.dumps(report, ensure_ascii=False))

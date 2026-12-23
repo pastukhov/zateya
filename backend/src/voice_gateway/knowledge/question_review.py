@@ -52,7 +52,7 @@ def review(db, vault, decisions=()):
 def run(state, vault, decisions):
     path = state / 'semantic.sqlite'
     if path.is_symlink() or not path.is_file():
-        raise ValueError('missing ledger')
+        raise ValueError('missing audit state')
     with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True)) as db:
         with db:
             db.execute('BEGIN IMMEDIATE')

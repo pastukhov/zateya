@@ -1,4 +1,4 @@
-"""Private handoff. No ledger, credentials or vault access in this module."""
+"""Private handoff. No audit storage, credentials or vault access in this module."""
 from contextlib import contextmanager
 import json
 import os

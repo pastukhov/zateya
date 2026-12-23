@@ -14,7 +14,7 @@ from starlette.websockets import WebSocketState
 from websockets.asyncio.client import connect
 
 from .live import live_bridge, URL as LIVE_URL
-from .realtime_budget import shared_budget
+from .model_usage import ModelUsage
 from .realtime_bridge import bridge, ProviderLost
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from .dialog_memory import DialogMemory
@@ -363,17 +363,17 @@ def create_app(key, review_loop=None, *, live=False):
                     try:
                         if attempt:
                             await asyncio.sleep(.2 * attempt)
-                        with shared_budget(Path("/data/index/semantic.sqlite")) as budget:
-                            async with connect(
-                                LIVE_URL if live else f"wss://api.openai.com/v1/realtime?model={MODEL}",
-                                additional_headers={"Authorization": f"Bearer {key}"},
-                                proxy=None, open_timeout=6, close_timeout=2, logger=provider_logger,
-                            ) as provider:
-                                exchange = live_bridge if live else bridge
-                                options = {"key": key, "submit": live_submitter(device, authorization)} if live else {}
-                                await exchange(stream, provider, budget, Path("/vault"), **options,
-                                             history=memory.history(device), semantic=vectors,
-                                             remember=lambda turn: memory.remember(device, turn))
+                        stats = ModelUsage()
+                        async with connect(
+                            LIVE_URL if live else f"wss://api.openai.com/v1/realtime?model={MODEL}",
+                            additional_headers={"Authorization": f"Bearer {key}"},
+                            proxy=None, open_timeout=6, close_timeout=2, logger=provider_logger,
+                        ) as provider:
+                            exchange = live_bridge if live else bridge
+                            options = {"key": key, "submit": live_submitter(device, authorization)} if live else {}
+                            await exchange(stream, provider, stats, Path("/vault"), **options,
+                                         history=memory.history(device), semantic=vectors,
+                                         remember=lambda turn: memory.remember(device, turn))
                         break
                     except _Stopped:
                         break
