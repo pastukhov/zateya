@@ -64,7 +64,7 @@ class VaultRetrieval:
                 dirs[:] = [name for name in dirs if name != "Затея"]
             yield folder, dirs, files, descriptor
 
-    def search(self,question,prior=None,*,expanded=False,refine=None):
+    def search(self,question,prior=None,*,expanded=False,refine=None,semantic=None):
         start=time.monotonic(); query=set(terms(question)); old=set(terms((prior or {}).get('question','')))
         prior_paths=set((prior or {}).get('paths',[])[:8])
         statuses = {}
@@ -149,6 +149,23 @@ class VaultRetrieval:
             query = set(terms(question))
             old = set(terms((prior or {}).get('question', '')))
             prior_paths = set((prior or {}).get('paths', [])[:8])
+        # Only voice search uses a semantic ranker. It can see neither
+        # rejected documents nor descriptors from outside the current scan.
+        similarities = {}
+        if semantic and self.exclude_private:
+            samples = {}
+            for path, (_, _, _, title, body, _) in documents.items():
+                start = 0
+                if body.startswith("---\n") and "\n---\n" in body[:8192]:
+                    start = body.index("\n---\n", 4) + 5
+                span = max(0, len(body) - start - 650)
+                positions = sorted({start + span*i//3 for i in range(4)}) if span > 300 else [start]
+                samples[path] = [(pos, title[:100] + "\n" + body[pos:pos+650]) for pos in positions]
+            similarities = semantic(question, samples)
+        filler = set(terms("меня мой моя наши наш мне устроен устроена расскажи пожалуйста подробнее какие покажи напомни"))
+        focus = query - filler
+        spoken = set(terms(question.split(". ", 1)[0])) - filler
+        relevant = set()
         # Correct only unrecognized words to unambiguous nearby indexed terms.
         vocabulary=set().union(*headlines.values()) if headlines else set()
         for word in sorted(query-vocabulary)[:24]:
@@ -182,6 +199,22 @@ class VaultRetrieval:
             direct=12*len(query & headlines[path])+2*len(query & bodies[path])
             score=direct+(.35 if not contextual else 3)*len(old & bodies[path])
             if path in prior_paths:score+=2
+            similarity, _ = similarities.get(path, (0, 0))
+            if refine is not None:
+                exact = focus & bodies[path]
+                top = focus & headlines[path]
+                # Expanded terms improve ranking but cannot on their own turn
+                # unrelated body matches into evidence for a specific subject.
+                anchors = spoken if len(spoken) >= 2 else focus
+                confident = (path in prior_paths or bool(top)
+                             or len(anchors & bodies[path]) >= min(2, max(1, len(anchors)))
+                             or bool(boundary_terms and primary_sequence(record[4]))
+                             or similarity >= (.46 if exact else .50))
+                if not confident:
+                    continue
+                relevant.add(path)
+                if similarity >= .35:
+                    score += 40 * similarity
             if not score:
                 continue
             status = statuses.get(path)
@@ -225,6 +258,8 @@ class VaultRetrieval:
                     related[target]=.5;neighbors+=1
         by_path={item[2]:item for item in candidates}
         for path,score in related.items():
+            if refine is not None and path not in relevant and not (decision_question and votes.get(path)):
+                continue
             record=by_path.get(path,documents[path])
             # Multiple independent drafts pointing to the same decision page
             # outweigh incidental title matches in unrelated notes.
@@ -252,6 +287,10 @@ class VaultRetrieval:
                 return score
             windows=[(relevance(text[i:i+1600]),i,text[i:i+1600]) for i in range(0,len(text),1360)]
             windows.extend((relevance(match[0][:1600]),match.start(),match[0][:1600]) for match in re.finditer(r'(?ms)^#{1,6} [^\n]+\n.*?(?=^#{1,6} |\Z)',text))
+            sim, offset = similarities.get(path, (0, 0))
+            if sim >= .42:
+                excerpt = text[offset:offset+1600]
+                windows.append((relevance(excerpt)+4, offset, excerpt))
             ranked=sorted(windows,key=lambda item:(-item[0],item[1]))
             best=ranked[0][0]
             chosen=[]

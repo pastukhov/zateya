@@ -139,7 +139,7 @@ def _sequence_hints(question, pages):
     return (primary_hints or hints)[:4]
 
 
-def dialog_search(vault, question, prior_search=None):
+def dialog_search(vault, question, prior_search=None, *, semantic=None):
     """Use only the current permitted vault corpus, including contextual queries.
 
     History is a hint, not evidence: previous paths and names are resolved
@@ -173,7 +173,7 @@ def dialog_search(vault, question, prior_search=None):
             query += " " + resolved
         return query, prior if use_prior else None
 
-    result = reader.search(question, prior_search, refine=refine)
+    result = reader.search(question, prior_search, refine=refine, semantic=semantic)
     result["dialog_hints"] = {
         "used_prior_search": use_prior,
         "resolved_term": resolved,

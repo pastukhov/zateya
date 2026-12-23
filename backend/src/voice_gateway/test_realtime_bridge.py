@@ -548,3 +548,24 @@ def test_audio_clock_absorbs_send_latency_and_does_not_burst(tmp_path, monkeypat
         asyncio.run(asyncio.wait_for(scenario(), 3))
     assert "speech_started_during_playback=1" in caplog.text
     assert "phase=answer searches=0 general=1 search_failures=0" in caplog.text
+
+
+def test_correlated_done_before_created_settles_without_replay(tmp_path):
+    async def scenario():
+        device, provider, ledger = Device(), Provider(), Ledger()
+        running = asyncio.create_task(bridge(device, provider, ledger, tmp_path))
+        await provider.input.put({"type": "session.created"})
+        await provider.output.get()
+        await provider.input.put({"type": "session.updated"})
+        assert await device.output.get() == "ready"
+        await provider.input.put({"type": "input_audio_buffer.committed"})
+        options = (await provider.output.get())["response"]
+        assert options.get("metadata")
+        await provider.input.put({"type": "response.done", "response": {
+            "id": "early", "metadata": options["metadata"], "status": "failed",
+            "usage": {"input_tokens": 2, "output_tokens": 0}}})
+        assert await device.output.get() == "listening"
+        assert ledger.settled == [(1, 64)] and provider.output.empty()
+        await device.input.put({"type": "websocket.receive", "text": "done"})
+        await running
+    asyncio.run(asyncio.wait_for(scenario(), 2))

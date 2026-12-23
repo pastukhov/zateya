@@ -13,8 +13,10 @@ from starlette.websockets import WebSocketState
 from websockets.asyncio.client import connect
 
 from .realtime_budget import shared_budget
-from .realtime_bridge import bridge
+from .realtime_bridge import bridge, ProviderLost
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 from .dialog_memory import DialogMemory
+from .dialog_vectors import DialogVectors
 from .tts.marin_profile import MODEL
 from .server_wake import WakeDetector
 
@@ -204,8 +206,45 @@ async def audio_test(ws):
         )
 
 
+class _ResumingSocket:
+    """Consume stale microphone frames only until the replacement session is ready."""
+
+    def __init__(self, socket):
+        self.socket = socket
+        self.drain = asyncio.create_task(self._discard())
+
+    def __getattr__(self, name):
+        return getattr(self.socket, name)
+
+    async def _discard(self):
+        while True:
+            event = await self.socket.receive()
+            if event["type"] == "websocket.disconnect":
+                raise WebSocketDisconnect(event.get("code", 1000))
+            if event.get("text") == "done":
+                return
+
+    async def stop(self):
+        if not self.drain.done():
+            self.drain.cancel()
+            await asyncio.gather(self.drain, return_exceptions=True)
+
+    async def send_text(self, message):
+        if message == "ready":
+            await self.stop()
+            if not self.drain.cancelled():
+                self.drain.result()
+                raise _Stopped()
+        await self.socket.send_text(message)
+
+
+class _Stopped(Exception):
+    pass
+
+
 def create_app(key, review_loop=None):
     memory = DialogMemory()
+    vectors = DialogVectors(key)
 
     async def expire_context():
         while True:
@@ -277,15 +316,36 @@ def create_app(key, review_loop=None):
                 if ws.headers.get("x-zateya-wake") == "1" and not await standby(ws):
                     await finish(ws, "done", 1000)
                     return
-                with shared_budget(Path("/data/index/semantic.sqlite")) as budget:
-                    async with connect(
-                        f"wss://api.openai.com/v1/realtime?model={MODEL}",
-                        additional_headers={"Authorization": f"Bearer {key}"},
-                        proxy=None, open_timeout=10, close_timeout=2, logger=provider_logger,
-                    ) as provider:
-                        await bridge(ws, provider, budget, Path("/vault"),
-                                     history=memory.history(device),
-                                     remember=lambda turn: memory.remember(device, turn))
+                for attempt in range(3):
+                    stream = ws
+                    if attempt:
+                        await ws.send_text("clear")
+                        stream = _ResumingSocket(ws)
+                    try:
+                        if attempt:
+                            await asyncio.sleep(.2 * attempt)
+                        with shared_budget(Path("/data/index/semantic.sqlite")) as budget:
+                            async with connect(
+                                f"wss://api.openai.com/v1/realtime?model={MODEL}",
+                                additional_headers={"Authorization": f"Bearer {key}"},
+                                proxy=None, open_timeout=6, close_timeout=2, logger=provider_logger,
+                            ) as provider:
+                                await bridge(stream, provider, budget, Path("/vault"),
+                                             history=memory.history(device), semantic=vectors,
+                                             remember=lambda turn: memory.remember(device, turn))
+                        break
+                    except _Stopped:
+                        break
+                    except (ProviderLost, ConnectionClosed, OSError, InvalidStatus) as exc:
+                        if isinstance(exc, InvalidStatus) and exc.response.status_code < 500:
+                            raise
+                        if attempt == 2:
+                            raise
+                        audio_test_logger.warning("Realtime reconnect attempt=%d cause=%s",
+                                                  attempt + 1, type(exc).__name__)
+                    finally:
+                        if stream is not ws:
+                            await stream.stop()
             except WebSocketDisconnect:
                 return
             except Exception as exc:

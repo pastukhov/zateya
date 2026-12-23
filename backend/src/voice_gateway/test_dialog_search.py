@@ -128,3 +128,28 @@ def test_explicit_return_overrides_immediately_previous_subject(tmp_path):
     context = prior("Сервер", dialog_search(tmp_path, "Сервер"))
     back = dialog_search(tmp_path, "Вернёмся к книгам. Что там читают? Читательский клуб", context)
     assert [page["path"] for page in back["retrieved_pages"]] == ["books.md"]
+
+
+def test_no_answer_for_unrelated_partial_matches(tmp_path):
+    write(tmp_path, "guide.md", "# Путеводитель\nУ меня есть домашний рецепт.")
+    write(tmp_path, "idea.md", "# Идея\nСервер распознаёт речь.")
+    assert not dialog_search(tmp_path, "А как у меня устроен домашний сервер?")["retrieved_pages"]
+
+
+def test_semantic_only_match_and_private_filter(tmp_path):
+    write(tmp_path, "storage.md", "# Архив\nСнимки дисков каждую ночь.")
+    write(tmp_path, "unrelated.md", "# Лес\nСнимки леса.")
+    write(tmp_path, "secret.md", "---\nprivate: true\n---\n# Скрытое\nПароль")
+    def score(query, docs):
+        assert "secret.md" not in docs
+        return {"storage.md": (.78, 0), "unrelated.md": (.18, 0)}
+    r = dialog_search(tmp_path, "Резервное копирование", semantic=score)
+    assert [p["path"] for p in r["retrieved_pages"]] == ["storage.md"]
+
+
+def test_query_expansion_cannot_admit_an_unrelated_page(tmp_path):
+    write(tmp_path, "guide.md", "# Путеводитель\nДомашний рецепт и инфраструктура города.")
+    write(tmp_path, "old.md", "# Диктофон\nСервер обрабатывает аудио.")
+    r = dialog_search(tmp_path, "Как устроен домашний сервер?. Инфраструктура Docker",
+                      semantic=lambda *_: {"old.md": (.438, 0), "guide.md": (.372, 0)})
+    assert r["retrieved_pages"] == []

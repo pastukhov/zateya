@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 import sqlite3
 import stat
+import uuid
 
 
 MICRO_USD = 1_000_000
@@ -76,6 +77,8 @@ class Budget:
     """One ledger shared by all runs using the same state file."""
 
     def __init__(self, vault, path, limit, expires_at):
+        self.owner = uuid.uuid4().hex
+        self.source = "knowledge"
         self.limit = limit
         self.expires_at = expires_at
         self.db = None
@@ -92,6 +95,8 @@ class Budget:
                     self.db.execute(f'PRAGMA application_id={_APPLICATION_ID}')
                 elif app_id != _APPLICATION_ID:
                     raise ValueError('State file belongs to a different application')
+                self.db.execute('CREATE TABLE IF NOT EXISTS charge_activity ('
+                                'id INTEGER PRIMARY KEY, owner TEXT, started INTEGER NOT NULL, source TEXT NOT NULL)')
                 self.snapshot()
         except (sqlite3.Error, OSError, RuntimeError) as exc:
             self.close()
@@ -102,6 +107,12 @@ class Budget:
 
     def close(self):
         if self.db is not None:
+            try:
+                self.db.execute('UPDATE charge_activity SET owner=NULL WHERE owner=?', (self.owner,))
+            except sqlite3.Error:
+                # A crash or failed cleanup ages out of active status. The
+                # corresponding charges remain in the conservative total.
+                pass
             self.db.close()
 
     def __enter__(self):
@@ -122,12 +133,15 @@ class Budget:
             self.db.commit()
 
     def snapshot(self):
-        spent, reserved = self.db.execute(
+        spent, reserved, active = self.db.execute(
             'SELECT COALESCE(SUM(actual), 0), '
-            'COALESCE(SUM(CASE WHEN actual IS NULL THEN reserved ELSE 0 END), 0) FROM charges'
+            'COALESCE(SUM(CASE WHEN actual IS NULL THEN reserved ELSE 0 END), 0), '
+            'COALESCE(SUM(CASE WHEN actual IS NULL AND owner IS NOT NULL AND started > unixepoch()-600 '
+            'THEN reserved ELSE 0 END), 0) FROM charges LEFT JOIN charge_activity USING(id)'
         ).fetchone()
         return dict(limit_micro_usd=self.limit, spent_micro_usd=spent,
-                    reserved_micro_usd=reserved, remaining_micro_usd=max(0, self.limit - spent - reserved))
+                    reserved_micro_usd=reserved, active_micro_usd=active,
+                    unconfirmed_micro_usd=reserved-active, remaining_micro_usd=max(0, self.limit - spent - reserved))
 
     def expired(self):
         return self.expires_at is not None and datetime.now(timezone.utc) >= self.expires_at
@@ -139,6 +153,8 @@ class Budget:
             if amount > self.snapshot()['remaining_micro_usd']:
                 return None, 'budget_exhausted'
             cursor = self.db.execute('INSERT INTO charges (reserved) VALUES (?)', (amount,))
+            self.db.execute('INSERT INTO charge_activity VALUES (?, ?, unixepoch(), ?)',
+                            (cursor.lastrowid, self.owner, self.source))
             return cursor.lastrowid, None
 
     def settle(self, reservation, actual):
@@ -148,3 +164,4 @@ class Budget:
             )
             if cursor.rowcount != 1:
                 raise ValueError('Invalid budget reservation')
+            self.db.execute('UPDATE charge_activity SET owner=NULL WHERE id=?', (reservation,))
