@@ -61,7 +61,7 @@ async def run(models):
         async def memory():
             return run_audit(root / "audit")
 
-        report = {"mode": "local", "spent_micro_usd": 0, "memory": await attempt(memory)}
+        report = {"mode": "local", "memory": await attempt(memory)}
         audio = None
 
         async def spoken():

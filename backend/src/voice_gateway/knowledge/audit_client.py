@@ -1,6 +1,5 @@
 """Persistent, bounded paid knowledge audit client."""
 from concurrent.futures import Future
-from decimal import Decimal
 import fcntl
 import hashlib
 import json
@@ -12,14 +11,11 @@ from threading import RLock
 
 import httpx
 
-from .audit_budget import Budget, cost_micro_usd
+from .audit_state import AuditState
+from ..model_usage import ModelUsage
 from .audit_openai import _URL, _unique_object, _usage
 
-_MODELS = {
-    'gpt-5.4-mini': (Decimal('0.75'), Decimal('4.5'), 8192),
-    'gpt-5.4': (Decimal('2.5'), Decimal('15'), 2048),
-}
-_HISTORIC = {'17419889297': 3482, '17420819763': 173669}
+_MODELS = {'gpt-5.4-mini': 8192, 'gpt-5.4': 2048}
 
 
 def _canonical(value):
@@ -30,11 +26,12 @@ class Client:
     def __init__(self, vault, state, key, transport=None):
         self.vault, self.state, self.key = Path(vault), Path(state), key
         self.transport = transport
+        self.stats = ModelUsage(self.state / 'model-usage.sqlite')
         self.lock = RLock()
         self.pending = {}
-        self.requests = self.cached = self.estimated = self.unknown = 0
+        self.requests = self.cached = self.input_tokens = self.output_tokens = self.unknown = 0
         self.stop = None
-        self.budget = self.http = self.file = None
+        self.cache = self.http = self.file = None
 
     def __enter__(self):
         if not isinstance(self.key, str) or not re.fullmatch(r'[!-~]+', self.key):
@@ -44,15 +41,10 @@ class Client:
         try:
             self.file = os.open(self.state / 'semantic.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.budget = Budget(self.vault, self.state / 'semantic.sqlite', 100_000_000, None)
-            with self.budget._transaction():
-                db = self.budget.db
-                db.execute('CREATE TABLE IF NOT EXISTS audit_imports (source TEXT PRIMARY KEY)')
+            self.cache = AuditState(self.vault, self.state / 'semantic.sqlite')
+            with self.cache._transaction():
+                db = self.cache.db
                 db.execute('CREATE TABLE IF NOT EXISTS audit_cache (key TEXT PRIMARY KEY, result TEXT NOT NULL)')
-                for source, amount in _HISTORIC.items():
-                    cursor = db.execute('INSERT OR IGNORE INTO audit_imports VALUES (?)', (source,))
-                    if cursor.rowcount:
-                        db.execute('INSERT INTO charges (reserved, actual) VALUES (?, ?)', (amount, amount))
             self.http = httpx.Client(transport=self.transport, follow_redirects=False, trust_env=False, timeout=120)
             return self
         except (OSError, sqlite3.Error, ValueError):
@@ -62,16 +54,16 @@ class Client:
     def __exit__(self, *_):
         if self.http is not None:
             self.http.close()
-        if self.budget is not None:
-            self.budget.close()
+        if self.cache is not None:
+            self.cache.close()
         if self.file is not None:
             os.close(self.file)
             self.file = None
 
     def snapshot(self):
         with self.lock:
-            return dict(requests=self.requests, cached=self.cached, estimated_micro_usd=self.estimated,
-                        unknown_usage_requests=self.unknown, budget=self.budget.snapshot())
+            return dict(requests=self.requests, cached=self.cached, input_tokens=self.input_tokens,
+                        output_tokens=self.output_tokens, unknown_usage_requests=self.unknown)
 
     def call(self, stage, model, instructions, data, schema, validate):
         if model not in _MODELS:
@@ -80,7 +72,7 @@ class Client:
         with self.lock:
             if self.stop:
                 raise ValueError(self.stop)
-            row = self.budget.db.execute('SELECT result FROM audit_cache WHERE key=?', (identity,)).fetchone()
+            row = self.cache.db.execute('SELECT result FROM audit_cache WHERE key=?', (identity,)).fetchone()
             if row:
                 result = json.loads(row[0])
                 try:
@@ -119,18 +111,14 @@ class Client:
                 del self.pending[identity]
 
     def _request(self, model, instructions, data, schema, validate, identity):
-        input_rate, output_rate, maximum = _MODELS[model]
+        maximum = _MODELS[model]
         body = _canonical(dict(model=model, store=False, service_tier='default',
             instructions=instructions, input=_canonical(data), max_output_tokens=maximum,
             reasoning={'effort': 'low'},
             text={'format': {'type': 'json_schema', 'name': 'knowledge_audit', 'strict': True, 'schema': schema}})).encode()
-        reserved = cost_micro_usd(len(body) + 4096, maximum, input_rate, output_rate)
         with self.lock:
             if self.stop:
                 raise ValueError(self.stop)
-            reservation, stop = self.budget.reserve(reserved)
-            if stop:
-                raise ValueError(stop)
             self.requests += 1
             self.unknown += 1
         try:
@@ -141,15 +129,14 @@ class Client:
         except (httpx.HTTPError, ValueError, RecursionError):
             raise ValueError('request_failed') from None
         usage = _usage(payload, maximum) if isinstance(payload, dict) else None
-        if usage is None or payload.get('service_tier', 'default') != 'default':
-            raise ValueError('usage_unknown')
-        actual = cost_micro_usd(*usage, input_rate, output_rate)
-        with self.lock:
-            self.budget.settle(reservation, actual)
-            self.estimated += actual
-            self.unknown -= 1
-        if actual > reserved:
-            raise ValueError('estimate_exceeded')
+        self.stats.record("knowledge", model, payload["usage"] if usage else None)
+        if usage:
+            with self.lock:
+                self.input_tokens += usage[0]
+                self.output_tokens += usage[1]
+                self.unknown -= 1
+        if not isinstance(payload, dict):
+            raise ValueError('invalid_response')
         if payload.get('status') != 'completed':
             raise ValueError('incomplete_response')
         try:
@@ -168,6 +155,6 @@ class Client:
         except (ValueError, KeyError, TypeError, RecursionError):
             raise ValueError('invalid_response') from None
         with self.lock:
-            with self.budget._transaction():
-                self.budget.db.execute('INSERT INTO audit_cache VALUES (?, ?)', (identity, serialized))
+            with self.cache._transaction():
+                self.cache.db.execute('INSERT INTO audit_cache VALUES (?, ?)', (identity, serialized))
         return result

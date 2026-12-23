@@ -5,7 +5,7 @@ import json
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-from .realtime_bridge import RESERVATION, bridge, response_cost
+from .realtime_bridge import bridge
 from .dialog_memory import DialogTurn
 
 
@@ -38,18 +38,10 @@ class Provider:
 
 class Ledger:
     def __init__(self):
-        self.reserved = []
-        self.settled = []
+        self.events = []
 
-    def expired(self):
-        return False
-
-    def reserve(self, amount):
-        self.reserved.append(amount)
-        return len(self.reserved), None
-
-    def settle(self, reservation, actual):
-        self.settled.append((reservation, actual))
+    def record(self, source, model, usage):
+        self.events.append((source, usage))
 
 
 async def begin_simple_turn(provider, question="Привет."):
@@ -97,7 +89,6 @@ def test_duplex_and_interruption(tmp_path):
         await device.input.put({"type": "websocket.receive", "bytes": b"\0" * 960})
         assert (await provider.output.get())["audio"] == base64.b64encode(b"\0" * 960).decode()
         await begin_simple_turn(provider)
-        assert ledger.reserved == [RESERVATION, RESERVATION]
         await provider.input.put({"type": "response.created", "response": {"id": "r"}})
         await provider.input.put({"type": "response.output_audio.delta", "response_id": "r",
                                   "item_id": "i", "content_index": 0, "delta": base64.b64encode(b"\0" * 1920).decode()})
@@ -112,17 +103,12 @@ def test_duplex_and_interruption(tmp_path):
         await provider.input.put({"type": "response.done", "response": {"id": "r", "status": "cancelled",
                                   "usage": {"input_tokens": 10, "output_tokens": 2}}})
         assert await device.output.get() == "listening"
-        assert ledger.settled == [(1, 576), (2, 448)]
+        assert ledger.events == [("realtime_search", {"input_tokens": 10, "output_tokens": 4}), ("realtime_answer", {"input_tokens": 10, "output_tokens": 2})]
         await device.input.put({"type": "websocket.disconnect"})
         with pytest.raises(WebSocketDisconnect):
             await running
 
     asyncio.run(asyncio.wait_for(scenario(), 2))
-
-
-@pytest.mark.parametrize("usage", [None, {}, {"input_tokens": -1, "output_tokens": 20}])
-def test_missing_usage_retains_full_reservation(usage):
-    assert response_cost(usage) == RESERVATION
 
 
 def test_audio_framing_and_clear_after_response_done(tmp_path):
@@ -149,7 +135,7 @@ def test_audio_framing_and_clear_after_response_done(tmp_path):
         assert await device.output.get() == b"a" * 540 + b"\0" * 420
         assert asyncio.get_running_loop().time() - first >= 0.015
         assert await device.output.get() == "listening"
-        assert ledger.settled == [(1, 576), (2, 448)]
+        assert ledger.events == [("realtime_search", {"input_tokens": 10, "output_tokens": 4}), ("realtime_answer", {"input_tokens": 10, "output_tokens": 2})]
         await provider.input.put({"type": "input_audio_buffer.speech_started"})
         assert await device.output.get() == "clear"
         await device.input.put({"type": "websocket.receive", "text": "played:20"})
@@ -163,7 +149,7 @@ def test_audio_framing_and_clear_after_response_done(tmp_path):
     asyncio.run(asyncio.wait_for(scenario(), 2))
 
 
-def test_read_only_tool_and_budget_boundary(tmp_path, monkeypatch, caplog):
+def test_read_only_tool_and_usage(tmp_path, monkeypatch, caplog):
     import logging
     logger = logging.getLogger("uvicorn.error.realtime")
     monkeypatch.setattr(logger, "handlers", [caplog.handler])
@@ -197,7 +183,6 @@ def test_read_only_tool_and_budget_boundary(tmp_path, monkeypatch, caplog):
         assert 'Утвердили пятницу' in item['output']
         assert 'sha256' not in item['output'] and 'obsidian://' not in item['output']
         assert (await provider.output.get())['response']['tool_choice'] == 'none'
-        assert ledger.reserved == [RESERVATION, RESERVATION]
         await provider.input.put({"type": "response.created", "response": {"id": "spoken"}})
         await device.input.put({"type": "websocket.disconnect"})
         assert (await provider.output.get())['type'] == 'response.cancel'
@@ -206,7 +191,7 @@ def test_read_only_tool_and_budget_boundary(tmp_path, monkeypatch, caplog):
         }})
         with pytest.raises(WebSocketDisconnect):
             await running
-        assert ledger.settled == [(1, 576), (2, 672)]
+        assert ledger.events == [("realtime_search", {"input_tokens": 10, "output_tokens": 4}), ("realtime_answer", {"input_tokens": 11, "output_tokens": 5})]
 
     asyncio.run(asyncio.wait_for(scenario(), 3))
     assert "phase=answer searches=1 general=0 search_failures=0" in caplog.text
@@ -352,8 +337,7 @@ def test_search_can_be_interrupted_before_answer(tmp_path, monkeypatch):
             assert json.loads(item["output"]) == {"error": "Поиск прерван"}
             assert await device.output.get() == "clear"
             assert await device.output.get() == "listening"
-            assert ledger.reserved == [RESERVATION]
-            assert ledger.settled == [(1, 576)]
+            assert ledger.events == [("realtime_search", {"input_tokens": 10, "output_tokens": 4})]
             assert provider.output.empty()
         finally:
             release.set()
@@ -394,7 +378,7 @@ def test_completed_tool_call_racing_vad_is_closed_without_search(tmp_path, monke
         assert json.loads(item["output"]) == {"error": "Поиск прерван"}
         assert await device.output.get() == "listening"
         search.assert_not_called()
-        assert ledger.settled == [(1, 576)]
+        assert ledger.events == [("realtime_search", {"input_tokens": 10, "output_tokens": 4})]
         await device.input.put({"type": "websocket.disconnect"})
         with pytest.raises(WebSocketDisconnect):
             await running
@@ -440,8 +424,7 @@ def test_bad_tool_turn_resumes_without_unverified_answer(tmp_path, status, argum
             item = (await provider.output.get())["item"]
             assert item["call_id"] == str(i) and "error" in json.loads(item["output"])
         assert provider.output.empty() and device.output.empty()
-        assert ledger.settled == [(1, 576)]
-        assert ledger.reserved == [RESERVATION]
+        assert ledger.events == [("realtime_search", {"input_tokens": 10, "output_tokens": 4})]
         assert "reason=" + reason in caplog.text
         assert "private-text" not in caplog.text
         await begin_simple_turn(provider)
@@ -452,39 +435,6 @@ def test_bad_tool_turn_resumes_without_unverified_answer(tmp_path, status, argum
         assert await device.output.get() == "listening"
         await device.input.put({"type": "websocket.receive", "text": "done"})
         await running
-
-    asyncio.run(asyncio.wait_for(scenario(), 2))
-
-
-def test_second_response_requires_budget_reservation(tmp_path):
-    from .realtime_bridge import RealtimeBridgeError
-
-    class LimitedLedger(Ledger):
-        def reserve(self, amount):
-            if self.reserved:
-                return None, "budget_exhausted"
-            return super().reserve(amount)
-
-    async def scenario():
-        device, provider, ledger = Device(), Provider(), LimitedLedger()
-        running = asyncio.create_task(bridge(device, provider, ledger, tmp_path))
-        await provider.input.put({"type": "session.created"})
-        await provider.output.get()
-        await provider.input.put({"type": "session.updated"})
-        assert await device.output.get() == "ready"
-        await provider.input.put({"type": "input_audio_buffer.committed"})
-        await provider.output.get()
-        await provider.input.put({"type": "response.created", "response": {"id": "tool"}})
-        await provider.input.put({"type": "response.done", "response": {
-            "id": "tool", "status": "completed", "usage": {"input_tokens": 10, "output_tokens": 4},
-            "output": [{"type": "function_call", "name": "search_vault", "call_id": "id",
-                        "arguments": json.dumps({"question": "Привет", "simple_chat": True})}],
-        }})
-        assert (await provider.output.get())["item"]["type"] == "function_call_output"
-        with pytest.raises(RealtimeBridgeError, match="Realtime budget unavailable"):
-            await running
-        assert provider.output.empty()
-        assert ledger.settled == [(1, 576)]
 
     asyncio.run(asyncio.wait_for(scenario(), 2))
 
@@ -550,7 +500,7 @@ def test_audio_clock_absorbs_send_latency_and_does_not_burst(tmp_path, monkeypat
     assert "phase=answer searches=0 general=1 search_failures=0" in caplog.text
 
 
-def test_correlated_done_before_created_settles_without_replay(tmp_path):
+def test_correlated_done_before_created_records_without_replay(tmp_path):
     async def scenario():
         device, provider, ledger = Device(), Provider(), Ledger()
         running = asyncio.create_task(bridge(device, provider, ledger, tmp_path))
@@ -565,7 +515,7 @@ def test_correlated_done_before_created_settles_without_replay(tmp_path):
             "id": "early", "metadata": options["metadata"], "status": "failed",
             "usage": {"input_tokens": 2, "output_tokens": 0}}})
         assert await device.output.get() == "listening"
-        assert ledger.settled == [(1, 64)] and provider.output.empty()
+        assert ledger.events == [("realtime_search", {"input_tokens": 2, "output_tokens": 0})] and provider.output.empty()
         await device.input.put({"type": "websocket.receive", "text": "done"})
         await running
     asyncio.run(asyncio.wait_for(scenario(), 2))

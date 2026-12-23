@@ -1,5 +1,4 @@
 """Exercise the synthetic audit pilot with a fake Responses transport."""
-from datetime import datetime, timedelta, timezone
 import json
 from math import comb
 
@@ -7,7 +6,6 @@ import httpx
 import pytest
 
 from . import audit_pilot
-from .audit_budget import Budget
 from .audit_fixtures import DATASETS
 
 
@@ -118,10 +116,9 @@ def scenario(tmp_path, monkeypatch):
         datasets[name] = dict(notes=notes, conflicts=conflicts, changed=changed,
                               implicit=conflicts[0] if conflicts else None)
     monkeypatch.setattr(audit_pilot, 'DATASETS', datasets)
-    monkeypatch.setattr(audit_pilot, '_EXPIRES_AT', datetime.now(timezone.utc) + timedelta(days=1))
     monkeypatch.setenv('ZATEYA_AUDIT_OPENAI_KEY', 'unit-pilot-key')
     db = tmp_path / 'pilot.sqlite3'
-    return datasets, db, ['--live', '--budget-db', str(db)]
+    return datasets, db, ['--live']
 
 
 def _numbered_input(body):
@@ -151,7 +148,7 @@ def _response(excerpts, classification, *, invalid_id=False):
     ))
 
 
-def test_live_models_receive_same_pairs_and_share_budget(scenario, capsys):
+def test_live_models_receive_same_pairs_and_collect_usage(scenario, capsys):
     datasets, db, args = scenario
     inputs = {model: [] for model in ('gpt-5.4-mini', 'gpt-5.4')}
     known = {content.splitlines()[0]: (name, filename) for name, fixture in datasets.items()
@@ -186,8 +183,6 @@ def test_live_models_receive_same_pairs_and_share_budget(scenario, capsys):
     for name in datasets:
         models = report['datasets'][name]['models']
         mini, full = models['gpt-5.4-mini'], models['gpt-5.4']
-        assert mini['estimated_micro_usd'] == mini['requests'] * 165
-        assert full['estimated_micro_usd'] == full['requests'] * 550
         for model in models.values():
             assert model['status'] == 'complete'
             assert model['exact_citation_pairs'] == model['processed_pairs'] == model['requests']
@@ -209,10 +204,7 @@ def test_live_models_receive_same_pairs_and_share_budget(scenario, capsys):
         else:
             assert mini['conflicts']['false_positives'] == [['a.md', 'b.md']]
             assert full['conflicts']['false_positives'] == []
-    assert report['budget']['spent_micro_usd'] == 13 * (165 + 550)
-    assert report['budget']['reserved_micro_usd'] == 0
-    assert report['budget']['limit_micro_usd'] == 1_996_518
-    assert db.is_file()
+    assert not db.exists()
     assert 'unit-pilot-key' not in captured.out
     assert 'Private model response' not in captured.out
     assert 'Общий проект' not in captured.out
@@ -267,43 +259,13 @@ def test_stop_after_first_failure(scenario, capsys, kind):
     if kind == 'timeout':
         assert first['stop_reason'] == 'request_failed'
         assert first['unknown_usage_requests'] == 1
-        assert report['budget']['reserved_micro_usd'] > 0
-        assert report['budget']['spent_micro_usd'] == 0
     else:
         assert first['stop_reason'] == 'invalid_evidence_ids'
-        assert report['budget']['reserved_micro_usd'] == 0
-        assert report['budget']['spent_micro_usd'] == 165
     for text in ('Private server error', 'Private model response', 'Unverifiable evidence ID from model'):
         assert text not in captured.out
 
 
-def test_shared_budget_blocks_later_model(scenario, capsys, tmp_path):
-    _, db, args = scenario
-    # Leave enough for the mini model, but less than the full model's reserve.
-    with Budget(tmp_path / 'other-vault', db, 1_996_518, audit_pilot._EXPIRES_AT) as budget:
-        reservation, stop = budget.reserve(1_982_518)
-        assert stop is None
-        budget.settle(reservation, 1_982_518)
-    models = []
-
-    def handler(request):
-        body = json.loads(request.content)
-        models.append(body['model'])
-        return _response(_numbered_input(body), 'consistent')
-
-    assert audit_pilot.main(args, transport=httpx.MockTransport(handler)) == 1
-    report = json.loads(capsys.readouterr().out)
-    first = report['datasets']['one']['models']
-    assert first['gpt-5.4-mini']['status'] == 'complete'
-    assert first['gpt-5.4']['stop_reason'] == 'budget_exhausted'
-    assert models == ['gpt-5.4-mini'] * 6
-    assert report['budget']['spent_micro_usd'] == 1_982_518 + 6 * 165
-    assert report['budget']['reserved_micro_usd'] == 0
-    assert report['datasets']['two']['models']['gpt-5.4-mini']['status'] == 'not_run'
-
-
-def test_fixed_deadline_and_cli_guardrails(capsys, monkeypatch, tmp_path):
-    assert audit_pilot._EXPIRES_AT == datetime(2026, 12, 31, tzinfo=timezone.utc)
+def test_cli_guardrails(capsys, monkeypatch, tmp_path):
     monkeypatch.delenv('ZATEYA_AUDIT_OPENAI_KEY', raising=False)
     transport = httpx.MockTransport(lambda request: pytest.fail('Unexpected request'))
     for args in (['--live'], ['--live', '--budget-db', 'relative.db'], ['/unused-vault'],
@@ -313,27 +275,3 @@ def test_fixed_deadline_and_cli_guardrails(capsys, monkeypatch, tmp_path):
         assert exc.value.code == 2
         assert not capsys.readouterr().out
     assert not list(tmp_path.iterdir())
-
-
-def test_expired_pilot_never_calls_transport(scenario, capsys, monkeypatch):
-    _, _, args = scenario
-    monkeypatch.setattr(audit_pilot, '_EXPIRES_AT', datetime(2000, 1, 1, tzinfo=timezone.utc))
-    transport = httpx.MockTransport(lambda request: pytest.fail('Unexpected request'))
-    assert audit_pilot.main(args, transport=transport) == 1
-    report = json.loads(capsys.readouterr().out)
-    assert report['status'] == 'incomplete'
-    assert report['datasets']['one']['models']['gpt-5.4-mini']['stop_reason'] == 'expired'
-    assert report['budget']['spent_micro_usd'] == report['budget']['reserved_micro_usd'] == 0
-
-
-def test_unavailable_budget_stops_experiment(scenario, capsys, tmp_path):
-    transport = httpx.MockTransport(lambda request: pytest.fail('Unexpected request'))
-    args = ['--live', '--budget-db', str(tmp_path / 'missing' / 'db.sqlite3')]
-    assert audit_pilot.main(args, transport=transport) == 1
-    captured = capsys.readouterr()
-    report = json.loads(captured.out)
-    assert report['status'] == 'incomplete'
-    assert report['budget'] is None
-    assert report['datasets']['one']['models']['gpt-5.4-mini']['stop_reason'] == 'comparison_failed'
-    assert report['datasets']['one']['models']['gpt-5.4']['status'] == 'not_run'
-    assert str(tmp_path) not in captured.out

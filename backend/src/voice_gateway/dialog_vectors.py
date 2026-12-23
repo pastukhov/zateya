@@ -2,13 +2,12 @@
 import hashlib
 import logging
 import math
-from pathlib import Path
 import threading
 import time
 
 import httpx
 
-from .realtime_budget import shared_budget
+from .model_usage import ModelUsage
 
 MODEL = "text-embedding-3-small"
 DIM = 256
@@ -16,37 +15,21 @@ logger = logging.getLogger("uvicorn.error.realtime")
 
 
 class DialogVectors:
-    def __init__(self, key, *, transport=None, ledger=shared_budget):
+    def __init__(self, key, *, transport=None, stats=None):
         self._key = key
         self._transport = transport
-        self._ledger = ledger
+        self._stats = stats or ModelUsage()
         self._cache = {}
         self._lock = threading.Lock()
         self._retry_after = 0
 
     def _embed(self, texts):
-        # $0.02 per million input tokens. UTF-8 bytes bound BPE token count.
-        upper = sum(len(text.encode()) + 8 for text in texts)
-        with self._ledger(Path("/data/index/semantic.sqlite")) as budget:
-            with httpx.Client(transport=self._transport, trust_env=False, timeout=8) as client:
-                request = client.build_request("POST", "https://api.openai.com/v1/embeddings",
-                    headers={"Authorization": "Bearer " + self._key},
-                    json={"model": MODEL, "input": texts, "dimensions": DIM, "encoding_format": "float"})
-                budget.source = "embeddings"
-                reservation, reason = budget.reserve((upper + 49) // 50)
-                if reason or reservation is None:
-                    raise ValueError("budget unavailable")
-                try:
-                    response = client.send(request)
-                except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
-                    budget.settle(reservation, 0)
-                    raise
-                response.raise_for_status()
-                result = response.json()
-                tokens = result["usage"]["prompt_tokens"]
-                if type(tokens) is not int or tokens <= 0 or tokens > upper:
-                    raise ValueError("invalid usage")
-                budget.settle(reservation, (tokens + 49) // 50)
+        with httpx.Client(transport=self._transport, trust_env=False, timeout=8) as client:
+            response = client.post("https://api.openai.com/v1/embeddings",
+                headers={"Authorization": "Bearer " + self._key},
+                json={"model": MODEL, "input": texts, "dimensions": DIM, "encoding_format": "float"})
+            result = response.raise_for_status().json()
+            self._stats.record("embeddings", MODEL, result.get("usage"))
         vectors = []
         for i, row in enumerate(sorted(result["data"], key=lambda item: item["index"])):
             vector = row["embedding"]

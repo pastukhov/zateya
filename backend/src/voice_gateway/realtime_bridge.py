@@ -1,4 +1,4 @@
-"""Read-only, budgeted Realtime conversation over a pair of WebSockets."""
+"""Read-only Realtime conversation over a pair of WebSockets."""
 import asyncio
 import base64
 import json
@@ -11,8 +11,7 @@ from collections import deque
 from starlette.websockets import WebSocketDisconnect
 
 from .echo_filter import EchoFilter
-from .realtime_budget import metered_cost
-from .tts.marin_profile import STYLE, VOICE
+from .tts.marin_profile import MODEL, STYLE, VOICE
 from .dialog_memory import DialogTurn, MAX_ANSWER_CHARS, MAX_QUESTION_CHARS
 from .dialog_search import dialog_search, known_boundary, skip_notes
 from .dialog_vocabulary import recognition_terms
@@ -20,7 +19,7 @@ from .dialog_vocabulary import recognition_terms
 logger = logging.getLogger("uvicorn.error.realtime")
 
 MAX_OUTPUT_TOKENS = 1024
-RESERVATION = 128000 * 32 + MAX_OUTPUT_TOKENS * 64
+
 FRAME_BYTES = 960
 FRAME_SECONDS = 0.020
 # Includes a short device playback buffer and delay before VAD reports speech.
@@ -98,12 +97,7 @@ class ProviderLost(RealtimeBridgeError):
     """Retry the connection, never the paid turn."""
 
 
-def response_cost(usage):
-    cost = metered_cost(usage)
-    return RESERVATION if cost is None else cost
-
-
-async def bridge(device, provider, budget, vault, *, history=(), remember=None, semantic=None):
+async def bridge(device, provider, stats, vault, *, history=(), remember=None, semantic=None):
     """The device is accepted and provider connected, but neither session is ready."""
     async def send(event_type, **kwargs):
         await provider.send(json.dumps(dict(type=event_type, **kwargs), ensure_ascii=False))
@@ -119,7 +113,6 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None, 
     speech_started_during_playback = 0
     playout_until = 0.0
     sending_pcm = False
-    reservation = None
     request_tag = None
     response_id = None
     interrupted = False
@@ -249,23 +242,15 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None, 
             return response["id"] == response_id
         return request_tag is not None and request_tag == tag
 
-    def account(response):
-        cost = metered_cost(response.get("usage"))
-        if cost is not None:
-            budget.settle(reservation, cost)
-        else:
-            logger.warning("Realtime usage unconfirmed phase=%s", response_phase)
+    async def account(response):
+        await asyncio.to_thread(stats.record, "realtime_" + response_phase, MODEL, response.get("usage"))
 
     async def create_response(*, tools_allowed=True):
         nonlocal request_tag
-        nonlocal reservation, response_id, interrupted, response_phase, current_turn, stage
+        nonlocal response_id, interrupted, response_phase, current_turn, stage
         nonlocal answer_audio_bytes, answer_transcripts, vocabulary
         if tools_allowed and vocabulary is None:
             vocabulary = await asyncio.to_thread(recognition_terms, vault)
-        budget.source = "realtime_search" if tools_allowed else "realtime_answer"
-        reservation, reason = budget.reserve(RESERVATION)
-        if reason or reservation is None:
-            raise RealtimeBridgeError("Realtime budget unavailable")
         response_id = None
         interrupted = False
         request_tag = uuid.uuid4().hex
@@ -353,7 +338,7 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None, 
                 tasks.remove(clear_report)
                 clear_report = None
                 await truncate()
-                if pending_turn and reservation is None:
+                if pending_turn and request_tag is None:
                     pending_turn = False
                     await create_response()
             if device_task in completed:
@@ -363,8 +348,7 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None, 
                 if pcm is not None:
                     if len(pcm) != FRAME_BYTES:
                         raise RealtimeBridgeError("Invalid PCM packet")
-                    if budget.expired():
-                        raise RealtimeBridgeError("Realtime budget expired")
+
                     await send("input_audio_buffer.append", audio=base64.b64encode(echo.filter(pcm)).decode("ascii"))
                     input_frames += 1
                 elif command.startswith("played:"):
@@ -378,7 +362,7 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None, 
                             tasks.remove(clear_report)
                             clear_report = None
                             await truncate()
-                            if pending_turn and reservation is None:
+                            if pending_turn and request_tag is None:
                                 pending_turn = False
                                 await create_response()
                 elif command == "done":
@@ -466,17 +450,17 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None, 
                 speech_active = False
                 last_activity = time.monotonic()
                 stage = "speech_committed"
-                if reservation is None and clear_report is None and search_task is None:
+                if request_tag is None and clear_report is None and search_task is None:
                     await create_response()
                 else:
                     pending_turn = True
             elif kind == "response.created":
-                if reservation is None:
-                    raise ProviderLost("Unreserved response")
+                if request_tag is None:
+                    raise ProviderLost("Unexpected response")
                 response_id = event["response"]["id"]
                 stage = "response_created"
             elif kind == "response.output_audio.delta":
-                if reservation is None or response_id != event.get("response_id"):
+                if request_tag is None or response_id != event.get("response_id"):
                     raise ProviderLost("Unexpected response audio")
                 if response_phase != "answer":
                     raise ProviderLost("Audio before mandatory search")
@@ -503,20 +487,18 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None, 
                     answer_audio_bytes += len(pcm)
                     queue_audio(pcm)
             elif kind == "response.output_audio_transcript.done":
-                if (reservation is not None and response_phase == "answer"
+                if (request_tag is not None and response_phase == "answer"
                         and not interrupted and event.get("response_id") == response_id
                         and isinstance(event.get("transcript"), str)):
                     answer_transcripts.append(event["transcript"][:MAX_ANSWER_CHARS])
             elif kind == "response.done":
                 stage = "response_done"
                 response = event["response"]
-                if reservation is None or not belongs_to_request(response):
+                if request_tag is None or not belongs_to_request(response):
                     stage = "unmatched_completion"
                     raise ProviderLost("Unexpected response completion")
-                stage = "settling"
-                account(response)
-                stage = "response_done"
-                reservation = None
+                request_tag = None
+                await account(response)
                 if (response_phase == "search" and response.get("status") == "completed"
                         and (interrupted or pending_turn)):
                     # A completed tool call may have raced speech_started.
@@ -560,7 +542,7 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None, 
                         except (KeyError, ValueError, TypeError):
                             reason = "invalid_arguments"
                     if reason:
-                        # Usage was settled above. Never synthesize a guess or
+                        # Usage was recorded above. Never synthesize a guess or
                         # automatically bill another attempt for this input.
                         logger.warning("Realtime turn skipped phase=search reason=%s", reason)
                         closed = set()
@@ -631,7 +613,7 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None, 
                 task.cancel()
         # A tap can end playback before response.done. Ask for final usage
         # while the upstream socket still exists, without sending more audio.
-        if reservation is not None and provider_task is not None:
+        if request_tag is not None and provider_task is not None:
             try:
                 async with asyncio.timeout(2):
                     await send("response.cancel")
@@ -642,7 +624,7 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None, 
                         if event["type"] == "response.done":
                             response = event["response"]
                             if belongs_to_request(response):
-                                account(response)
+                                await account(response)
                                 break
                         event = await read_provider()
             except Exception:
@@ -656,4 +638,3 @@ async def bridge(device, provider, budget, vault, *, history=(), remember=None, 
                     outcome, stage, input_frames, output_frames,
                     speech_started_during_playback, echo.suppressed,
                     response_phase or "setup", searches, general, search_failures)
-        # Without a verified response completion the full reservation stays charged.

@@ -1,23 +1,17 @@
-"""Explicit, budget-limited semantic comparison via OpenAI Responses."""
+"""Offline comparison fixtures and shared Responses parsing."""
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from decimal import Decimal
 import json
-from pathlib import Path
 import re
-import sqlite3
 from types import SimpleNamespace
 
 import httpx
 
 from ..answers import resolve_citation
 from .audit import verify_pair_hashes
-from .audit_budget import Budget, budget_micro_usd, cost_micro_usd, positive_decimal
 
 
 _URL = 'https://api.openai.com/v1/responses'
 _MAX_OUTPUT_TOKENS = 1024
-_INPUT_OVERHEAD_TOKENS = 4096
 _REFS = ('A', 'B')
 _CLASSES = ('conflict', 'changed', 'context', 'uncertain', 'consistent')
 _COMPARE_INSTRUCTIONS = (
@@ -65,35 +59,13 @@ _SCHEMA = {
 class OpenAIConfig:
     model: str
     key: str = field(repr=False)
-    input_rate: Decimal
-    output_rate: Decimal
-    budget_usd: Decimal
-    expires_at: datetime
-    budget_db: Path
     numbered_evidence: bool = False
-
-    @classmethod
-    def from_args(cls, args, key):
-        try:
-            expires = datetime.strptime(args.expires_at, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
-            if expires.strftime('%Y-%m-%dT%H:%M:%SZ') != args.expires_at:
-                raise ValueError
-        except (TypeError, ValueError) as exc:
-            raise ValueError('Expiration must use YYYY-MM-DDTHH:MM:SSZ in UTC') from exc
-        return cls(args.model, key, positive_decimal(args.input_usd_per_million),
-                   positive_decimal(args.output_usd_per_million), positive_decimal(args.budget_usd),
-                   expires, Path(args.budget_db or ''))
 
     def validate(self):
         if not self.model or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', self.model):
             raise ValueError('A valid explicit model is required')
         if not self.key or not re.fullmatch(r'[!-~]+', self.key):
             raise ValueError('Set ZATEYA_AUDIT_OPENAI_KEY')
-        if not isinstance(self.expires_at, datetime) or self.expires_at.tzinfo != timezone.utc:
-            raise ValueError('Expiration must be specified in UTC')
-        positive_decimal(self.input_rate)
-        positive_decimal(self.output_rate)
-        budget_micro_usd(self.budget_usd)
 
 
 def _phrases(content):
@@ -234,14 +206,14 @@ def _result(response, pair, evidence=None):
 
 
 def compare_candidates(vault, scope, report, config, *, transport=None):
-    """Compare local candidates and retain uncertain reservations without retries."""
+    """Test comparison on a supplied transport without retries."""
     if transport is None:
-        raise ValueError('Use knowledge.full_audit for paid analysis with the shared ledger')
+        raise ValueError('Use knowledge.full_audit for paid analysis with the shared cache')
     config.validate()
     matches = []
     requests = 0
     known_usage_requests = 0
-    input_tokens = output_tokens = estimated_micro_usd = 0
+    input_tokens = output_tokens = 0
     stop = None
     pairs = report['candidates']
     file_cap = report['coverage']['max_file_bytes']
@@ -249,65 +221,41 @@ def compare_candidates(vault, scope, report, config, *, transport=None):
     def current(pair):
         return verify_pair_hashes(vault, scope, pair, max_file_bytes=file_cap)
 
-    try:
-        with Budget(vault, config.budget_db, budget_micro_usd(config.budget_usd), config.expires_at) as budget:
-            with httpx.Client(transport=transport, follow_redirects=False, trust_env=False, timeout=30.0) as client:
-                for pair in pairs:
-                    if not current(pair):
-                        stop = 'changed_source'
-                        break
-                    evidence = _numbered_evidence(pair) if config.numbered_evidence else None
-                    if evidence is not None and not all(evidence.values()):
-                        stop = 'invalid_evidence_quote'
-                        break
-                    body = _body(pair, config.model, evidence)
-                    reserved = cost_micro_usd(len(body) + _INPUT_OVERHEAD_TOKENS, _MAX_OUTPUT_TOKENS,
-                                              config.input_rate, config.output_rate)
-                    reservation, stop = budget.reserve(reserved)
-                    if stop:
-                        break
-                    if budget.expired():
-                        budget.settle(reservation, 0)
-                        stop = 'expired'
-                        break
-                    requests += 1
-                    try:
-                        response = client.post(_URL, content=body, headers={
-                            'Authorization': f'Bearer {config.key}', 'Content-Type': 'application/json',
-                        })
-                        response.raise_for_status()
-                        payload = response.json(object_pairs_hook=_unique_object)
-                    except (httpx.HTTPError, ValueError, RecursionError):
-                        stop = 'request_failed'
-                        break
-                    usage = _usage(payload) if isinstance(payload, dict) else None
-                    if usage is None or payload.get('service_tier', 'default') != 'default':
-                        stop = 'usage_unknown'
-                        break
-                    try:
-                        actual = cost_micro_usd(*usage, config.input_rate, config.output_rate)
-                    except ValueError:
-                        stop = 'usage_unknown'
-                        break
-                    budget.settle(reservation, actual)
-                    known_usage_requests += 1
-                    input_tokens += usage[0]
-                    output_tokens += usage[1]
-                    estimated_micro_usd += actual
-                    if actual > reserved:
-                        stop = 'estimate_exceeded'
-                        break
-                    assessment, stop = _result(payload, pair, evidence)
-                    if stop:
-                        break
-                    if not current(pair):
-                        stop = 'changed_source'
-                        break
-                    matches.append((pair, assessment))
-            snapshot = budget.snapshot()
-    except (sqlite3.Error, OSError) as exc:
-        raise ValueError('Budget database unavailable; stop the audit') from exc
-
+    with httpx.Client(transport=transport, follow_redirects=False, trust_env=False, timeout=30.0) as client:
+        for pair in pairs:
+            if not current(pair):
+                stop = 'changed_source'
+                break
+            evidence = _numbered_evidence(pair) if config.numbered_evidence else None
+            if evidence is not None and not all(evidence.values()):
+                stop = 'invalid_evidence_quote'
+                break
+            body = _body(pair, config.model, evidence)
+            requests += 1
+            try:
+                response = client.post(_URL, content=body, headers={
+                    'Authorization': f'Bearer {config.key}', 'Content-Type': 'application/json',
+                })
+                response.raise_for_status()
+                payload = response.json(object_pairs_hook=_unique_object)
+            except (httpx.HTTPError, ValueError, RecursionError):
+                stop = 'request_failed'
+                break
+            usage = _usage(payload) if isinstance(payload, dict) else None
+            if usage:
+                known_usage_requests += 1
+                input_tokens += usage[0]
+                output_tokens += usage[1]
+            if not isinstance(payload, dict):
+                stop = 'invalid_response'
+                break
+            assessment, stop = _result(payload, pair, evidence)
+            if stop:
+                break
+            if not current(pair):
+                stop = 'changed_source'
+                break
+            matches.append((pair, assessment))
     verified = [assessment for pair, assessment in matches if current(pair)]
     if len(verified) != len(matches):
         stop = stop or 'changed_source'
@@ -319,5 +267,5 @@ def compare_candidates(vault, scope, report, config, *, transport=None):
                   or any(item['classification'] == 'uncertain' for item in assessments))
     return dict(report, conflicts=conflicts, assessments=assessments, requests=requests,
                 model=config.model, input_tokens=input_tokens, output_tokens=output_tokens,
-                estimated_micro_usd=estimated_micro_usd, unknown_usage_requests=requests - known_usage_requests,
-                unprocessed_pairs=unprocessed, incomplete=incomplete, stop_reason=stop, budget=snapshot)
+                unknown_usage_requests=requests - known_usage_requests,
+                unprocessed_pairs=unprocessed, incomplete=incomplete, stop_reason=stop)

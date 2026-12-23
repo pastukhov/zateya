@@ -1,9 +1,5 @@
-"""Offline Responses and budget integration tests on synthetic Markdown."""
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+"""Offline Responses integration tests on synthetic Markdown."""
 import json
-from multiprocessing import get_context
-from pathlib import Path
 
 import httpx
 import pytest
@@ -20,12 +16,8 @@ def scenario(tmp_path, monkeypatch):
     (scope / 'a.md').write_text('---\ntitle: metadata-secret\n---\nProject Astra has budget 8 rubles.')
     (scope / 'b.md').write_text('Project Astra has budget 12 rubles.')
     monkeypatch.setenv('ZATEYA_AUDIT_OPENAI_KEY', 'unit-test-placeholder')
-    expires = (datetime.now(timezone.utc) + timedelta(days=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
     return vault, [
         str(vault), '--scope', 'ideas', '--openai', '--model', 'test-model',
-        '--input-usd-per-million', '1', '--output-usd-per-million', '1',
-        '--budget-usd', '0.02', '--expires-at', expires,
-        '--budget-db', str(tmp_path / 'state.sqlite3'),
     ]
 
 
@@ -52,12 +44,6 @@ def run(args, capsys, handler):
     captured = capsys.readouterr()
     assert code == 0, captured.err
     return json.loads(captured.out)
-
-
-def set_arg(args, key, value):
-    copy = list(args)
-    copy[copy.index(key) + 1] = str(value)
-    return copy
 
 
 def test_opt_in_and_exact_grounded_citations(scenario, capsys):
@@ -92,24 +78,17 @@ def test_opt_in_and_exact_grounded_citations(scenario, capsys):
     assert report['conflicts'][0]['citations'][0]['path'] == 'ideas/a.md'
     assert 'evidence_id' not in report['conflicts'][0]['citations'][0]
     assert report['requests'] == 1
-    assert report['budget']['spent_micro_usd'] == 300
-    assert report['budget']['reserved_micro_usd'] == 0
     assert report['input_tokens'] == 200
     assert report['output_tokens'] == 100
-    assert report['estimated_micro_usd'] == 300
     assert report['unknown_usage_requests'] == 0
     assert report['model'] == 'test-model'
     again = run(args, capsys, handler)
-    assert again['estimated_micro_usd'] == 300
-    assert again['budget']['spent_micro_usd'] == 600
+    assert again['input_tokens'] == 200
 
 
 def _numbered_run(scenario, handler):
     vault, args = scenario
-    config = OpenAIConfig(
-        'test-model', 'unit-test-placeholder', Decimal('1'), Decimal('1'), Decimal('0.02'),
-        datetime.now(timezone.utc) + timedelta(days=1), Path(args[-1]), numbered_evidence=True,
-    )
+    config = OpenAIConfig('test-model', 'unit-test-placeholder', numbered_evidence=True)
     return compare_candidates(vault, 'ideas', audit(vault, 'ideas'), config,
                               transport=httpx.MockTransport(handler))
 
@@ -147,8 +126,6 @@ def test_numbered_fragments_and_strict_schema(scenario):
     assert [citation['evidence_id'] for citation in citations] == ['A2', 'B2']
     assert [citation['quote'] for citation in citations] == [expected['A']['A2'], expected['B']['B2']]
     assert citations[0]['quote'] in excerpt_a and citations[1]['quote'] in excerpt_b
-    assert report['budget']['spent_micro_usd'] == 300
-    assert report['budget']['reserved_micro_usd'] == 0
 
 
 @pytest.mark.parametrize('citations', [
@@ -166,8 +143,6 @@ def test_numbered_rejects_invalid_ids_without_retry(scenario, citations):
     assert report['requests'] == 1
     assert report['incomplete']
     assert report['conflicts'] == []
-    assert report['budget']['spent_micro_usd'] == 300
-    assert report['budget']['reserved_micro_usd'] == 0
 
 
 @pytest.mark.parametrize('kind, reason', [
@@ -200,7 +175,6 @@ def test_numbered_distinguishes_safe_failures(scenario, kind, reason):
     report = _numbered_run(scenario, handler)
     assert report['stop_reason'] == reason
     assert report['requests'] == 1
-    assert report['budget']['spent_micro_usd'] == 300
     assert report['conflicts'] == []
     assert 'private' not in json.dumps(report)
 
@@ -222,7 +196,8 @@ def test_unconfirmed_or_uncertain_result(scenario, capsys, kind):
     vault, args = scenario
     calls = []
     # Keep a later candidate available even when the first response fails.
-    (vault / 'ideas/z.md').write_text('Project Astra budget is unknown.')
+    if kind not in {'missing_usage', 'tier', 'zero_output', 'overlong_output'}:
+        (vault / 'ideas/z.md').write_text('Project Astra budget is unknown.')
 
     def handler(request):
         calls.append(request)
@@ -255,17 +230,18 @@ def test_unconfirmed_or_uncertain_result(scenario, capsys, kind):
         return httpx.Response(200, json=answer)
 
     report = run(args, capsys, handler)
+    if kind in {'missing_usage', 'tier', 'zero_output', 'overlong_output'}:
+        assert len(report['conflicts']) == 1
+        assert report['unknown_usage_requests'] == int(kind != 'tier')
+        return
     assert report['conflicts'] == []
     assert report['incomplete']
     assert len(calls) == report['requests'] == 1
     assert 'private' not in json.dumps(report)
     if kind in {'timeout', 'missing_usage', 'redirect', 'tier', 'zero_output', 'overlong_output'}:
         assert report['unknown_usage_requests'] == 1
-        assert report['input_tokens'] == report['output_tokens'] == report['estimated_micro_usd'] == 0
-        assert report['budget']['reserved_micro_usd'] > 0
+        assert report['input_tokens'] == report['output_tokens'] == 0
     else:
-        assert report['budget']['spent_micro_usd'] == 300
-        assert report['estimated_micro_usd'] == 300
         assert report['unknown_usage_requests'] == 0
 
 
@@ -277,7 +253,7 @@ def test_other_assessments(scenario, capsys, classification):
     assert report['assessments'][0]['classification'] == classification
 
 
-def test_expired_insufficient_and_invalid_configuration(scenario, capsys, monkeypatch):
+def test_invalid_configuration(scenario, capsys, monkeypatch):
     vault, args = scenario
     calls = []
 
@@ -285,26 +261,8 @@ def test_expired_insufficient_and_invalid_configuration(scenario, capsys, monkey
         calls.append(request)
         return httpx.Response(200, json=reply())
 
-    for options, reason in [
-        (set_arg(args, '--expires-at', '2000-01-01T00:00:00Z'), 'expired'),
-        (set_arg(args, '--budget-usd', '0.000001'), 'budget_exhausted'),
-    ]:
-        report = run(options, capsys, handler)
-        assert report['stop_reason'] == reason
-        assert report['requests'] == 0
-        assert report['incomplete']
     for options in [
-        set_arg(args, '--budget-db', vault / 'state.sqlite3'),
-        set_arg(args, '--budget-db', vault.parent / 'missing' / 'state.sqlite3'),
-        set_arg(args, '--input-usd-per-million', 'NaN'),
-        set_arg(args, '--input-usd-per-million', '1__000'),
-        set_arg(args, '--input-usd-per-million', '1e__3'),
-        set_arg(args, '--input-usd-per-million', ' 1'),
-        set_arg(args, '--output-usd-per-million', '1 '),
-        set_arg(args, '--budget-usd', '０.００１'),
-        set_arg(args, '--output-usd-per-million', '0'),
-        set_arg(args, '--budget-usd', '-1'),
-        set_arg(args, '--expires-at', '2050-01-01'),
+        args[:-2],
         [*args, '--model', 'different-model'],
         [*args, '--budget-usd=1'],
         [*args, '--scope=other'],
@@ -315,72 +273,6 @@ def test_expired_insufficient_and_invalid_configuration(scenario, capsys, monkey
     monkeypatch.delenv('ZATEYA_AUDIT_OPENAI_KEY')
     assert main(args, transport=httpx.MockTransport(handler)) == 2
     assert calls == []
-
-
-def test_uncertain_reserve_persists_across_model_and_limit_changes(scenario, capsys):
-    _, args = scenario
-    report = run(args, capsys, lambda request: (_ for _ in ()).throw(httpx.ReadTimeout('timeout')))
-    reserved = report['budget']['reserved_micro_usd']
-    assert reserved > 0
-    args = set_arg(args, '--model', 'another-model')
-    args = set_arg(args, '--budget-usd', f'{reserved / 1_000_000:.6f}')
-    report = run(args, capsys, lambda request: pytest.fail('unexpected request'))
-    assert report['stop_reason'] == 'budget_exhausted'
-    assert report['budget']['reserved_micro_usd'] == reserved
-
-
-def test_two_processes_cannot_reserve_the_same_budget(scenario):
-    from .audit import audit
-    from .audit_openai import OpenAIConfig
-    from decimal import Decimal
-    from pathlib import Path
-
-    vault, args = scenario
-    config = OpenAIConfig(
-        model='test-model', key='unit-test-placeholder',
-        input_rate=Decimal('1'), output_rate=Decimal('1'),
-        budget_usd=Decimal('0.009'), expires_at=datetime.now(timezone.utc) + timedelta(days=1),
-        budget_db=Path(args[-1]),
-    )
-    local = audit(vault, 'ideas')
-    ctx = get_context('fork')
-    entered = ctx.Event()
-    release = ctx.Event()
-    result_queue = ctx.Queue()
-
-    def handler(request):
-        entered.set()
-        assert release.wait(5)
-        return httpx.Response(200, json=reply())
-
-    def work(name, transport):
-        result_queue.put((name, compare_candidates(vault, 'ideas', local, config, transport=transport)))
-
-    first = ctx.Process(target=work, args=('first', httpx.MockTransport(handler)))
-    second = ctx.Process(target=work, args=(
-        'second', httpx.MockTransport(lambda request: pytest.fail('double spending'))))
-    first.start()
-    try:
-        assert entered.wait(5)
-        second.start()
-        name, result = result_queue.get(timeout=5)
-        assert name == 'second'
-        assert result['stop_reason'] == 'budget_exhausted'
-        second.join(5)
-        assert second.exitcode == 0
-    finally:
-        release.set()
-        first.join(5)
-        if first.is_alive():
-            first.terminate()
-            first.join()
-        if second.is_alive():
-            second.terminate()
-            second.join()
-    assert first.exitcode == 0
-    name, result = result_queue.get(timeout=5)
-    assert name == 'first'
-    assert result['requests'] == 1
 
 
 @pytest.mark.parametrize('open_end,meta_end,close_end', [
@@ -404,14 +296,3 @@ def test_mixed_frontmatter_line_breaks_do_not_leak(scenario, capsys, open_end, m
     report = run(args, capsys, handler)
     assert report['requests'] == 1
     assert len(report['conflicts']) == 1
-
-
-@pytest.mark.parametrize('option,value', [
-    ('--input-usd-per-million', '1e0'),
-    ('--output-usd-per-million', '1.0'),
-    ('--budget-usd', '2E-2'),
-])
-def test_supported_ascii_decimal_notation(scenario, capsys, option, value):
-    _, args = scenario
-    report = run(set_arg(args, option, value), capsys, lambda _: httpx.Response(200, json=reply()))
-    assert report['estimated_micro_usd'] == 300
