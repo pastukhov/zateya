@@ -141,5 +141,19 @@ from backend.src.voice_gateway.postgres.db import session
 with session() as db:
     assert db.execute("SELECT count(*) FROM audit.audit_claims").fetchone() == (3,)
 '
+"${compose[@]}" exec -T postgres python - <<'PY'
+from backend.src.voice_gateway.postgres.backup import admin
+from backend.src.voice_gateway.postgres.server import install
+with admin() as db:
+    db.execute("CREATE DATABASE upgrade_check")
+with admin("upgrade_check") as db:
+    db.execute("CREATE SCHEMA audit")
+    db.execute("CREATE TABLE public.version(number integer PRIMARY KEY)")
+    db.execute("INSERT INTO public.version VALUES(1)")
+    install(db)
+    install(db)
+    assert db.execute("SELECT number FROM public.version").fetchall() == [(2,)]
+    assert db.execute("SELECT has_table_privilege('semantic','audit.live_revisions','INSERT')").fetchone()[0]
+PY
 "${compose[@]}" exec -T postgres python -m backend.src.voice_gateway.postgres.backup
 echo "Knowledge worker smoke passed"

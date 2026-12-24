@@ -28,7 +28,7 @@ class _LabTextProcessor(TextTurnProcessor):
     def _review_exchange(self):
         # The production processor normally discovers the exchange through
         # environment configuration. Never use that discovery in this lab.
-        return None
+        return getattr(self, "exchange", None)
 
 
 @dataclass(frozen=True)
@@ -43,7 +43,10 @@ class RecorderResult:
 
 class RecorderLab:
     def __init__(self, root: Path, *, stt, agent, tts,
-                 knowledge: KnowledgeStore | None = None):
+                 knowledge: KnowledgeStore | None = None, live_commands=False):
+        from backend.src.voice_gateway.postgres.db import enabled
+        if enabled():
+            raise RuntimeError("Run the recorder lab outside the production database environment")
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         if knowledge is None:
@@ -64,6 +67,12 @@ class RecorderLab:
         self.app = FastAPI(title="Recorder lab")
         self.device_id = "voice-lab-recorder"
         self.token = secrets.token_urlsafe(24)
+        if live_commands:
+            from backend.src.voice_gateway.knowledge.review_exchange import Exchange
+            from backend.src.voice_gateway.live_knowledge import install_commands
+            self.exchange = Exchange(self.root)
+            processor.exchange = self.exchange
+            install_commands(self.app, processor, {self.device_id: self.token}, self.root)
         install_voice_job_routes(self.app, self.store, self.worker,
                                  {self.device_id: self.token}, knowledge=knowledge)
         self.client = httpx.AsyncClient(

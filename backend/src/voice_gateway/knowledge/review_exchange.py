@@ -18,8 +18,8 @@ class Exchange:
     def available(cls):
         return _root().is_dir()
 
-    def __init__(self):
-        self.path = _root() / 'exchange.sqlite'
+    def __init__(self, directory=None):
+        self.path = (directory or _root()) / 'exchange.sqlite'
 
     @contextmanager
     def _db(self):

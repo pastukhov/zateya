@@ -9,6 +9,7 @@ import threading
 import time
 
 from .eligibility import ai_excluded
+from .revisions import prepare
 
 from .audit import _directory, _read_markdown
 from .audit_client import Client
@@ -31,7 +32,7 @@ def _read(vault, path):
         return _read_markdown(parent, Path(path).name, _MAX_FILE_BYTES).decode()
 
 
-def _prior(db, texts):
+def _prior(db, texts, aliases):
     # Reuse an old hash only if the entire difference is our generated suffix.
     previous = {}
     for path, text in texts.items():
@@ -47,17 +48,20 @@ def _prior(db, texts):
         old, current = previous.get(path, (None, None))
         if old is not None and item['sha256'] == old:
             item['sha256'] = current
+        item['sha256'] = aliases.get((path, item['sha256']), item['sha256'])
         key = (path, item['sha256'], item['quote'], item['claim'])
         if key not in seen:
             seen.add(key)
             yield item
 
 
-def _questions(db, texts):
+def _questions(db, texts, aliases):
     for identity, raw in db.execute("""SELECT id,assessment FROM question_review
             JOIN live_questions USING(id) WHERE status='open' ORDER BY live_questions.rowid"""):
         item = json.loads(raw)
         citations = item['citations']
+        for c in citations:
+            c['sha256'] = aliases.get((c['path'], c['sha256']), c['sha256'])
         if not all(c['path'] in texts and c['sha256'] == _sha(texts[c['path']])
                    and c['quote'] in texts[c['path']] for c in citations):
             continue
@@ -98,20 +102,22 @@ def cycle(vault, state, key, *, transport=None, retry=False):
                 db.executemany("INSERT INTO live_seen VALUES(?,?,'baseline')",
                                [(p, docs[p].sha256) for p in texts])
             seen = dict.fromkeys(texts, 'baseline')
+        with client.cache._transaction():
+            changed, aliases = prepare(db, vault, texts, docs)
         hashes = {sha for sha, in db.execute('SELECT sha FROM live_seen')}
         for path, text in texts.items():
             sha = docs[path].sha256
             if retry:
                 if seen.get(path) not in ('failed', 'started'):
                     continue
-            elif path in seen:
+            elif path in seen and path not in changed:
                 continue
-            elif sha in hashes:
+            elif path not in seen and sha in hashes:
                 db.execute("INSERT INTO live_seen VALUES(?,?,'copy')", (path, sha))
                 continue
             db.execute("INSERT INTO live_seen VALUES(?,?,'started') ON CONFLICT(path) DO UPDATE SET sha=excluded.sha,status=excluded.status", (path, sha))
             try:
-                claims, items = compare_new(client, path, text, _prior(db, texts), texts)
+                claims, items = compare_new(client, path, text, _prior(db, texts, aliases), texts)
                 verify = {path} | {c['path'] for item in items for c in item['citations']}
                 if any(_read(vault, p) != texts[p] for p in verify):
                     raise ValueError('changed_source')
@@ -125,14 +131,15 @@ def cycle(vault, state, key, *, transport=None, retry=False):
             except Exception:
                 db.execute("UPDATE live_seen SET status='failed' WHERE path=?", (path,))
                 raise
+            changed.discard(path)
             # Reopen the cache between documents and deliver pending decisions.
             break
-        questions = list(_questions(db, texts))
+        questions = list(_questions(db, texts, aliases))
         exchange.offer(questions)
         seen = dict(db.execute('SELECT path,status FROM live_seen'))
         counts = Counter(seen.values())
         return dict(documents=len(texts), seen=dict(counts), questions=len(questions),
-                    pending=sum(p not in seen for p in texts), **client.snapshot())
+                    pending=sum(p not in seen or p in changed for p in texts), **client.snapshot())
 
 
 def review_loop(key, stop, retry_failed=False):

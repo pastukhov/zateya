@@ -141,9 +141,19 @@ async def run_publisher(store):
     import asyncio
     import logging
 
+    from .maintenance import scheduled
+    next_scan = 0
     while True:
         try:
             await asyncio.to_thread(publish_current, store)
         except Exception as exc:
             logging.getLogger(__name__).warning('Review page deferred (%s)', type(exc).__name__)
+        if time.monotonic() >= next_scan:
+            try:
+                result = await asyncio.to_thread(scheduled, store)
+                if result['written']:
+                    logging.getLogger(__name__).info("Updated wiki topics: %d", result['topics'])
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Wiki maintenance deferred (%s)", type(exc).__name__)
+            next_scan = time.monotonic() + 180
         await asyncio.sleep(20)
