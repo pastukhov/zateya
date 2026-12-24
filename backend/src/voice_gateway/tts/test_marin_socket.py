@@ -120,6 +120,7 @@ def test_stream_failure_ends_without_terminal_chunk(path):
 
 def test_capacity_is_bounded_and_disconnect_closes_iterator(path):
     release = threading.Event()
+    occupied = threading.Event()
     closed = threading.Event()
 
     class Slow:
@@ -128,6 +129,7 @@ def test_capacity_is_bounded_and_disconnect_closes_iterator(path):
                 yield b"ab"
                 # Keep the slot occupied until the second HTTP request finishes.
                 # Its client timeout bounds the wait and finally always releases it.
+                occupied.set()
                 release.wait()
                 for _ in range(512):
                     yield b"cd" * 32768
@@ -137,7 +139,11 @@ def test_capacity_is_bounded_and_disconnect_closes_iterator(path):
     with serve_speech("unused", socket_path=path, audio=Slow(), max_workers=1):
         try:
             with client(path) as first, first.stream("POST", "/audio/speech", json=payload()) as response:
-                assert next(response.iter_raw()) == b"ab"
+                # Destroying a temporary generator can close the socket while
+                # the server is still sending the first chunk delimiter.
+                stream = response.iter_raw()
+                assert next(stream) == b"ab"
+                assert occupied.wait(2)
                 with client(path) as second:
                     assert second.post("/audio/speech", json=payload()).status_code == 503
         finally:
