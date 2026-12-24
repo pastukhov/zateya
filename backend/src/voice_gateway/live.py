@@ -76,6 +76,15 @@ class Transcript:
             rows.append((role, text))
         return rows
 
+    def heard(self, progress):
+        confirmed = progress.complete - progress.blocked
+        rows = self.groups()
+        for question, reply, following in zip(rows, rows[1:], rows[2:]):
+            if (question[0] == following[0] == "input" and reply[0] == "output"
+                    and following[2] < reply[3]):
+                confirmed.discard(question[2])
+        return confirmed
+
     def current(self):
         return next((row for row in reversed(self.groups()) if row[0] == "input"),
                     ("input", "", None, 0))
@@ -219,7 +228,7 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
                 result = await delegate(key, stats, vault, question,
                                         [(role, text) for q, a in prior
                                          for role, text in (("input", q), ("output", a))]
-                                        + transcript.context(progress.complete - progress.blocked),
+                                        + transcript.context(transcript.heard(progress)),
                                         semantic, previous, paths)
                 sources[turn] = tuple(paths)
         except Exception as exc:
@@ -303,11 +312,9 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
                         last_activity = time.monotonic()
                         transcript.append("input" if "input_" in kind else "output",
                                           event["delta"], event["start_ms"], event["end_ms"])
-                        if kind == "session.input_transcript.delta":
-                            updated = transcript.current()
-                            if current[2] != updated[2] and current[2] not in progress.complete:
-                                progress.blocked.add(current[2])
-                            current = updated
+                        # Late output can split an already received input. A new
+                        # question alone says nothing about buffered playback.
+                        current = transcript.current()
                     elif kind == "session.delegation.created":
                         if lookup and not lookup.done():
                             lookup.cancel()
@@ -340,7 +347,8 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
                     logger.warning("Live finalization incomplete")
         if remember and ready:
             rows = transcript.groups()
+            heard = transcript.heard(progress)
             for (a, q, turn, _), (b, reply, _, _) in zip(rows, rows[1:]):
-                if (a == "input" and b == "output" and turn in progress.complete
-                        and turn not in progress.blocked and q.strip() and reply.strip()):
+                if (a == "input" and b == "output" and turn in heard
+                        and q.strip() and reply.strip()):
                     remember(DialogTurn(q, reply, sources.get(turn, ())))

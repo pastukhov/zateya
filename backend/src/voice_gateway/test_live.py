@@ -279,3 +279,46 @@ def test_two_answers_one_speaking_interval():
 def test_singular_opt_out(question):
     from .dialog_search import skip_notes
     assert skip_notes(question)
+
+
+@pytest.mark.parametrize('late', [False, True])
+def test_late_transcript_and_follow_up_in_trailing_silence(tmp_path, late):
+    async def scenario():
+        d, p = Device(), Provider()
+        heard = []
+        task = asyncio.create_task(live_bridge(d, p, Ledger(), tmp_path, key='fake', remember=heard.append))
+        await p.output.get()
+        await p.input.put(dict(type='session.started'))
+        assert await d.output.get() == 'ready'
+
+        async def delta(role, start, end, text):
+            await p.input.put(dict(type=f'session.{role}_transcript.delta',
+                                   start_ms=start, end_ms=end, delta=text))
+
+        async def burst(n):
+            data = b'\x00\x10' * 480 + bytes(960*n)
+            await p.input.put(dict(type='session.output_audio.delta',
+                                   delta=base64.b64encode(data).decode()))
+
+        await delta('input', 0, 400, 'Первый')
+        await burst(10)
+        assert await d.output.get() == 'speaking'
+        assert len(await d.output.get()) == 960
+        await d.input.put(dict(text='played:20'))
+        if not late:
+            await delta('output', 500, 1000, 'Один')
+        await delta('input', 1100, 1300, 'Второй')
+        if late:
+            await delta('output', 500, 1000, 'Один')
+        await delta('output', 1400, 1650, 'Два')
+        await burst(20)
+        for _ in range(30):
+            assert len(await d.output.get()) == 960
+        assert await d.output.get() == 'listening'
+        await d.input.put(dict(text='played:620'))
+        await d.input.put(dict(text='done'))
+        assert (await p.output.get())['type'] == 'session.close'
+        await p.input.put(dict(type='session.closed', usage={'seconds':1}))
+        await task
+        assert [(t.question, t.answer) for t in heard] == [('Первый','Один'), ('Второй','Два')]
+    asyncio.run(asyncio.wait_for(scenario(), 4))
