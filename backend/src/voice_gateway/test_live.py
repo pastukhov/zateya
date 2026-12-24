@@ -115,3 +115,139 @@ def test_recover_short_delivery_delay_without_burst_or_permanent_lag():
     assert clock.advance(now) == pytest.approx(1.22)
     # A long idle interval must not make a new sentence play at twice the rate.
     assert clock.advance(20.) == pytest.approx(20.02)
+
+
+def test_pause_and_fast_follow_up():
+    t = Transcript()
+    t.append('input', 'Расскажи о плане ', 0, 400)
+    t.append('input', 'на завтра', 1500, 1800)
+    assert t.latest() == 'Расскажи о плане на завтра'
+    t.append('output', 'Да.', 1850, 2050)
+    t.append('input', 'А потом?', 2100, 2500)
+    assert t.latest() == 'А потом?'
+
+
+def test_no_notes_and_paths(tmp_path, monkeypatch):
+    from . import live
+    import json
+    import httpx
+    calls = []
+    def lookup(vault, question, prior, **kwargs):
+        calls.append(prior)
+        return {'retrieved_pages': [{'path':'new.md'}]}
+    monkeypatch.setattr(live, 'dialog_search', lookup)
+    payloads = []
+    async def post(self, url, **kwargs):
+        payloads.append(json.loads(kwargs['json']['input']))
+        return httpx.Response(200, request=httpx.Request('POST', url), json=dict(
+            status='completed', usage={}, output=[dict(type='message', content=[
+                dict(type='output_text', text='Ответ')])]))
+    monkeypatch.setattr(httpx.AsyncClient, 'post', post)
+    async def scenario():
+        for q in ['А там?', 'Ответь без моих заметок', 'Не ищи в заметках',
+                  'Без поиска в моих заметках', 'Не используй мои заметки']:
+            paths = []
+            await live.delegate('fake', Ledger(), tmp_path, q,
+                [('input','Дом'), ('output','личное'), ('input',q)], None, ('old.md',), paths)
+            assert paths == (['new.md'] if q == 'А там?' else [])
+    asyncio.run(scenario())
+    assert calls == [dict(question='Дом', paths=['old.md'])]
+    assert all('личное' not in str(p) and not p['evidence']['retrieved_pages'] for p in payloads[1:])
+
+
+def test_playback_clock_and_late_report():
+    from .live_playback import Playback
+    now = [1.]
+    p = Playback(lambda: now[0])
+    p.microphone()
+    now[0] = 2.
+    p.begin(0, 20)
+    for _ in range(3):
+        p.queued(0)
+        p.wrote(0)
+    now[0] = 2.36
+    for value in ('played:-1', 'played:90', 'played:100', 'played:abc'):
+        p.ack(value)
+    assert not p.latencies
+    p.ack('played:60')
+    assert p.latencies == [1320]
+    assert not p.complete
+    p.finish()
+    assert p.complete == {0}
+    p.queued(0)
+    assert not p.complete
+
+
+@pytest.mark.parametrize('played', [None, 20, 400])
+def test_virtual_live_playback_and_source_memory(tmp_path, monkeypatch, played, caplog):
+    import logging
+    from . import live
+    from .dialog_memory import DialogTurn
+    caplog.set_level(logging.INFO, logger=live.logger.name)
+    async def scenario():
+        d, p, ledger = Device(), Provider(), Ledger()
+        remembered = []
+        calls = []
+        async def answer(key, stats, vault, question, context, semantic, previous, paths):
+            calls.append((question, previous))
+            paths.append('current.md')
+            return 'ответ'
+        monkeypatch.setattr(live, 'delegate', answer)
+        task = asyncio.create_task(live_bridge(d, p, ledger, tmp_path, key='fake',
+            history=(DialogTurn('Дом', 'Да', ('old.md',)),), remember=remembered.append))
+        await p.output.get()
+        await p.input.put(dict(type='session.started'))
+        await p.output.get()
+        assert await d.output.get() == 'ready'
+        await d.input.put(dict(bytes=bytes(960)))
+        await p.output.get()
+        async def delta(role, start, end, text):
+            await p.input.put(dict(type=f'session.{role}_transcript.delta',
+                                   start_ms=start, end_ms=end, delta=text))
+        async def request(n):
+            await p.input.put(dict(type='session.delegation.created', delegation=dict(id=n)))
+            assert (await p.output.get())['content'] == 'ответ'
+        await delta('input', 0, 20, 'А там?')
+        await request('one')
+        await delta('output', 30, 180, 'Маяк.')
+        frames = b'\x00\x10' * 480 + bytes(960*20)
+        await p.input.put(dict(type='session.output_audio.delta',
+                               delta=base64.b64encode(frames).decode()))
+        assert await d.output.get() == 'speaking'
+        for _ in range(20):
+            assert len(await d.output.get()) == 960
+        assert await d.output.get() == 'listening'
+        if played:
+            await d.input.put(dict(text=f'played:{played}'))
+            await d.input.put(dict(bytes=bytes(960)))
+            await p.output.get()
+        if played == 400:
+            await delta('input', 210, 280, 'Подробнее?')
+            await request('two')
+            assert calls[-1] == ('Подробнее?', ('current.md',))
+        assert calls[0] == ('А там?', ('old.md',))
+        await d.input.put(dict(text='done'))
+        assert (await p.output.get())['type'] == 'session.close'
+        await p.input.put(dict(type='session.closed', usage={'seconds':1}))
+        await task
+        assert remembered == ([DialogTurn('А там?', 'Маяк.', ('current.md',))] if played == 400 else [])
+        assert ('question_to_play_ms=' in caplog.text) == bool(played)
+        assert 'Маяк' not in caplog.text
+    asyncio.run(asyncio.wait_for(scenario(), 4))
+
+
+def test_barge_in_separates_questions():
+    t = Transcript()
+    t.append('input', 'Где дом?', 0, 400)
+    t.append('output', 'На улице...', 500, 1400)
+    t.append('input', 'Стоп!', 900, 1100)
+    assert t.latest() == 'Стоп!'
+
+
+def test_unheard_output_is_not_used_for_delegation():
+    t = Transcript()
+    t.append('input', 'Первый', 0, 400)
+    t.append('output', 'Не услышано', 500, 1100)
+    t.append('input', 'Второй', 1200, 1400)
+    assert t.context(confirmed=set()) == [('input','Первый'), ('input','Второй')]
+    assert t.context(confirmed={0}) == t.context()
