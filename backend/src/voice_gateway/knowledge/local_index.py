@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from ..postgres import db as storage
 import stat
 import sys
 
@@ -133,6 +134,13 @@ def _check_database(path, identity):
 
 
 def _bind(connection, binding):
+    if storage.enabled():
+        rows = connection.execute("SELECT vault,device,inode,scope FROM binding").fetchall()
+        if not rows:
+            connection.execute('INSERT INTO binding VALUES (1, ?, ?, ?, ?)', binding)
+        elif rows != [binding]:
+            raise ValueError('Index database belongs to a different vault or scope')
+        return
     application = connection.execute('PRAGMA application_id').fetchone()[0]
     version = connection.execute('PRAGMA user_version').fetchone()[0]
     if application == 0 and version == 0:
@@ -175,12 +183,13 @@ def _store(connection, document, fragment_count, word_count, max_words=None):
         _check_index_size(fragment_count, word_count, max_words)
         cursor = connection.execute(
             'INSERT INTO fragments(path,paragraph,quote,before,after,premise,verified_on,links) '
-            'VALUES (?,?,?,?,?,?,?,?)',
+            'VALUES (?,?,?,?,?,?,?,?)' + (' RETURNING id' if storage.enabled() else ''),
             (document.path, fragment['paragraph'], quote, fragment['before'], fragment['after'],
              fragment['premise'], fragment['verified_on'], json.dumps(fragment['links'], ensure_ascii=False)),
         )
+        fragment_id = cursor.fetchone()[0] if storage.enabled() else cursor.lastrowid
         connection.executemany('INSERT INTO words VALUES (?, ?, ?)',
-                               ((word, cursor.lastrowid, weight) for word, weight in weights.items()))
+                               ((word, fragment_id, weight) for word, weight in weights.items()))
     return fragment_count, word_count
 
 
@@ -260,7 +269,7 @@ def _search(connection, root, scope, vault_name, query, limit, cap, incomplete):
         matched = connection.execute('SELECT COUNT(DISTINCT fragments.id) ' + candidates, words).fetchone()[0]
         rows = connection.execute(
             'SELECT fragments.path, title, sha256, paragraph, quote, before, after, premise, verified_on, links, '
-            'SUM(weight) AS score ' + candidates + ' GROUP BY fragments.id '
+            'SUM(weight) AS score ' + candidates + ' GROUP BY fragments.id, documents.path '
             'ORDER BY score DESC, fragments.path, paragraph, fragments.id', words,
         )
         checked = {}
@@ -328,14 +337,16 @@ def run_index(vault, scope, db, *, query=None, limit=8, vault_name=None,
             if roots is not None:
                 binding_scope = '/' + json.dumps([binding_scope, list(roots)], ensure_ascii=False)
             binding = (str(vault), *map(str, root_id), binding_scope)
-            path, database_id = _state_path(vault, db)
-            with closing(sqlite3.connect(path, timeout=10, isolation_level=None)) as connection:
-                connection.execute('PRAGMA foreign_keys=ON')
-                connection.execute('PRAGMA synchronous=FULL')
-                connection.execute('PRAGMA temp_store=MEMORY')
+            path, database_id = (db, None) if storage.enabled() else _state_path(vault, db)
+            with closing(storage.connect(path, timeout=10, isolation_level=None)) as connection:
+                if not storage.enabled():
+                    connection.execute('PRAGMA foreign_keys=ON')
+                    connection.execute('PRAGMA synchronous=FULL')
+                    connection.execute('PRAGMA temp_store=MEMORY')
                 connection.execute('BEGIN IMMEDIATE')
                 try:
-                    _check_database(path, database_id)
+                    if not storage.enabled():
+                        _check_database(path, database_id)
                     _bind(connection, binding)
                     scan = _IndexScan(roots=roots, **limits)
                     scan.walk(directory, parts)
@@ -350,7 +361,8 @@ def run_index(vault, scope, db, *, query=None, limit=8, vault_name=None,
                     with _directory(vault, ()) as current, _below(current, parts) as current_scope:
                         if _directory_identity(current) != root_id or _directory_identity(current_scope) != scope_id:
                             raise ValueError('Vault or scope changed during indexing')
-                    _check_database(path, database_id)
+                    if not storage.enabled():
+                        _check_database(path, database_id)
                     connection.commit()
                 except BaseException:
                     connection.rollback()

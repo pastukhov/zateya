@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from .postgres import db as storage
 import time
 import uuid
 from pathlib import Path
@@ -24,8 +25,9 @@ class DialogueStore:
                        'question TEXT, payload TEXT, expires REAL, status TEXT)')
 
     def _db(self):
-        db = sqlite3.connect(self.path, timeout=15)
-        os.chmod(self.path, 0o600)
+        db = storage.connect(self.path, timeout=15)
+        if not storage.enabled():
+            os.chmod(self.path, 0o600)
         return db
 
     def pending(self, context):

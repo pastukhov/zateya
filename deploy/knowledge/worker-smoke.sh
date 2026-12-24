@@ -7,11 +7,27 @@ project="zateya-worker-smoke-${scratch##*.}"
 project=${project,,}
 export ZATEYA_INDEX_SMOKE_IMAGE="${ZATEYA_INDEX_SMOKE_IMAGE:-zateya-voice-gateway:latest}"
 
+# Disposable passwords, independent from the invoking shell and production.
+export ZATEYA_PG_BACKEND_PASSWORD=$(printf 'x%.0s' {1..64})
+export ZATEYA_PG_SEMANTIC_PASSWORD=$(printf 'z%.0s' {1..64})
+export ZATEYA_PG_WORKER_A=$(printf 'a%.0s' {1..32})
+export ZATEYA_PG_WORKER_B=$(printf 'b%.0s' {1..32})
+
 # Reuse the production service definition with isolated paths and a fresh volume.
 cp "$root/docker-compose.yml" "$scratch/docker-compose.yml"
 cat > "$scratch/override.yml" <<'YAML'
 services:
+  backend:
+    environment:
+      ZATEYA_DISPOSABLE_TEST: "1"
+    image: ${ZATEYA_INDEX_SMOKE_IMAGE}
+    network_mode: none
+    ports: !reset []
+  postgres:
+    image: ${ZATEYA_INDEX_SMOKE_IMAGE}
   knowledge-semantic:
+    environment:
+      ZATEYA_DISPOSABLE_TEST: "1"
     image: ${ZATEYA_INDEX_SMOKE_IMAGE}
     network_mode: none
   knowledge-worker:
@@ -21,6 +37,7 @@ compose=(docker compose --env-file /dev/null -p "$project" -f "$scratch/docker-c
 
 cleanup() {
   local status=$?
+  if [[ "$status" != 0 ]]; then "${compose[@]}" logs --tail 15 postgres knowledge-worker; fi
   "${compose[@]}" down --volumes || status=1
   rm -rf -- "$scratch"
   exit "$status"
@@ -28,7 +45,8 @@ cleanup() {
 trap cleanup EXIT
 
 vault="$scratch/data/obsidian"
-mkdir -p "$vault/Затея/ideas"
+mkdir -p "$vault/Затея/ideas" "$scratch/data/"{archive,ssh,firmware}
+chmod 1777 "$scratch/data/archive"
 chmod 755 "$scratch" "$scratch/data" "$vault" "$vault/Затея" "$vault/Затея/ideas"
 printf '# Контрольная запись\n\nТестовая идея автономного индекса.\n' > "$vault/Затея/ideas/Идея.md"
 chmod 644 "$vault/Затея/ideas/Идея.md"
@@ -62,7 +80,7 @@ PY
   return 1
 }
 
-"${compose[@]}" up -d --no-deps --wait --wait-timeout 120 knowledge-worker
+"${compose[@]}" up -d --wait --wait-timeout 120 knowledge-worker
 wait_for_status first
 "${compose[@]}" exec -T knowledge-worker python -c '
 import os, pathlib
@@ -72,7 +90,7 @@ assert os.access("/data/index", os.W_OK)
 '
 "${compose[@]}" stop knowledge-worker
 "${compose[@]}" rm -f knowledge-worker
-"${compose[@]}" up -d --no-deps --wait --wait-timeout 120 knowledge-worker
+"${compose[@]}" up -d --wait --wait-timeout 120 knowledge-worker
 wait_for_status second
 printf '# Настройки шлюза диктофона\n\nПорт: 7070.\n' > "$vault/Затея/ideas/A.md"
 printf '# Настройки шлюза диктофона\n\nПорт: 8080.\n' > "$vault/Затея/ideas/B.md"
@@ -90,6 +108,14 @@ report = json.load(sys.stdin)
 assert report["mode"] == "local" and report["selected"] == 1, report
 assert set(report) == {"mode", "selected", "skipped", "pending", "truncated"}
 '
+"${compose[@]}" run --rm --no-deps -T backend python -c '
+from backend.src.voice_gateway.postgres.check import backend
+backend()
+'
+"${compose[@]}" run --rm --no-deps -T --entrypoint python knowledge-semantic -c '
+from backend.src.voice_gateway.postgres.check import seed
+seed()
+'
 ZATEYA_AUDIT_OPENAI_KEY=synthetic "${compose[@]}" --profile semantic run --rm --no-deps -T knowledge-semantic python -c '
 import os
 from pathlib import Path
@@ -98,7 +124,10 @@ assert os.geteuid() != 0 and not os.access("/vault", os.W_OK)
 assert os.environ["ZATEYA_AUDIT_OPENAI_KEY"] == "synthetic"
 from backend.src.voice_gateway.knowledge.review_exchange import Exchange
 from backend.src.voice_gateway.knowledge.live_review import cycle
-assert Exchange.available() and not Exchange().rows()
+from backend.src.voice_gateway.postgres.check import audit_import, semantic
+audit_import()
+semantic()
+assert Exchange.available() and Exchange().receipt("turn") == "manual"
 assert not os.path.ismount("/data/archive")
 assert run(Path("/vault"), Path("/data/index"), 5)["selected"] == 1
 '
@@ -107,4 +136,10 @@ import json, sys
 r = json.load(sys.stdin)
 assert r["stage"] == "preview" and r["documents"] == 3 and r["chunks"] == 3, r
 '
+"${compose[@]}" run --rm --no-deps -T knowledge-semantic python -c '
+from backend.src.voice_gateway.postgres.db import session
+with session() as db:
+    assert db.execute("SELECT count(*) FROM audit.audit_claims").fetchone() == (3,)
+'
+"${compose[@]}" exec -T postgres python -m backend.src.voice_gateway.postgres.backup
 echo "Knowledge worker smoke passed"

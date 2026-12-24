@@ -71,10 +71,10 @@ def test_new_conflict_voice_resolution_and_delivery(live, tmp_path):
         assert db.execute('SELECT COUNT(*) FROM question_review_history').fetchone()[0] == 2
 
 
-def test_ignore_copies_private_edits_and_removed_citations(live):
+def test_ignore_copies_opt_out_edits_and_removed_citations(live):
     vault, folder, state, run = live
     (folder / 'copy.md').write_bytes((folder / 'a.md').read_bytes())
-    (folder / 'excluded.md').write_text('---\nprivate: true\n---\nСекрет.')
+    (folder / 'excluded.md').write_text('---\nai_review: false\n---\nСекрет.')
     (folder / 'new.md').write_text('Ворота дома открыты.')
     worker_analysis.process(vault, state)
     assert run()['seen']['copy'] == 1
@@ -97,8 +97,14 @@ def test_no_automatic_paid_retry(live):
     assert run(retry=True)['questions'] == 1
 
 
-@pytest.mark.parametrize('metadata', ['private: "true"', 'ai_review: false', '"private": yes', 'private: []'])
+@pytest.mark.parametrize('metadata', ['ai_review: false', 'ai_review: no', 'ai_review: []'])
 def test_privacy_flags(metadata):
-    from .live_review import _private
-    assert _private(f'---\n{metadata}\n---\nbody')
-    assert not _private('---\nprivate: false\n---\nbody')
+    from .eligibility import ai_excluded
+    assert ai_excluded(f'---\n{metadata}\n---\nbody')
+    assert not ai_excluded('---\nprivate: false\n---\nbody')
+
+
+def test_site_privacy_does_not_disable_ai():
+    from .eligibility import ai_excluded
+    assert not ai_excluded('---\nprivate: true\n---\nbody')
+    assert ai_excluded('---\nprivate: true\nai_review: false\n---\nbody')

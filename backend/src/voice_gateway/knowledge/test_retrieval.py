@@ -116,5 +116,5 @@ def test_realtime_search_excludes_opted_out_sources_even_via_links(tmp_path):
     for path, flag in [('closed', 'private: true'), ('offline', 'ai_review: false'),
                        ('broken', 'private: [true')]:
         write(tmp_path,path+'.md','---\n'+flag+'\n---\n# Маяк\nСекрет.')
-    result = VaultRetrieval(tmp_path, exclude_private=True).search('Маяк')
-    assert [page['path'] for page in result['retrieved_pages']] == ['open.md']
+    result = VaultRetrieval(tmp_path, respect_ai_review=True).search('Маяк')
+    assert {page['path'] for page in result['retrieved_pages']} == {'open.md', 'closed.md'}

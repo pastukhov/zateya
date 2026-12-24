@@ -21,6 +21,8 @@ ALICE = 'sha256:' + 'a' * 64
 SEQUENCE = '178'
 CREDENTIALS = {'LLM_API_KEY', 'VOICE_DEVICE_TOKENS', 'VOICE_API_KEY',
                'ALICE_SKILL_ID', 'ALICE_ALLOWED_YANDEX_ID', KEY}
+PG = {f'ZATEYA_PG_{role}_PASSWORD': char * 64
+      for role, char in [('BACKEND', 'x'), ('WORKER', 'y'), ('SEMANTIC', 'z')]}
 DELIVERY_KEY = bytes(range(32))
 
 
@@ -115,6 +117,7 @@ RESTART_STEP = JOBS['restart']['steps'][0]
 
 def synthetic_environment(tmp_path):
     env = {name: "synthetic-$- '#\n" + name for name in CREDENTIALS}
+    env.update(PG)
     env.update(DEPLOY_SHA=SHA, DEPLOY_SEQUENCE=SEQUENCE, BACKEND_DIGEST=BACKEND,
                ALICE_DIGEST=ALICE, VOICE_API_KEY='', GITHUB_OUTPUT=str(tmp_path / 'output'),
                ZATEYA_DELIVERY_KEY=base64.b64encode(DELIVERY_KEY).decode())
@@ -132,7 +135,7 @@ def seal(tmp_path, env):
 
 def test_seal(tmp_path):
     env = synthetic_environment(tmp_path)
-    for key in CREDENTIALS | {'ZATEYA_DELIVERY_KEY'}:
+    for key in CREDENTIALS | PG.keys() | {'ZATEYA_DELIVERY_KEY'}:
         assert SEAL_STEP['env'][key] == '${{ secrets.' + key + ' }}'
     assert SEAL_STEP['env']['DEPLOY_SEQUENCE'] == '${{ github.run_number }}'
     result = seal(tmp_path, env)
@@ -142,13 +145,18 @@ def test_seal(tmp_path):
     payload = json.loads(AESGCM(DELIVERY_KEY).decrypt(raw[:12], raw[12:], b'zateya-release-v2'))
     assert payload == {
         'sha': SHA, 'sequence': int(SEQUENCE), 'backend_digest': BACKEND, 'alice_digest': ALICE,
-        'backend': {key: env[key] for key in CREDENTIALS - {KEY}}, 'semantic': {KEY: env[KEY]},
+        'backend': {key: env[key] for key in CREDENTIALS - {KEY}} | {
+            'ZATEYA_PG_BACKEND_PASSWORD': 'x' * 64, 'ZATEYA_PG_WORKER_A': 'y' * 32},
+        'semantic': {KEY: env[KEY], 'ZATEYA_PG_SEMANTIC_PASSWORD': 'z' * 64,
+                     'ZATEYA_PG_WORKER_B': 'y' * 32},
     }
     assert seal(tmp_path, env).returncode == 0
     assert (tmp_path / 'output').read_text().splitlines()[0] != (tmp_path / 'output').read_text().splitlines()[1]
 
 
-@pytest.mark.parametrize('name,value', [(KEY, ''), ('DEPLOY_SHA', 'bad'), ('DEPLOY_SEQUENCE', '0'),
+@pytest.mark.parametrize('name,value', [(KEY, ''), ('ZATEYA_PG_BACKEND_PASSWORD', ''),
+                                        ('ZATEYA_PG_WORKER_PASSWORD', 'short'),
+                                        ('ZATEYA_PG_SEMANTIC_PASSWORD', 'x' * 64), ('DEPLOY_SHA', 'bad'), ('DEPLOY_SEQUENCE', '0'),
                                         ('BACKEND_DIGEST', 'latest'), ('ALICE_DIGEST', 'wrong'),
                                         ('ZATEYA_DELIVERY_KEY', 'invalid')])
 def test_invalid_seal(tmp_path, name, value):

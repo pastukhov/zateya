@@ -4,7 +4,7 @@ from collections import Counter
 from contextlib import closing
 import json
 from pathlib import Path
-import sqlite3
+from ..postgres import db as storage
 import sys
 
 from .audit import _directory, _read_markdown
@@ -51,9 +51,9 @@ def review(db, vault, decisions=()):
 
 def run(state, vault, decisions):
     path = state / 'semantic.sqlite'
-    if path.is_symlink() or not path.is_file():
+    if not storage.enabled() and (path.is_symlink() or not path.is_file()):
         raise ValueError('missing audit state')
-    with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True)) as db:
+    with closing(storage.connect(path.as_uri() + '?mode=rw', uri=True)) as db:
         with db:
             db.execute('BEGIN IMMEDIATE')
             rows = review(db, vault, decisions)

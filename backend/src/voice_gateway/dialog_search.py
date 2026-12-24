@@ -146,7 +146,7 @@ def dialog_search(vault, question, prior_search=None, *, semantic=None):
     again through VaultRetrieval. Explicit new topics do not inherit old terms.
     """
     reader = VaultRetrieval(
-        vault, exclude_private=True, prioritize_zateya=True, max_scan_seconds=6.0,
+        vault, respect_ai_review=True, prioritize_zateya=True, max_scan_seconds=6.0,
         max_context_chars=6000, max_results=5,
     )
     # A return explicitly skips the immediately preceding topic. The semantic

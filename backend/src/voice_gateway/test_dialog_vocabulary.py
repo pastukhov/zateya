@@ -1,13 +1,13 @@
 from .dialog_vocabulary import recognition_terms
 
 
-def test_only_public_primary_places(tmp_path):
+def test_only_ai_eligible_primary_places(tmp_path):
     root = tmp_path / "Затея/wiki/concepts"
     root.mkdir(parents=True)
     route = "## Основной маршрут\n**Хошимин → Пномпень → Сиануквиль → Хошимин**"
     (root / "trip.md").write_text(route + "\n## Варианты\nАстрахань → Казань → Москва")
     other = "## Основной маршрут\nЛондон → Париж → Берлин"
-    (root / "private.md").write_text("---\nprivate: true\n---\n" + other)
+    (root / "private.md").write_text("---\nai_review: false\n---\n" + other)
     (root / "draft.md").write_text("---\nstatus: draft\n---\n" + other)
     (tmp_path / "foreign").write_text(other)
     (root / "link.md").symlink_to(tmp_path / "foreign")

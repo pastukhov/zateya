@@ -27,3 +27,4 @@ vosk==0.3.45
 
 # Delay-tolerant matching of speaker reference to microphone PCM.
 numpy==2.5.5
+psycopg[binary]==3.2.13

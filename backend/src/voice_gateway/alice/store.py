@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import sqlite3
+from ..postgres import db as storage
 import time
 import uuid
 from pathlib import Path
@@ -129,11 +130,13 @@ class AliceStore:
 
     @contextmanager
     def _connect(self, timeout_ms: int) -> Iterator[sqlite3.Connection]:
-        connection = sqlite3.connect(self.database, timeout=timeout_ms / 1000,
+        connection = storage.connect(self.database, timeout=timeout_ms / 1000,
                                      isolation_level=None)
-        os.chmod(self.database, 0o600)
+        if not storage.enabled():
+            os.chmod(self.database, 0o600)
         connection.row_factory = sqlite3.Row
-        connection.execute(f"PRAGMA busy_timeout = {timeout_ms}")
+        if not storage.enabled():
+            connection.execute(f"PRAGMA busy_timeout = {timeout_ms}")
         try:
             yield connection
         finally:
@@ -141,6 +144,8 @@ class AliceStore:
 
     def initialize(self) -> None:
         with self._connect(WORKER_BUSY_TIMEOUT_MS) as db:
+            if storage.enabled():
+                return
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(_SCHEMA)
 

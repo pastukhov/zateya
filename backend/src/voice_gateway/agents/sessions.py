@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import sqlite3
+from ..postgres import db as storage
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,21 +33,25 @@ class AgentSessionStore:
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         self.database.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.database, timeout=15, isolation_level=None)
-        os.chmod(self.database, 0o600)
+        connection = storage.connect(self.database, timeout=15, isolation_level=None)
+        if not storage.enabled():
+            os.chmod(self.database, 0o600)
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA busy_timeout = 15000")
+        if not storage.enabled():
+            connection.execute("PRAGMA busy_timeout = 15000")
         try:
             yield connection
         finally:
             connection.close()
             for suffix in ("", "-wal", "-shm"):
                 path = Path(str(self.database) + suffix)
-                if path.exists():
+                if not storage.enabled() and path.exists():
                     os.chmod(path, 0o600)
 
     def initialize(self) -> None:
         with self._connect() as connection:
+            if storage.enabled():
+                return
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript("""
                 CREATE TABLE IF NOT EXISTS generations (
@@ -171,7 +176,7 @@ class AgentSessionStore:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 "INSERT INTO generations(device_id, generation) VALUES (?, 1) "
-                "ON CONFLICT(device_id) DO UPDATE SET generation = generation + 1",
+                "ON CONFLICT(device_id) DO UPDATE SET generation = generations.generation + 1",
                 (device_id,),
             )
             generation = int(connection.execute(

@@ -291,6 +291,9 @@ def create_app(key, review_loop=None, *, live=False):
     @asynccontextmanager
     async def lifespan(app):
         stop = threading.Event()
+        if review_loop and vectors.indexed and key:
+            from .postgres.search import index_loop
+            threading.Thread(target=index_loop, args=("/vault", vectors._embed, stop), daemon=True).start()
         if review_loop:
             thread = threading.Thread(target=review_loop, args=(key, stop), daemon=True)
             thread.start()

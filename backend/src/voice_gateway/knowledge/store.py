@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sqlite3
+from ..postgres import db as storage
 import time
 import unicodedata
 from contextlib import closing, contextmanager
@@ -98,8 +99,9 @@ class KnowledgeStore:
             os.fchmod(descriptor, 0o660)
         with os.fdopen(descriptor, "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            db = sqlite3.connect(self.db_path, isolation_level=None)
-            os.chmod(self.db_path, 0o600)
+            db = storage.connect(self.db_path, isolation_level=None)
+            if not storage.enabled():
+                os.chmod(self.db_path, 0o600)
             db.row_factory = sqlite3.Row
             try:
                 yield db
@@ -233,7 +235,7 @@ class KnowledgeStore:
         source_id = self._source_id(device_id, request_id)
         # Polling only observes completed journal entries. It never waits on the
         # vault/Git writer lock or replays an unfinished publication.
-        with closing(sqlite3.connect(self.db_path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(storage.connect(self.db_path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
             row = db.execute(
                 "SELECT receipt FROM commits WHERE id=? AND device=? AND status='done'",
                 (source_id, device_id),

@@ -1,4 +1,4 @@
-"""In-memory hybrid search over the current, privacy-filtered Markdown scan."""
+"""Voice embeddings for PostgreSQL and standalone Markdown search."""
 import hashlib
 import logging
 import math
@@ -22,6 +22,19 @@ class DialogVectors:
         self._cache = {}
         self._lock = threading.Lock()
         self._retry_after = 0
+
+    @property
+    def indexed(self):
+        from .postgres.db import enabled
+        return enabled()
+
+    def rank(self, query, documents):
+        from .postgres.search import rank
+        try:
+            return rank(query, documents, self._embed)
+        except Exception as error:
+            logger.warning("Indexed ranking unavailable cause=%s", type(error).__name__)
+            return {}, {}
 
     def _embed(self, texts):
         with httpx.Client(transport=self._transport, trust_env=False, timeout=8) as client:

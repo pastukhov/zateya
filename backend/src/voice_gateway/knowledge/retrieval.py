@@ -42,10 +42,10 @@ def canonical_link(vault, path):
 
 class VaultRetrieval:
     def __init__(self,vault,*,max_files=3000,max_file_bytes=524288,max_total_bytes=8_000_000,
-                 max_results=8,max_context_chars=16000,max_scan_seconds=2.0,exclude_private=False,
+                 max_results=8,max_context_chars=16000,max_scan_seconds=2.0,respect_ai_review=False,
                  prioritize_zateya=False):
         self.vault=Path(vault).resolve()
-        self.exclude_private = exclude_private
+        self.respect_ai_review = respect_ai_review
         self.prioritize_zateya = prioritize_zateya
         self.max_files,self.max_file_bytes,self.max_total_bytes=max_files,max_file_bytes,max_total_bytes
         self.max_results,self.max_context_chars=max_results,max_context_chars
@@ -64,9 +64,10 @@ class VaultRetrieval:
                 dirs[:] = [name for name in dirs if name != "Затея"]
             yield folder, dirs, files, descriptor
 
-    def search(self,question,prior=None,*,expanded=False,refine=None,semantic=None):
-        start=time.monotonic(); query=set(terms(question)); old=set(terms((prior or {}).get('question','')))
-        prior_paths=set((prior or {}).get('paths',[])[:8])
+    def scan(self):
+        return self._scan(time.monotonic(), set())[0]
+
+    def _scan(self, start, prior_paths):
         statuses = {}
         by_name = {}
         scanned=0;total=0;entries=0;truncated=False;skipped=0;documents={};headlines={};bodies={};categories={}
@@ -108,9 +109,9 @@ class VaultRetrieval:
                     text=raw.decode('utf-8')
                 except (OSError,UnicodeDecodeError):
                     skipped+=1;continue
-                if self.exclude_private:
-                    from .live_review import _private
-                    if _private(text):
+                if self.respect_ai_review:
+                    from .eligibility import ai_excluded
+                    if ai_excluded(text):
                         skipped += 1
                         continue
                 title=Path(name).stem;aliases=[]
@@ -140,6 +141,13 @@ class VaultRetrieval:
                 documents[relative]=record
                 headlines[relative]=headline; bodies[relative]=body
             if truncated and (scanned>=self.max_files or entries>20000 or total>=self.max_total_bytes or time.monotonic()-start>self.max_scan_seconds):break
+        return documents, headlines, bodies, statuses, by_name, categories, scanned, skipped, truncated
+
+    def search(self,question,prior=None,*,expanded=False,refine=None,semantic=None):
+        start=time.monotonic(); query=set(terms(question)); old=set(terms((prior or {}).get('question','')))
+        prior_paths=set((prior or {}).get('paths',[])[:8])
+        (documents, headlines, bodies, statuses, by_name, categories,
+         scanned, skipped, truncated) = self._scan(start, prior_paths)
         if refine is not None:
             # The caller can refine an ASR query using only current, permitted
             # prior notes already read by this scan. Never reopen paths from history.
@@ -152,7 +160,10 @@ class VaultRetrieval:
         # Only voice search uses a semantic ranker. It can see neither
         # rejected documents nor descriptors from outside the current scan.
         similarities = {}
-        if semantic and self.exclude_private:
+        lexical = {}
+        if semantic and self.respect_ai_review and getattr(semantic, 'indexed', False) is True:
+            similarities, lexical = semantic.rank(question, documents)
+        elif semantic and self.respect_ai_review:
             samples = {}
             for path, (_, _, _, title, body, _) in documents.items():
                 start = 0
@@ -197,7 +208,7 @@ class VaultRetrieval:
         candidates=[]
         for path,record in documents.items():
             direct=12*len(query & headlines[path])+2*len(query & bodies[path])
-            score=direct+(.35 if not contextual else 3)*len(old & bodies[path])
+            score=direct+lexical.get(path, 0)+(.35 if not contextual else 3)*len(old & bodies[path])
             if path in prior_paths:score+=2
             similarity, _ = similarities.get(path, (0, 0))
             if refine is not None:

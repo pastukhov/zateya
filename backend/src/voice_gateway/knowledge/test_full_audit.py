@@ -95,3 +95,11 @@ def test_exclude_private_keys_and_bound_phrases():
     assert stats['excluded'] == 1
     assert len(chunks) > 1
     assert all(len(q) <= 600 and q in doc.content and 'never' not in q for _, quotes in chunks for q in quotes)
+
+
+def test_personal_audit_separate_from_site_visibility(scenario):
+    vault, state, folder = scenario
+    (folder / 'private-a.md').write_text('---\nprivate: true\n---\nВорота дома закрыты.')
+    (folder / 'private-b.md').write_text('---\nai_review: false\n---\nВорота дома открыты.')
+    worker_analysis.process(vault, state)
+    assert list(full_audit._snapshot(vault, state)) == ['Затея/ideas/private-a.md']
