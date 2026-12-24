@@ -1,4 +1,5 @@
 """Track the board's per-speaking PCM clock. No transcript or audio is logged."""
+import asyncio
 from collections import deque
 import logging
 import time
@@ -19,6 +20,7 @@ class Playback:
         self.measured = set()
         self.pending = {}
         self.goals = {}
+        self.drained = asyncio.Event()
         self.latencies = []
 
     def microphone(self):
@@ -29,7 +31,18 @@ class Playback:
         self.complete.discard(key)
         self.pending[key] = self.pending.get(key, 0) + 1
 
+    async def restart(self, key, end_ms):
+        # The board resets its cumulative counter on "speaking". Leave time
+        # for prefill (320 ms), one report period (200 ms) and network jitter.
+        if self.ended and self.sent > self.played:
+            try:
+                await asyncio.wait_for(self.drained.wait(), .75)
+            except TimeoutError:
+                logger.warning("Live playback acknowledgement missing before next interval")
+        self.begin(key, end_ms)
+
     def begin(self, key, end_ms):
+        self.drained.clear()
         if self.key is not None and (not self.ended or self.played != self.sent):
             self.blocked.add(self.key)
         self.blocked.update(k for k, end in self.goals.items() if end > self.played)
@@ -77,6 +90,8 @@ class Playback:
         self.check()
 
     def check(self):
+        if self.ended and self.played == self.sent:
+            self.drained.set()
         for key, end in self.goals.items():
             if end and self.played >= end and not self.pending.get(key) and key not in self.blocked:
                 self.complete.add(key)

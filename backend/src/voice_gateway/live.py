@@ -171,7 +171,7 @@ async def playback(device, frames, echo, output_gaps, progress):
             tail = 20
         if tail:
             if not speaking:
-                progress.begin(key, end_ms)
+                await progress.restart(key, end_ms)
                 await device.send_text("speaking")
                 speaking = True
             if not voiced:

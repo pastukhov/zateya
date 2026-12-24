@@ -322,3 +322,25 @@ def test_late_transcript_and_follow_up_in_trailing_silence(tmp_path, late):
         await task
         assert [(t.question, t.answer) for t in heard] == [('Первый','Один'), ('Второй','Два')]
     asyncio.run(asyncio.wait_for(scenario(), 4))
+
+
+def test_wait_for_playback_report_before_resetting_clock():
+    from .live_playback import Playback
+    async def scenario():
+        p = Playback()
+        p.begin(0, 20)
+        p.queued(0)
+        p.wrote(0)
+        p.finish()
+        p.queued(0)
+        next_interval = asyncio.create_task(p.restart(0, 20))
+        await asyncio.sleep(0)
+        assert not next_interval.done()
+        p.ack('played:20')
+        await next_interval
+        assert p.played == p.sent == 0 and not p.complete
+        p.wrote(0)
+        p.finish()
+        p.ack('played:20')
+        assert p.complete == {0}
+    asyncio.run(asyncio.wait_for(scenario(), 2))
