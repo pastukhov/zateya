@@ -12,7 +12,7 @@ from backend.src.voice_gateway.knowledge.retrieval import VaultRetrieval
 from backend.src.voice_gateway.postgres.search import rank
 
 
-def measure(vault, cases, embed):
+def measure(vault, cases, embed, choose=None):
     if not 1 <= len(cases) <= 64:
         raise ValueError("Expected 1..64 reference questions")
     reader = VaultRetrieval(vault, respect_ai_review=True, prioritize_zateya=True, max_scan_seconds=6)
@@ -35,7 +35,12 @@ def measure(vault, cases, embed):
     # Warm the old four-excerpt cache once. Exclude network calls from both timings.
     dialog_search(vault, queries[0], semantic=legacy.__call__)
     reports = {}
-    for mode, scorer in (("legacy", legacy.__call__), ("postgres", Indexed())):
+    modes = [("legacy", legacy.__call__), ("postgres", Indexed())]
+    if choose:
+        ranked = Indexed()
+        ranked.choose = choose
+        modes.append(("ranked", ranked))
+    for mode, scorer in modes:
         positions, latencies = [], []
         for q, target in zip(queries, expected):
             start = time.monotonic()
@@ -51,5 +56,6 @@ def measure(vault, cases, embed):
 
 
 if __name__ == "__main__":
-    print(json.dumps(measure(Path("/vault"), json.load(sys.stdin),
-                             DialogVectors(os.environ["ZATEYA_AUDIT_OPENAI_KEY"])._embed)))
+    provider = DialogVectors(os.environ["ZATEYA_AUDIT_OPENAI_KEY"])
+    print(json.dumps(measure(Path("/vault"), json.load(sys.stdin), provider._embed,
+                             provider.choose if "--rank" in sys.argv else None)))
