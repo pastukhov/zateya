@@ -37,18 +37,18 @@ def _prior(db, texts, aliases):
     # Reuse an old hash only if the entire difference is our generated suffix.
     previous = {}
     for path, text in texts.items():
-        before, marker, tail = without_previews(text).partition(_SUFFIX)
+        before, marker, tail = text.partition(_SUFFIX)
+        tail = without_previews(tail)
         if marker and tail.strip().endswith('<!-- site-private:end -->') and tail.count('<!-- site-private:end -->') == 1:
-            previous[path] = (_sha(before), _sha(text))
+            for prefix in {before, without_previews(before)}:
+                previous[path, _sha(prefix)] = _sha(text)
     seen = set()
     for raw, in db.execute('SELECT record FROM audit_claims UNION ALL SELECT record FROM live_claims'):
         item = json.loads(raw)
         path = item['path']
         if path not in texts:
             continue
-        old, current = previous.get(path, (None, None))
-        if old is not None and item['sha256'] == old:
-            item['sha256'] = current
+        item['sha256'] = previous.get((path, item['sha256']), item['sha256'])
         item['sha256'] = aliases.get((path, item['sha256']), item['sha256'])
         key = (path, item['sha256'], item['quote'], item['claim'])
         if key not in seen:

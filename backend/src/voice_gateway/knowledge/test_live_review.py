@@ -174,3 +174,21 @@ def test_topic_after_legacy_links_keeps_evidence(live):
     (folder / 'new.md').write_text('Ворота дома открыты.')
     worker_analysis.process(vault, state)
     assert run()['questions'] == 1
+
+
+def test_legacy_links_after_already_audited_preview():
+    import json
+    from .live_review import _prior, _sha, _SUFFIX
+    from .maintenance import topic_block
+    prefix = 'Author\n\n' + topic_block(['Generated']) + '\n'
+    text = prefix + _SUFFIX + '\n> Links\n<!-- site-private:end -->'
+    with sqlite3.connect(':memory:') as db:
+        db.execute('CREATE TABLE audit_claims(record TEXT)')
+        db.execute('CREATE TABLE live_claims(record TEXT)')
+        claim = dict(path='a', quote='Author', claim='Author', sha256=_sha(prefix))
+        db.execute('INSERT INTO audit_claims VALUES(?)', (json.dumps(claim),))
+        item, = _prior(db, {'a': text}, {})
+        assert item['sha256'] == _sha(text)
+        edited = text + '\nNew author text'
+        item, = _prior(db, {'a': edited}, {})
+        assert item['sha256'] != _sha(edited)
