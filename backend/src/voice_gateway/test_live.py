@@ -251,3 +251,31 @@ def test_unheard_output_is_not_used_for_delegation():
     t.append('input', 'Второй', 1200, 1400)
     assert t.context(confirmed=set()) == [('input','Первый'), ('input','Второй')]
     assert t.context(confirmed={0}) == t.context()
+
+
+def test_output_boundary_after_overlapping_interruption():
+    t = Transcript()
+    for role, text, start, end in [('input', 'А', 0, 400), ('output', 'Б', 500, 2400),
+                                  ('input', 'В', 1500, 1800), ('output', 'Г', 3500, 4000)]:
+        t.append(role, text, start, end)
+    assert t.context({1500}) == [('input', 'А'), ('input', 'В'), ('output', 'Г')]
+
+
+def test_two_answers_one_speaking_interval():
+    from .live_playback import Playback
+    p = Playback()
+    p.begin(0, 20)
+    for key in [0] * 11 + [1500] * 3:
+        p.queued(key)
+        p.wrote(key, 20)
+    p.finish()
+    p.ack('played:220')
+    assert p.complete == {0}
+    p.ack('played:280')
+    assert p.complete == {0, 1500}
+
+
+@pytest.mark.parametrize('question', ['Не ищи в заметке', 'Не заглядывай в заметку'])
+def test_singular_opt_out(question):
+    from .dialog_search import skip_notes
+    assert skip_notes(question)

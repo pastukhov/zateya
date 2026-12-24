@@ -18,6 +18,7 @@ class Playback:
         self.ended = False
         self.measured = set()
         self.pending = {}
+        self.goals = {}
         self.latencies = []
 
     def microphone(self):
@@ -31,16 +32,26 @@ class Playback:
     def begin(self, key, end_ms):
         if self.key is not None and (not self.ended or self.played != self.sent):
             self.blocked.add(self.key)
-        self.key = key
+        self.blocked.update(k for k, end in self.goals.items() if end > self.played)
+        self.goals.clear()
         self.sent = self.played = 0
         self.ended = False
+        self.start_turn(key, end_ms)
+
+    def start_turn(self, key, end_ms):
+        self.key = key
+        self.offset = self.sent
         self.started = self.clock()
         self.question_end = next((t for pos, t in reversed(self.inputs)
                                   if end_ms <= pos < end_ms + 20), None)
 
-    def wrote(self, key):
+    def wrote(self, key, end_ms=0):
         if key != self.key:
-            self.blocked.update((key, self.key))
+            # The board resets played only on speaking. Keep its absolute
+            # cursor when two answers share one continuous PCM interval.
+            self.goals[self.key] = self.sent
+            self.check()
+            self.start_turn(key, end_ms)
         self.pending[key] -= 1
         self.sent += 20
 
@@ -53,9 +64,9 @@ class Playback:
         if pos % 20 or not self.played < pos <= self.sent:
             return
         self.played = pos
-        if self.key not in self.measured and self.question_end is not None:
+        if pos > self.offset and self.key not in self.measured and self.question_end is not None:
             # First frame submitted to the audio driver, estimated from its cumulative report.
-            start = self.clock() - (pos - 20) / 1000
+            start = self.clock() - (pos - self.offset - 20) / 1000
             if start >= self.started >= self.question_end:
                 total = round((start - self.question_end) * 1000)
                 send = round((self.started - self.question_end) * 1000)
@@ -66,10 +77,11 @@ class Playback:
         self.check()
 
     def check(self):
-        if (self.ended and self.sent and self.sent == self.played
-                and not self.pending.get(self.key) and self.key not in self.blocked):
-            self.complete.add(self.key)
+        for key, end in self.goals.items():
+            if end and self.played >= end and not self.pending.get(key) and key not in self.blocked:
+                self.complete.add(key)
 
     def finish(self):
         self.ended = True
+        self.goals[self.key] = self.sent
         self.check()

@@ -55,7 +55,7 @@ class Transcript:
             other = last.get('output' if role == 'input' else 'input')
             # Overlapping speech must not cut a delta in half. An intervening
             # completed reply does separate even very closely spaced questions.
-            boundary = (previous and other and other[2] >= previous[3]
+            boundary = (previous and other and other[2] > previous[2]
                         and (other[3] <= start or other[2] > previous[3]))
             if previous and not boundary and start <= previous[3] + 4000:
                 previous[1] += delta
@@ -168,7 +168,7 @@ async def playback(device, frames, echo, output_gaps, progress):
             if not voiced:
                 progress.queued(progress.key)
             await device.send_bytes(pcm)
-            progress.wrote(key if voiced else progress.key)
+            progress.wrote(key if voiced else progress.key, end_ms)
             output_gaps.mark()
             echo.reference(pcm)
             tail -= 1
