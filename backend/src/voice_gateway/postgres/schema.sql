@@ -297,4 +297,6 @@ CREATE TABLE public.migrations (
 );
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 CREATE TABLE public.version (number integer PRIMARY KEY);
-INSERT INTO public.version VALUES(1);
+CREATE TABLE audit.live_revisions(
+    path TEXT, raw TEXT, body TEXT NOT NULL, PRIMARY KEY(path,raw));
+INSERT INTO public.version VALUES(2);

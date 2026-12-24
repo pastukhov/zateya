@@ -114,6 +114,12 @@ class VaultRetrieval:
                     if ai_excluded(text):
                         skipped += 1
                         continue
+                # Keep the actual revision for verification, but never quote a generated preview.
+                if '<!-- zateya:' in text:
+                    text = re.sub(r'\n\n(?:<!-- site-private:start -->\n<!-- zateya:topic:start -->'
+                                  r'.*?<!-- zateya:topic:end -->\n<!-- site-private:end -->|'
+                                  r'<!-- zateya:night:start -->.*?<!-- zateya:night:end -->)\n?',
+                                  '', text, flags=re.S)
                 title=Path(name).stem;aliases=[]
                 if text.startswith('---\n') and '\n---\n' in text[:8192]:
                     try:

@@ -19,7 +19,7 @@ _SERVICE_FIELD = re.compile(
     re.I,
 )
 _FENCE = re.compile(r'^\s*(?:`{3,}|~{3,})')
-_GENERATED_LINKS = re.compile(r'<!-- site-private:start -->\s*> \[!info\]- Связи Затеи.*?(?:<!-- site-private:end -->|\Z)', re.S)
+_GENERATED_LINKS = re.compile(r'<!-- site-private:start -->\s*(?:> \[!info\]- Связи Затеи|<!-- zateya:topic:start -->).*?(?:<!-- site-private:end -->|\Z)', re.S)
 _COMMENT = re.compile(r'<!--.*?(?:-->|\Z)|%%.*?(?:%%|\Z)', re.S)
 
 

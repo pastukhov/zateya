@@ -101,6 +101,13 @@ def semantic():
     from ..knowledge.review_store import sync, decide
     from ..model_usage import ModelUsage
     with AuditState("/vault", "/data/index/semantic.sqlite") as state:
+        from types import SimpleNamespace
+        from ..knowledge.revisions import prepare
+        path = 'example.md'
+        docs = {path: SimpleNamespace(sha256='abc')}
+        with state._transaction():
+            changed, aliases = prepare(state.db, Path('/vault'), {path: 'hello'}, docs)
+        assert not changed and aliases[path, 'abc'] == 'abc'
         item = {"citations": [{"path": p, "quote": "test"} for p in ("a", "b")]}
         decision, = sync(state.db, [(item, "open", "check")])
         decide(state.db, decision["id"], "resolved", "manual")

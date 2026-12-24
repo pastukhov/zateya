@@ -81,7 +81,11 @@ def test_ignore_copies_opt_out_edits_and_removed_citations(live):
     assert Exchange().next()
     (folder / 'new.md').write_text('Другая запись.')
     worker_analysis.process(vault, state)
-    assert run()['requests'] == 0
+    assert run()['requests'] > 0
+    assert 'открыты' not in Exchange().next()['question']
+    (folder / 'new.md').unlink()
+    worker_analysis.process(vault, state)
+    assert run()['questions'] == 0
     assert not Exchange().next()
 
 
@@ -108,3 +112,36 @@ def test_site_privacy_does_not_disable_ai():
     from .eligibility import ai_excluded
     assert not ai_excluded('---\nprivate: true\n---\nbody')
     assert ai_excluded('---\nprivate: true\nai_review: false\n---\nbody')
+
+
+def test_edits_track_the_body_and_keep_evidence(live):
+    vault, folder, state, run = live
+    note = folder / 'new.md'
+    note.write_text('Ворота дома открыты.')
+    worker_analysis.process(vault, state)
+    assert run()['questions'] == 1
+    note.write_text('---\ncategory: home\n---\nВорота дома открыты.')
+    worker_analysis.process(vault, state)
+    status = run()
+    assert status['requests'] == 0 and status['questions'] == 1
+    note.write_text('Теперь ворота дома закрыты.')
+    worker_analysis.process(vault, state)
+    assert run()['requests'] > 0
+    assert run()['requests'] == 0
+    with sqlite3.connect(state/'semantic.sqlite') as db:
+        assert db.execute('SELECT COUNT(*) FROM live_claims').fetchone()[0] == 2
+
+
+def test_failed_revision_not_retried_on_frontmatter_change(live):
+    vault, folder, state, run = live
+    note = folder / 'new.md'
+    note.write_text('Ворота дома открыты.')
+    worker_analysis.process(vault, state)
+    with pytest.raises(ValueError):
+        run(lambda req: httpx.Response(502))
+    note.write_text('---\nprivate: true\n---\nВорота дома открыты.')
+    worker_analysis.process(vault, state)
+    assert run()['requests'] == 0
+    note.write_text('Ворота открыты днём.')
+    worker_analysis.process(vault, state)
+    assert run()['requests'] > 0

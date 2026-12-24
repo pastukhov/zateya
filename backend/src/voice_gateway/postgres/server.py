@@ -15,7 +15,14 @@ HERE = Path(__file__).parent
 
 def install(db):
     if db.execute("SELECT to_regclass('public.version')").fetchone()[0]:
-        if db.execute("SELECT number FROM public.version").fetchall() != [(1,)]:
+        version = db.execute("SELECT number FROM public.version").fetchall()
+        if version == [(1,)]:
+            with db.transaction():
+                db.execute("""CREATE TABLE audit.live_revisions(
+                    path TEXT, raw TEXT, body TEXT NOT NULL, PRIMARY KEY(path,raw))""")
+                db.execute("GRANT SELECT, INSERT ON audit.live_revisions TO semantic")
+                db.execute("UPDATE public.version SET number=2")
+        elif version != [(2,)]:
             raise RuntimeError("Unknown schema version")
         return
     with db.transaction():

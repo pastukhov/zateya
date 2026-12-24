@@ -64,3 +64,53 @@ def test_record_receipt_audio_and_idempotent_retry(tmp_path, monkeypatch):
     asyncio.run(scenario())
     assert not (tmp_path / "must-not-use").exists()
     assert not (tmp_path / "must-not-create.sqlite").exists()
+
+
+def test_virtual_recorder_knowledge_cycle(tmp_path):
+    from .speech import LabAgent
+    prepared = tmp_path / 'fixture.wav'
+    with wave.open(str(prepared), 'wb') as target:
+        target.setparams((1, 2, 24000, 0, 'NONE', 'fixture'))
+        target.writeframes(bytes(480))
+    utterances = iter(['Запиши встречу в пятницу.', 'Когда встреча?'])
+
+    class FixtureSTT:
+        def transcribe(self, _):
+            return Transcript(text=next(utterances), language='ru')
+
+    async def scenario():
+        async with RecorderLab(tmp_path / 'lab', stt=FixtureSTT(), agent=LabAgent(),
+                               tts=FakeTTS(prepared), live_commands=True) as lab:
+            saved = await lab.record(bytes(3200))
+            assert saved.receipt['note_saved']
+            answer = await lab.record(bytes(3200))
+            assert 'пятниц' in answer.answer['citations'][0]['quote']
+            ideas = lab.knowledge.root / 'ideas'
+            meeting, = ideas.glob('*.md')
+
+            async def command(n, text):
+                result = await lab.client.post('/api/voice/live/command',
+                    headers={'X-Device-Id':lab.device_id,'Authorization':'Bearer '+lab.token},
+                    json={'sequence':n,'session':'a'*32,'text':text})
+                result.raise_for_status()
+                return result.json()['reply']
+
+            await command(1, 'Запомни, встреча в субботу.')
+            assert 'Сохранила' in await command(2, 'Подтверждаю запись')
+            saturday, = set(ideas.glob('*.md')) - {meeting}
+            before = saturday.read_bytes()
+            await command(3, 'Дополни предыдущую мысль, в полдень.')
+            await command(4, 'Подтверждаю запись')
+            extra, = set(ideas.glob('*.md')) - {meeting, saturday}
+            assert saturday.stem in extra.read_text() and saturday.read_bytes() == before
+            lab.exchange.offer([dict(id='case',question='Когда встреча?',citations=[
+                dict(path=str(p.relative_to(lab.knowledge.vault)), quote=q)
+                for p,q in [(meeting,'пятницу'),(saturday,'субботу')]])])
+            assert 'Когда встреча?' in await command(5, 'Какие есть противоречия?')
+            await command(6, 'Решение по противоречию: в субботу.')
+            assert lab.exchange.next()
+            assert 'сохранено' in await command(7, 'Подтверждаю запись')
+            assert lab.exchange.next() is None
+            assert len(lab.exchange.pending()) == 1
+            assert saturday.read_bytes() == before
+    asyncio.run(scenario())
