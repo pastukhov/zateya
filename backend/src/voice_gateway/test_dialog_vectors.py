@@ -73,3 +73,26 @@ def test_choose_accepts_only_existing_source_numbers():
         raise httpx.ReadTimeout('unavailable')
     offline = DialogVectors('fake', transport=httpx.MockTransport(timeout), stats=stats)
     assert offline.choose('q','',pages) == 0
+
+
+def test_unavailable_ranking_preserves_all_original_evidence(tmp_path):
+    from .dialog_search import dialog_search
+
+    class Offline(DialogVectors):
+        indexed = True
+        def rank(self, query, docs):
+            return {}, {}
+
+    def unavailable(request):
+        assert 'excluded' not in request.content.decode()
+        return httpx.Response(503)
+
+    for name in ('red', 'green', 'excluded'):
+        prefix = '---\nai_review: false\n---\n' if name == 'excluded' else ''
+        (tmp_path / (name+'.md')).write_text(prefix + 'Свет маяка ' + name)
+    baseline = dialog_search(tmp_path, 'Какой свет у маяка?')
+    assert len(baseline['retrieved_pages']) == 2
+    provider = Mock(side_effect=unavailable)
+    ranker = Offline('fake', transport=httpx.MockTransport(provider))
+    assert dialog_search(tmp_path, 'Какой свет у маяка?', semantic=ranker) == baseline
+    provider.assert_called_once()
