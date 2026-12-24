@@ -9,7 +9,8 @@ import threading
 import time
 
 from .eligibility import ai_excluded
-from .revisions import prepare
+from .revisions import prepare, remember_attempt
+from .retrieval import without_previews
 
 from .audit import _directory, _read_markdown
 from .audit_client import Client
@@ -36,7 +37,7 @@ def _prior(db, texts, aliases):
     # Reuse an old hash only if the entire difference is our generated suffix.
     previous = {}
     for path, text in texts.items():
-        before, marker, tail = text.partition(_SUFFIX)
+        before, marker, tail = without_previews(text).partition(_SUFFIX)
         if marker and tail.strip().endswith('<!-- site-private:end -->') and tail.count('<!-- site-private:end -->') == 1:
             previous[path] = (_sha(before), _sha(text))
     seen = set()
@@ -104,6 +105,7 @@ def cycle(vault, state, key, *, transport=None, retry=False):
             seen = dict.fromkeys(texts, 'baseline')
         with client.cache._transaction():
             changed, aliases = prepare(db, vault, texts, docs)
+            seen = dict(db.execute('SELECT path,status FROM live_seen'))
         hashes = {sha for sha, in db.execute('SELECT sha FROM live_seen')}
         for path, text in texts.items():
             sha = docs[path].sha256
@@ -115,7 +117,8 @@ def cycle(vault, state, key, *, transport=None, retry=False):
             elif path not in seen and sha in hashes:
                 db.execute("INSERT INTO live_seen VALUES(?,?,'copy')", (path, sha))
                 continue
-            db.execute("INSERT INTO live_seen VALUES(?,?,'started') ON CONFLICT(path) DO UPDATE SET sha=excluded.sha,status=excluded.status", (path, sha))
+            with client.cache._transaction():
+                remember_attempt(db, path, sha, 'started')
             try:
                 claims, items = compare_new(client, path, text, _prior(db, texts, aliases), texts)
                 verify = {path} | {c['path'] for item in items for c in item['citations']}
@@ -127,9 +130,10 @@ def cycle(vault, state, key, *, transport=None, retry=False):
                     reviews = sync(db, [(item, 'open', item['reason']) for item in items])
                     db.executemany('INSERT OR IGNORE INTO live_questions VALUES(?)',
                                    [(x['id'],) for x in reviews])
-                    db.execute("UPDATE live_seen SET status='done' WHERE path=?", (path,))
+                    remember_attempt(db, path, sha, 'done')
             except Exception:
-                db.execute("UPDATE live_seen SET status='failed' WHERE path=?", (path,))
+                with client.cache._transaction():
+                    remember_attempt(db, path, sha, 'failed')
                 raise
             changed.discard(path)
             # Reopen the cache between documents and deliver pending decisions.

@@ -22,7 +22,14 @@ def install(db):
                     path TEXT, raw TEXT, body TEXT NOT NULL, PRIMARY KEY(path,raw))""")
                 db.execute("GRANT SELECT, INSERT ON audit.live_revisions TO semantic")
                 db.execute("UPDATE public.version SET number=2")
-        elif version != [(2,)]:
+            version = [(2,)]
+        if version == [(2,)]:
+            with db.transaction():
+                db.execute("""CREATE TABLE audit.live_attempts(
+                    path TEXT, body TEXT, status TEXT NOT NULL, PRIMARY KEY(path,body))""")
+                db.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON audit.live_attempts TO semantic")
+                db.execute("UPDATE public.version SET number=3")
+        elif version != [(3,)]:
             raise RuntimeError("Unknown schema version")
         return
     with db.transaction():
