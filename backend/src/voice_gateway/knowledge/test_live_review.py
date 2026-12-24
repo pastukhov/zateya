@@ -145,3 +145,32 @@ def test_failed_revision_not_retried_on_frontmatter_change(live):
     note.write_text('Ворота открыты днём.')
     worker_analysis.process(vault, state)
     assert run()['requests'] > 0
+
+
+def test_return_to_failed_body_requires_explicit_retry(live):
+    vault, folder, state, run = live
+    note = folder / 'new.md'
+    def edit(text):
+        note.write_text(text)
+        worker_analysis.process(vault, state)
+    edit('Ворота дома открыты.')
+    with pytest.raises(ValueError):
+        run(lambda req: httpx.Response(502))
+    edit('Другая запись.')
+    assert run()['requests']
+    edit('---\ncategory: home\n---\nВорота дома открыты.')
+    status = run()
+    assert status['requests'] == status['pending'] == 0
+    assert status['seen']['failed'] == 1
+    assert run(retry=True)['questions'] == 1
+    assert run()['requests'] == 0
+
+
+def test_topic_after_legacy_links_keeps_evidence(live):
+    from .maintenance import topic_block
+    vault, folder, state, run = live
+    previous = folder / 'a.md'
+    previous.write_text(previous.read_text()+'\n\n'+topic_block(['Generated'])+'\n')
+    (folder / 'new.md').write_text('Ворота дома открыты.')
+    worker_analysis.process(vault, state)
+    assert run()['questions'] == 1

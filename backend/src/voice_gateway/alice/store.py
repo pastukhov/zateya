@@ -231,9 +231,10 @@ class AliceStore:
                            (event.key(),)).fetchone()
         if saved:
             return saved, None
+        request_id = ("request_json::jsonb #>> '{request,request_id}'" if storage.enabled()
+                      else "json_extract(request_json, '$.request.request_id')")
         job = db.execute(
-            "SELECT status, reply FROM jobs WHERE owner=? AND "
-            "json_extract(request_json, '$.request.request_id')=?",
+            f"SELECT status, reply FROM jobs WHERE owner=? AND {request_id}=?",
             (event.owner, f"alice:{event.session_id}:{event.message_id}"),
         ).fetchone()
         return None, job

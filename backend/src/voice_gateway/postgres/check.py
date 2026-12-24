@@ -82,6 +82,18 @@ def backend():
     alice = AliceStore(root / "alice.sqlite3")
     alice.initialize()
     assert alice.claim_next() is None
+    from ..alice.models import AliceEvent, AliceReply
+    from ..text_turns import TextTurnResult
+    fallback = AliceReply(text="queued")
+    events = [AliceEvent(owner="owner", context_id="mic", skill_id="skill", session_id="session",
+                         message_id=str(i), payload_hash="", action="new_idea", text="Запиши мысль",
+                         archive_dir="/tmp/alice") for i in range(2)]
+    for event in events:
+        alice.accept(event, fallback)
+        job = alice.claim_next()
+        alice.complete(job.job_id, TextTurnResult("ответ " + event.message_id, None, None, "test", None))
+    for event in reversed(events):
+        assert alice.resolve_webhook_reply(event, fallback).text == "ответ " + event.message_id
     usage = UsageStore(root / "usage.sqlite3")
     usage.initialize()
     usage.finish_turn("test", channel="voice", outcome="ok", operation="none", note_saved=False)
@@ -102,11 +114,13 @@ def semantic():
     from ..model_usage import ModelUsage
     with AuditState("/vault", "/data/index/semantic.sqlite") as state:
         from types import SimpleNamespace
-        from ..knowledge.revisions import prepare
+        from ..knowledge.revisions import prepare, remember_attempt
         path = 'example.md'
         docs = {path: SimpleNamespace(sha256='abc')}
         with state._transaction():
             changed, aliases = prepare(state.db, Path('/vault'), {path: 'hello'}, docs)
+            for status in ('started', 'failed', 'done'):
+                remember_attempt(state.db, path, 'abc', status)
         assert not changed and aliases[path, 'abc'] == 'abc'
         item = {"citations": [{"path": p, "quote": "test"} for p in ("a", "b")]}
         decision, = sync(state.db, [(item, "open", "check")])
@@ -124,6 +138,10 @@ def seed():
     with sqlite3.connect("/data/index/semantic.sqlite") as db:
         db.executescript("""
             PRAGMA application_id=1514231108;
+            CREATE TABLE live_revisions(path TEXT, raw TEXT, body TEXT, PRIMARY KEY(path,raw));
+            INSERT INTO live_revisions VALUES ('legacy','r','b');
+            CREATE TABLE live_attempts(path TEXT, body TEXT, status TEXT, PRIMARY KEY(path,body));
+            INSERT INTO live_attempts VALUES ('legacy','b','failed');
             CREATE TABLE audit_cache(key TEXT PRIMARY KEY, result TEXT NOT NULL);
             INSERT INTO audit_cache VALUES ('a','текст');
             CREATE TABLE audit_claims(id INTEGER PRIMARY KEY, record TEXT NOT NULL);
@@ -136,6 +154,8 @@ def seed():
 def audit_import():
     from .db import session
     with session() as db:
+        assert db.execute("SELECT * FROM audit.live_revisions").fetchall() == [('legacy','r','b')]
+        assert db.execute("SELECT * FROM audit.live_attempts").fetchall() == [('legacy','b','failed')]
         assert db.execute("SELECT * FROM audit.audit_cache").fetchall() == [("a", "текст")]
         assert db.execute("SELECT * FROM audit.audit_claims ORDER BY id").fetchall() == [(1, "same"), (8, "same")]
         assert db.execute("INSERT INTO audit.audit_claims(record) VALUES('new') RETURNING id").fetchone() == (9,)

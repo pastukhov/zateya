@@ -115,11 +115,7 @@ class VaultRetrieval:
                         skipped += 1
                         continue
                 # Keep the actual revision for verification, but never quote a generated preview.
-                if '<!-- zateya:' in text:
-                    text = re.sub(r'\n\n(?:<!-- site-private:start -->\n<!-- zateya:topic:start -->'
-                                  r'.*?<!-- zateya:topic:end -->\n<!-- site-private:end -->|'
-                                  r'<!-- zateya:night:start -->.*?<!-- zateya:night:end -->)\n?',
-                                  '', text, flags=re.S)
+                text = without_previews(text)
                 title=Path(name).stem;aliases=[]
                 if text.startswith('---\n') and '\n---\n' in text[:8192]:
                     try:
@@ -343,3 +339,12 @@ class VaultRetrieval:
                 skipped_files=skipped,truncated=truncated,matched_files=len(candidates),max_files=self.max_files,
                 max_file_bytes=self.max_file_bytes,max_total_bytes=self.max_total_bytes,
                 max_results=self.max_results,max_context_chars=self.max_context_chars)}
+
+
+def without_previews(text):
+    if '<!-- zateya:' in text:
+        text = re.sub(r'\n\n(?:<!-- site-private:start -->\n<!-- zateya:topic:start -->'
+                      r'.*?<!-- zateya:topic:end -->\n<!-- site-private:end -->|'
+                      r'<!-- zateya:night:start -->.*?<!-- zateya:night:end -->)\n?',
+                      lambda m: '\n\n' if m.end() < len(text) else '', text, flags=re.S)
+    return text

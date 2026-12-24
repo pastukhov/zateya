@@ -88,3 +88,13 @@ def test_generated_previews_are_not_search_evidence(store):
     record, = VaultRetrieval(store.root, respect_ai_review=True).scan().values()
     assert record[-2] == 'Author'
     assert record[-1] == digest(raw)
+
+
+@pytest.mark.parametrize('marker', [TOPIC, '<!-- zateya:night:start -->'])
+def test_middle_block_preserves_paragraphs(store, marker):
+    from .maintenance import ENDS
+    from .retrieval import VaultRetrieval
+    raw = f'First\n\n{marker}\nGenerated\n{ENDS[marker]}\nSecond'.encode()
+    store._write('ideas/a.md', raw)
+    record, = VaultRetrieval(store.root, respect_ai_review=True).scan().values()
+    assert record[-2] == 'First\n\nSecond'

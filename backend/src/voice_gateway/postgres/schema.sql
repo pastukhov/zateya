@@ -299,4 +299,6 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 CREATE TABLE public.version (number integer PRIMARY KEY);
 CREATE TABLE audit.live_revisions(
     path TEXT, raw TEXT, body TEXT NOT NULL, PRIMARY KEY(path,raw));
-INSERT INTO public.version VALUES(2);
+CREATE TABLE audit.live_attempts(
+    path TEXT, body TEXT, status TEXT NOT NULL, PRIMARY KEY(path,body));
+INSERT INTO public.version VALUES(3);

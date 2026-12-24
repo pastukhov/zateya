@@ -152,7 +152,7 @@ with admin("upgrade_check") as db:
     db.execute("INSERT INTO public.version VALUES(1)")
     install(db)
     install(db)
-    assert db.execute("SELECT number FROM public.version").fetchall() == [(2,)]
+    assert db.execute("SELECT number FROM public.version").fetchall() == [(3,)]
     assert db.execute("SELECT has_table_privilege('semantic','audit.live_revisions','INSERT')").fetchone()[0]
 PY
 "${compose[@]}" exec -T postgres python -m backend.src.voice_gateway.postgres.backup
