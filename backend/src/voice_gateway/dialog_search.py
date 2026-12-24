@@ -168,12 +168,20 @@ def dialog_search(vault, question, prior_search=None, *, semantic=None):
         choices = [page["title"] for page in pages]
         choices.extend(label for _, _, items, _ in _sequences(pages) for label in items)
         resolved = _match_term(query.split(". ", 1)[0], choices, fuzzy=True)
-        use_prior = bool(pages and continuation)
+        use_prior = continuation
+        if continuation and not pages:
+            query += ". " + prior_question[:500]
         if resolved:
             query += " " + resolved
         return query, prior if use_prior else None
 
     result = reader.search(question, prior_search, refine=refine, semantic=semantic)
+    pages = result["retrieved_pages"]
+    choose = getattr(semantic, "choose", None)
+    if len(pages) > 1 and callable(choose):
+        selected = choose(question, prior_question if use_prior else "", pages)
+        if type(selected) is int and 1 < selected <= len(pages):
+            pages.insert(0, pages.pop(selected - 1))
     result["dialog_hints"] = {
         "used_prior_search": use_prior,
         "resolved_term": resolved,

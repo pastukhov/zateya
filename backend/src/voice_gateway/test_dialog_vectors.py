@@ -31,3 +31,45 @@ def test_failed_connection_backs_off():
     for _ in range(2):
         assert rank("query", {"a": [(0, "data")]}) == {}
     stats.record.assert_not_called()
+
+
+def test_context_and_safe_selection(tmp_path):
+    from .dialog_search import dialog_search
+    for name in ('one', 'two', 'hidden'):
+        (tmp_path / (name+'.md')).write_text(
+            ('---\nai_review: false\n---\n' if name == 'hidden' else '') +
+            'Маяк у моря. Как там включают фонарь? ' + name)
+    class Ranker:
+        indexed = True
+        def rank(self, query, docs):
+            self.query = query
+            return {}, {}
+        def choose(self, question, previous, pages):
+            self.paths = [p['path'] for p in pages]
+            assert 'hidden.md' not in self.paths
+            return 2
+    ranker = Ranker()
+    prior = dict(question='Где маяк?', paths=[])
+    result = dialog_search(tmp_path, 'Как там включают фонарь?', prior, semantic=ranker)
+    assert 'маяк' in ranker.query
+    assert result['retrieved_pages'][0]['path'] == ranker.paths[1]
+    dialog_search(tmp_path, 'Как устроен Docker?', prior, semantic=ranker)
+    assert 'маяк' not in ranker.query
+
+
+def test_choose_accepts_only_existing_source_numbers():
+    stats = Mock()
+    pages = [dict(title=name, path=name, quotes=[], content='text') for name in ('a','b')]
+    answers = iter([2, 0, -1, 3, True, '2'])
+    def respond(request):
+        assert json.loads(request.content)['store'] is False
+        return httpx.Response(200, json=dict(status='completed', usage={'input_tokens':42},
+            output=[dict(type='message', content=[dict(type='output_text',
+                text=json.dumps({'id':next(answers)}))])]))
+    service = DialogVectors('fake', transport=httpx.MockTransport(respond), stats=stats)
+    assert [service.choose('q','',pages) for _ in range(6)] == [2,0,0,0,0,0]
+    assert stats.record.call_count == 6
+    def timeout(request):
+        raise httpx.ReadTimeout('unavailable')
+    offline = DialogVectors('fake', transport=httpx.MockTransport(timeout), stats=stats)
+    assert offline.choose('q','',pages) == 0
