@@ -43,7 +43,7 @@ count has been delivered. Failure/cancellation aborts the HTTP response instead
 of pretending that EOF was successful. The proxy disables response buffering;
 responses are private/no-store and carry X-Accel-Buffering:no.
 
-A durable SQLite claim is recorded before sending any bytes. Only one opt-in
+A durable PostgreSQL claim is recorded before sending any bytes. Only one opt-in
 request can claim a turn, including complete-file fallback. Disconnecting before
 receiving audio can therefore forfeit that playback; this conservative choice
 prevents automatic prefix replay after a lost connection or device reboot. Old

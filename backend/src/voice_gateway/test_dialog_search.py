@@ -71,7 +71,7 @@ def test_route_after_boundary_and_missing_private_history(tmp_path):
     assert hint["requested_segment"] == ["Сиануквиль", "острова", "Кампот"]
 
     secret = "Затея/wiki/secret.md"
-    write(tmp_path, secret, "---\nprivate: true\n---\n# Тайна\nАльфа → Секретон → Бета")
+    write(tmp_path, secret, "---\nai_review: false\n---\n# Тайна\nАльфа → Секретон → Бета")
     hidden = dialog_search(tmp_path, "Расскажи про Секретон",
                           {"question": "Тайный маршрут", "paths": [secret]})
     assert not hidden["dialog_hints"]["used_prior_search"]
@@ -85,7 +85,7 @@ def test_managed_knowledge_is_scanned_before_unrelated_folders(tmp_path):
     write(tmp_path, "Затея/ideas/a.md", "# Маршрут до Пномпеня\nОбратный вариант.")
     write(tmp_path, "Затея/wiki/concepts/primary.md",
           "# Поездка\n## Основной маршрут\n**Хошимин → Пномпень → Сиануквиль**")
-    result = VaultRetrieval(tmp_path, exclude_private=True, prioritize_zateya=True,
+    result = VaultRetrieval(tmp_path, respect_ai_review=True, prioritize_zateya=True,
                             max_files=1).search("Основной маршрут до Пномпеня")
     assert result["retrieved_pages"][0]["path"] == "Затея/wiki/concepts/primary.md"
 
@@ -139,7 +139,7 @@ def test_no_answer_for_unrelated_partial_matches(tmp_path):
 def test_semantic_only_match_and_private_filter(tmp_path):
     write(tmp_path, "storage.md", "# Архив\nСнимки дисков каждую ночь.")
     write(tmp_path, "unrelated.md", "# Лес\nСнимки леса.")
-    write(tmp_path, "secret.md", "---\nprivate: true\n---\n# Скрытое\nПароль")
+    write(tmp_path, "secret.md", "---\nai_review: false\n---\n# Скрытое\nПароль")
     def score(query, docs):
         assert "secret.md" not in docs
         return {"storage.md": (.78, 0), "unrelated.md": (.18, 0)}

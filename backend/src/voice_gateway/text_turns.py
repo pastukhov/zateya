@@ -242,7 +242,7 @@ class TextTurnProcessor:
                     self.knowledge.context, request.context_id, source_id, request.transcript
                 )
                 prior=self.dialogue.query_context(request.context_id) if self.dialogue else None
-                retrieved=await asyncio.to_thread(VaultRetrieval(self.knowledge.vault).search,
+                retrieved=await asyncio.to_thread(VaultRetrieval(self.knowledge.vault, respect_ai_review=True).search,
                                                   request.transcript,prior, expanded=False)
                 context.update(retrieved)
                 context["previous_query"]=prior
@@ -448,7 +448,7 @@ class TextTurnProcessor:
                 return response, context, metadata
             async with asyncio.timeout(budget):
                 retrieved = await asyncio.to_thread(
-                    VaultRetrieval(self.knowledge.vault).search,
+                    VaultRetrieval(self.knowledge.vault, respect_ai_review=True).search,
                     request.transcript, context.get("previous_query"), expanded=True,
                 )
                 def quotes(snapshot):

@@ -10,7 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
-import sqlite3
+from ..postgres import db as storage
 import tempfile
 
 from . import claims, worker_analysis as worker
@@ -31,9 +31,9 @@ _WORKERS = 5
 
 def _snapshot(vault, state):
     path = state / worker._DB
-    if not path.is_file() or path.is_symlink():
+    if not storage.enabled() and (not path.is_file() or path.is_symlink()):
         raise ValueError('missing_index')
-    with _directory(vault, ()) as root, closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+    with _directory(vault, ()) as root, closing(storage.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
         db.execute('BEGIN')
         binding = (str(vault.absolute()), *map(str, worker._directory_identity(root)),
                    '/' + json.dumps([worker._SCOPE, list(worker._ROOTS)], ensure_ascii=False))
@@ -51,7 +51,8 @@ def _snapshot(vault, state):
             doc = worker._read_current(root, (worker._SCOPE,), name, sha, worker._MAX_FILE_BYTES)
             if doc is None:
                 raise ValueError('changed_source')
-            docs[name] = doc
+            if not doc.ai_excluded:
+                docs[name] = doc
         if not docs:
             raise ValueError('empty_index')
         return docs

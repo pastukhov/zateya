@@ -16,7 +16,7 @@ Setup доступен в сети Wi-Fi диктофона или его точ
 звук, пытается отправить отчёт на `POST /api/devices/diagnostics` существующим
 токеном устройства. Предел — три попытки за бодрствование с паузами 5 и 15
 секунд. Сервер хранит последние 20 отчётов на устройство не дольше семи дней
-в `data/archive/diagnostics.sqlite`. Одинаковые `boot_id` и `sequence` принимаются
+в `diagnostics.device_diagnostics`. Одинаковые `boot_id` и `sequence` принимаются
 повторно без новой записи. Последний код ошибки также сохраняется в NVS и
 остаётся после полного выключения питания. Подробные счётчики текущего сеанса
 пока хранятся в RAM: после перезагрузки останется код, но не прежние значения
@@ -31,8 +31,8 @@ Setup доступен в сети Wi-Fi диктофона или его точ
 пик заполнения и максимальную задержку одного вызова записи. Сам код `04`
 не доказывает нехватку пропускной способности: нужна сверка с TCP и serial.
 
-Для чтения серверной базы на сервере используйте SQLite локально. Например,
-`sqlite3 /opt/zateya/data/archive/diagnostics.sqlite 'select created_at,payload from device_diagnostics order by created_at desc limit 5'`.
+Для чтения последних отчётов на сервере выполните
+`docker exec zateya-postgres-1 psql -h /pg/socket -d zateya -c 'select created_at,payload from diagnostics.device_diagnostics order by created_at desc limit 5'`.
 Не публикуйте полный файл базы: в нём есть идентификаторы устройств и метаданные
 времени, хотя нет секретов настроек.
 

@@ -12,10 +12,12 @@ flowchart LR
     subgraph G["Voice Gateway · один контейнер"]
       Q["Очередь и архив"]
       W["STT · проверка LLM-ответа<br/>Obsidian writer · Git publisher · TTS"]
-      DB[("SQLite<br/>задания и история LLM")]
       Q --> W
-      Q --> DB
     end
+    DB[("PostgreSQL + pgvector")]
+    Q --> DB
+    Worker[knowledge-worker] --> DB
+    Semantic[knowledge-semantic] --> DB
     P["OpenAI-совместимые API<br/>STT · Chat Completions · TTS"]
     O[("Obsidian vault<br/>sources · ideas · wiki · builds")]
     R[("Git origin")]
@@ -88,8 +90,8 @@ Compose запускает один backend под числовым неприв
 |---|---|---|
 | Голос, обработчик Алисы, публикация в Git | Контейнер `backend` | Постоянно. Архив и vault доступны для записи, SSH и прошивки для чтения |
 | Входящий вебхук Алисы | Контейнер `alice-proxy` | Профиль `alice`. Главный и рабочие процессы nginx используют UID/GID 101. Шаблон встроен в образ, временные файлы создаются в `/tmp` |
-| [Knowledge Worker](voice-knowledge.md#knowledge-worker) | Постоянный контейнер `knowledge-worker` из образа backend | Только чтение vault, отдельный том SQLite, без сети и ключей |
-| Проверка новых заметок | Постоянный контейнер `knowledge-semantic` | Чтение vault, журнал расходов в `knowledge-index`, связь с backend через `review-exchange`. Только здесь есть выделенный ключ анализа |
+| [Knowledge Worker](voice-knowledge.md#knowledge-worker) | Постоянный контейнер `knowledge-worker` из образа backend | Только чтение vault, схема catalogue, без сети и API-ключей |
+| Проверка новых заметок | Постоянный контейнер `knowledge-semantic` | Чтение vault, поиск и кеш анализа в PostgreSQL, обмен через схему exchange. Только здесь есть выделенный ключ анализа |
 | [Локальный поиск](voice-knowledge.md#локальный-индекс) | Разовый контейнер `index` из того же образа | Только по команде. Сеть выключена, vault подключён для чтения, своя SQLite в отдельном томе |
 | Запуск и остановка | `zateya.service` на хосте | Проверяет выпуск и запускает Compose из /opt/zateya |
 | Доставка | GitHub Actions и выделенный runner | После CI workflow публикует два подписанных образа в GHCR. Проверка подписей и загрузка выполняются в zateya.service |
@@ -97,8 +99,8 @@ Compose запускает один backend под числовым неприв
 ### Фоновая работа и ручной поиск
 
 В основном Compose воркер каждую минуту проверяет четыре папки Затеи.
-Незавершённые задания, индекс и пары заметок хранятся в одном томе
-`knowledge-index`. Воркер не слушает портов. Голосовой обработчик
+Незавершённые задания, индекс и пары заметок хранятся в схеме catalogue
+[PostgreSQL](operations/postgres.md). Воркер не слушает портов. Голосовой обработчик
 не ждёт индексации, не читает эту очередь и остаётся единственным
 компонентом приложения, записывающим заметки. Ручной индекс для произвольной
 папки по-прежнему запускается отдельно и не использует том воркера.

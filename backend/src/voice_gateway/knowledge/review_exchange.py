@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from ..postgres import db as storage
 
 from .review_store import STATUSES
 
@@ -22,9 +23,10 @@ class Exchange:
 
     @contextmanager
     def _db(self):
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        os.close(fd)
-        db = sqlite3.connect(self.path, timeout=5)
+        if not storage.enabled():
+            fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            os.close(fd)
+        db = storage.connect(self.path, timeout=5)
         db.row_factory = sqlite3.Row
         try:
             with db:

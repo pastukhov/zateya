@@ -27,6 +27,10 @@ def _validate(status, reason):
 
 @contextmanager
 def _transaction(db):
+    if hasattr(db, "atomic"):
+        with db.atomic():
+            yield
+        return
     # A savepoint works both inside an existing transaction and independently.
     db.execute('SAVEPOINT question_review')
     try:

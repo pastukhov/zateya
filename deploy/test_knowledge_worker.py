@@ -38,7 +38,7 @@ def test_worker_compose_is_isolated(tmp_path):
     assert worker["user"] == backend["user"] == "1234:2345"
     assert worker["cap_drop"] == ["ALL"]
     assert worker["security_opt"] == ["no-new-privileges:true"]
-    assert worker["environment"] == {"TMPDIR": "/tmp", "ZATEYA_INDEX_NAME": "obsidian"}
+    assert worker["environment"] == {"TMPDIR": "/tmp", "ZATEYA_INDEX_NAME": "obsidian", "ZATEYA_PG_ROLE": "worker"}
     for service_name in ("backend", "knowledge-worker", "knowledge-semantic", "alice-proxy"):
         service = config["services"][service_name]
         assert service["read_only"] is True
@@ -46,7 +46,7 @@ def test_worker_compose_is_isolated(tmp_path):
         assert service["environment"]["TMPDIR"] == "/tmp"
     semantic = config["services"]["knowledge-semantic"]
     assert semantic["environment"] == {
-        "TMPDIR": "/tmp", "ZATEYA_INDEX_NAME": "obsidian", "ZATEYA_AUDIT_OPENAI_KEY": "", "VOICE_BIND_PORT": "8080",
+        "ZATEYA_PG_ROLE": "semantic", "TMPDIR": "/tmp", "ZATEYA_INDEX_NAME": "obsidian", "ZATEYA_AUDIT_OPENAI_KEY": "", "VOICE_BIND_PORT": "8080",
     }
     proxy_environment = config["services"]["alice-proxy"]["environment"]
     # Compose versions differ in whether the normalized form escapes $.
@@ -58,7 +58,7 @@ def test_worker_compose_is_isolated(tmp_path):
     assert int(worker["mem_limit"]) == 512 * 1024 * 1024
     for key in (
         "build", "env_file", "ports", "networks",
-        "privileged", "devices", "cap_add", "depends_on", "profiles",
+        "privileged", "devices", "cap_add", "profiles",
         "volumes_from", "secrets",
     ):
         assert not worker.get(key)
@@ -67,9 +67,9 @@ def test_worker_compose_is_isolated(tmp_path):
     assert worker["command"] == [*prefix, "run", "--interval", "60"]
     assert worker["healthcheck"]["test"] == ["CMD", *prefix, "health", "--interval", "60"]
 
-    assert len(worker["volumes"]) == 2
+    assert len(worker["volumes"]) == 4
     mounts = {mount["target"]: mount for mount in worker["volumes"]}
-    assert set(mounts) == {"/vault", "/data/index"}
+    assert set(mounts) == {"/vault", "/data/index", "/pg/socket", "/pg/client"}
     vault, index = mounts["/vault"], mounts["/data/index"]
     assert vault["type"] == "bind"
     assert Path(vault["source"]) == COMPOSE.parent / "data/obsidian"
@@ -80,7 +80,18 @@ def test_worker_compose_is_isolated(tmp_path):
     assert index["type"] == "volume"
     assert index["source"] == "knowledge-index"
     assert not index.get("read_only")
-    assert set(config["volumes"]) == {"knowledge-index", "review-exchange"}
+    pg = config["services"]["postgres"]
+    assert pg["network_mode"] == "none" and pg["read_only"]
+    assert pg["user"] == "postgres" and pg["image"] == backend["image"]
+    assert not pg.get("ports") and pg["cap_drop"] == ["ALL"]
+    assert set(config["volumes"]) == {"knowledge-index", "review-exchange", "pg-state",
+                                     "pg-worker", "pg-backend", "pg-semantic", "pg-socket", "pg-backup"}
+    for service, role in [(backend, "backend"), (worker, "worker"), (semantic, "semantic")]:
+        assert service["depends_on"]["postgres"]["condition"] == "service_healthy"
+        assert service["environment"]["ZATEYA_PG_ROLE"] == role
+        assert {v["source"] for v in service["volumes"] if v["source"].startswith("pg-")} == {
+            "pg-socket", f"pg-{role}"}
+        assert all(v["read_only"] for v in service["volumes"] if v["target"].startswith("/pg/"))
     assert not semantic.get("profiles")
     assert semantic["restart"] == "unless-stopped"
     assert semantic["command"][-1].endswith(".live_review")

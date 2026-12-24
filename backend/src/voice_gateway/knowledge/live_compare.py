@@ -19,13 +19,13 @@ _SERVICE_FIELD = re.compile(
     re.I,
 )
 _FENCE = re.compile(r'^\s*(?:`{3,}|~{3,})')
-_SITE_PRIVATE = re.compile(r'<!-- site-private:start -->.*?(?:<!-- site-private:end -->|\Z)', re.S)
+_GENERATED_LINKS = re.compile(r'<!-- site-private:start -->\s*> \[!info\]- Связи Затеи.*?(?:<!-- site-private:end -->|\Z)', re.S)
 _COMMENT = re.compile(r'<!--.*?(?:-->|\Z)|%%.*?(?:%%|\Z)', re.S)
 
 
 def _clean(path, text):
     _, _, body = _metadata(path, text)
-    body = _COMMENT.sub('\n', _PRIVATE.sub('\n', _SITE_PRIVATE.sub('\n', body)))
+    body = _COMMENT.sub('\n', _PRIVATE.sub('\n', _GENERATED_LINKS.sub('\n', body)))
     lines = []
     fenced = service = False
     for line in body.splitlines():

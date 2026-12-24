@@ -4,6 +4,7 @@ import logging
 import math
 from pathlib import Path
 import sqlite3
+from .postgres import db as storage
 import threading
 
 from .knowledge.audit_state import _state_path
@@ -46,8 +47,8 @@ class ModelUsage:
             logger.warning("Model statistics unavailable")
 
     def _write(self, source, model, usage):
-        path = _state_path('/vault', self.path)
-        with closing(sqlite3.connect(path, timeout=0.025, isolation_level=None)) as db:
+        path = self.path if storage.enabled() else _state_path('/vault', self.path)
+        with closing(storage.connect(path, timeout=0.025, isolation_level=None)) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS usage(
                 day TEXT, source TEXT, model TEXT, responses INTEGER, unknown INTEGER,
                 input_tokens INTEGER, output_tokens INTEGER, cached_tokens INTEGER,
@@ -55,19 +56,19 @@ class ModelUsage:
                 PRIMARY KEY(day, source, model))""")
             db.execute("""INSERT INTO usage VALUES(date('now'),?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(day,source,model) DO UPDATE SET
-                responses=responses+1, unknown=unknown+excluded.unknown,
-                input_tokens=input_tokens+excluded.input_tokens,
-                output_tokens=output_tokens+excluded.output_tokens,
-                cached_tokens=cached_tokens+excluded.cached_tokens,
-                input_audio_tokens=input_audio_tokens+excluded.input_audio_tokens,
-                output_audio_tokens=output_audio_tokens+excluded.output_audio_tokens,
-                seconds=seconds+excluded.seconds""", (source, model, *_counts(usage)))
+                responses=usage.responses+1, unknown=usage.unknown+excluded.unknown,
+                input_tokens=usage.input_tokens+excluded.input_tokens,
+                output_tokens=usage.output_tokens+excluded.output_tokens,
+                cached_tokens=usage.cached_tokens+excluded.cached_tokens,
+                input_audio_tokens=usage.input_audio_tokens+excluded.input_audio_tokens,
+                output_audio_tokens=usage.output_audio_tokens+excluded.output_audio_tokens,
+                seconds=usage.seconds+excluded.seconds""", (source, model, *_counts(usage)))
 
     def rows(self):
-        if not self.path.exists():
+        if not storage.enabled() and not self.path.exists():
             return []
-        path = _state_path('/vault', self.path)
-        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        path = self.path if storage.enabled() else _state_path('/vault', self.path)
+        with closing(storage.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute("SELECT * FROM usage ORDER BY day DESC, source, model")]
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from ..postgres import db as storage
 import threading
 import time
 import uuid
@@ -72,9 +73,10 @@ class UsageStore:
 
     @contextmanager
     def _connect(self):
-        connection = sqlite3.connect(self.path, timeout=0.15, isolation_level=None)
+        connection = storage.connect(self.path, timeout=0.15, isolation_level=None)
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA busy_timeout=150")
+        if not storage.enabled():
+            connection.execute("PRAGMA busy_timeout=150")
         try:
             yield connection
         finally:
@@ -83,8 +85,9 @@ class UsageStore:
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._write_lock, self._connect() as connection:
-            connection.execute("PRAGMA journal_mode=WAL")
-            connection.executescript(_SCHEMA)
+            if not storage.enabled():
+                connection.execute("PRAGMA journal_mode=WAL")
+                connection.executescript(_SCHEMA)
             connection.execute(
                 "INSERT OR IGNORE INTO metadata(key, value) VALUES ('started_at', ?)",
                 (str(time.time()),),

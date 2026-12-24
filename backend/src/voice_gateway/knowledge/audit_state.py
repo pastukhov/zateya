@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import sqlite3
+from ..postgres import db as storage
 import stat
 
 _APPLICATION_ID = 0x5A415544  # ZAUD
@@ -37,7 +38,10 @@ class AuditState:
     def __init__(self, vault, path):
         self.db = None
         try:
-            self.db = sqlite3.connect(_state_path(vault, path), timeout=5, isolation_level=None, check_same_thread=False)
+            if storage.enabled():
+                self.db = storage.connect(path)
+                return
+            self.db = storage.connect(_state_path(vault, path), timeout=5, isolation_level=None, check_same_thread=False)
             self.db.execute('PRAGMA synchronous=FULL')
             with self._transaction():
                 app_id = self.db.execute('PRAGMA application_id').fetchone()[0]

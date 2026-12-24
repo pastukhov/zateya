@@ -12,10 +12,12 @@ flowchart LR
     subgraph G["Voice Gateway · one container"]
       Q["Queue and archive"]
       W["STT · validate LLM reply<br/>Obsidian writer · Git publisher · TTS"]
-      DB[("SQLite<br/>jobs and LLM history")]
       Q --> W
-      Q --> DB
     end
+    DB[("PostgreSQL + pgvector")]
+    Q --> DB
+    Worker[knowledge-worker] --> DB
+    Semantic[knowledge-semantic] --> DB
     P["OpenAI-compatible APIs<br/>STT · Chat Completions · TTS"]
     O[("Obsidian vault<br/>sources · ideas · wiki · builds")]
     R[("Git origin")]

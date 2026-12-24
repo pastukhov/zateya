@@ -3,7 +3,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
-import sqlite3
+from ..postgres import db as storage
 
 from .audit import _directory, _normalized_name
 from .local_index import _directory_identity, _read_current, _state_path, run_index
@@ -75,7 +75,7 @@ def _sync(connection, report):
     connection.execute('INSERT INTO worker_coverage VALUES (?)', (int(report['coverage']['truncated']),))
     connection.execute('DELETE FROM jobs WHERE version != ?', (_VERSION,))
     # Retain derived results for unseen documents but exclude them from review.
-    connection.execute('UPDATE jobs SET visible=(path IN (SELECT path FROM current_documents))')
+    connection.execute('UPDATE jobs SET visible=CASE WHEN path IN (SELECT path FROM current_documents) THEN 1 ELSE 0 END')
     connection.execute(
         'INSERT OR IGNORE INTO jobs(path,sha256,version,done,visible) '
         'SELECT path,sha256,?,0,1 FROM documents JOIN current_documents USING(path)', (_VERSION,))
@@ -132,13 +132,15 @@ def review(vault: Path, state: Path, limit: int, *, context=False):
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError('Review limit must be between 1 and 100')
     path = state / _DB
-    if not path.exists():
+    if not storage.enabled() and not path.exists():
         return dict(candidates=[], skipped=0, pending=0, truncated=True)
-    path, _ = _state_path(vault.absolute(), path)
+    if not storage.enabled():
+        path, _ = _state_path(vault.absolute(), path)
     candidates = []
     skipped = 0
-    with _directory(vault, ()) as root, closing(sqlite3.connect(path)) as connection:
-        connection.execute('PRAGMA query_only=ON')
+    with _directory(vault, ()) as root, closing(storage.connect(path)) as connection:
+        if not storage.enabled():
+            connection.execute('PRAGMA query_only=ON')
         binding = (str(vault.absolute()), *map(str, _directory_identity(root)),
                    '/' + json.dumps([_SCOPE, list(_ROOTS)], ensure_ascii=False))
         if connection.execute('SELECT vault,device,inode,scope FROM binding').fetchall() != [binding]:

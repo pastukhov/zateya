@@ -175,9 +175,11 @@ class _Document:
     sha256: str
     body: set[str]
     headline: set[str]
+    ai_excluded: bool
 
 
 def _document(path, raw):
+    from .eligibility import ai_excluded
     content = raw.decode('utf-8')
     title, aliases, content = _metadata(path, content)
     if not content.strip():
@@ -186,6 +188,7 @@ def _document(path, raw):
         path, title, aliases, content, hashlib.sha256(raw).hexdigest(),
         _topic_words(content),
         _topic_words(' '.join([title, Path(path).stem, *aliases])),
+        ai_excluded(raw.decode("utf-8")),
     )
 
 

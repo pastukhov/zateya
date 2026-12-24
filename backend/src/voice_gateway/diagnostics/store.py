@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from ..postgres import db as storage
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,9 +22,10 @@ class DiagnosticsStore:
     @contextmanager
     def _connect(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(self.path, timeout=15, isolation_level=None)
+        db = storage.connect(self.path, timeout=15, isolation_level=None)
         try:
-            db.execute("PRAGMA journal_mode=WAL")
+            if not storage.enabled():
+                db.execute("PRAGMA journal_mode=WAL")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS device_diagnostics (
                     device_id TEXT NOT NULL,

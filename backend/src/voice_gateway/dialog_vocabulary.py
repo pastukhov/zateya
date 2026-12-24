@@ -1,4 +1,4 @@
-"""Bounded terms for speech recognition from non-private concept pages."""
+"""Bounded terms for speech recognition from AI-eligible concept pages."""
 import os
 import re
 import stat
@@ -6,7 +6,7 @@ from contextlib import ExitStack
 from itertools import islice
 
 from .dialog_search import _sequences
-from .knowledge.live_review import _private
+from .knowledge.eligibility import ai_excluded
 
 
 def recognition_terms(vault):
@@ -35,7 +35,7 @@ def recognition_terms(vault):
                         text = raw.decode("utf-8")
                 except (OSError, UnicodeError):
                     continue
-                if _private(text) or re.search(r"(?im)^status: *['\"]?(draft|archived|superseded)\b", text):
+                if ai_excluded(text) or re.search(r"(?im)^status: *['\"]?(draft|archived|superseded)\b", text):
                     continue
                 labels = re.findall(r"(?m)^# (.+)$|\[\[([^]\n]+)\]\]", text)
                 phrases = [heading or link.split("|")[-1].split("/")[-1] for heading, link in labels]

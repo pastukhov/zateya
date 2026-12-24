@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import sqlite3
+from ..postgres import db as storage
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -39,10 +40,12 @@ class VoiceJobStore:
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         self.database.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.database, timeout=15, isolation_level=None)
-        os.chmod(self.database, 0o600)
+        connection = storage.connect(self.database, timeout=15, isolation_level=None)
+        if not storage.enabled():
+            os.chmod(self.database, 0o600)
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA busy_timeout = 15000")
+        if not storage.enabled():
+            connection.execute("PRAGMA busy_timeout = 15000")
         try:
             yield connection
         finally:
@@ -51,6 +54,8 @@ class VoiceJobStore:
     def initialize(self) -> None:
         self.staging.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
+            if storage.enabled():
+                return
             connection.execute("PRAGMA journal_mode = WAL")
             # Keep request identities even if their audio is removed. An offline
             # recorder can repeat a request after an unbounded disconnect.

@@ -156,7 +156,7 @@ def test_read_only_tool_and_usage(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(logger, "propagate", False)
     caplog.set_level("INFO", logger=logger.name)
     (tmp_path / 'meeting.md').write_text('# Встреча\nУтвердили пятницу.')
-    (tmp_path / 'private.md').write_text('---\nprivate: true\n---\n# Встреча\nНе передавать.')
+    (tmp_path / 'private.md').write_text('---\nai_review: false\n---\n# Встреча\nНе передавать.')
 
     async def scenario():
         device, provider, ledger = Device(), Provider(), Ledger()

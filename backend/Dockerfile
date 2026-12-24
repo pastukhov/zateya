@@ -26,14 +26,14 @@ ADD --checksum=sha256:961d5ff98a17f4aa6de69864d0aa71fa5bac682301d2b5d17a3f24c5c9
 RUN python -m zipfile -e /build/ru.zip /opt/
 
 # ---- runtime stage --------------------------------------------------------
-FROM python:3.12-slim
+FROM python:3.12-slim-trixie
 
 ARG ZATEYA_UID=1000
 ARG ZATEYA_GID=1000
 
 # The gateway publishes the Obsidian Git outbox to origin itself.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends git openssh-client libopus0 ffmpeg \
+RUN mkdir -p /etc/postgresql-common && echo "create_main_cluster = false" > /etc/postgresql-common/createcluster.conf && apt-get update \
+    && apt-get install -y --no-install-recommends git openssh-client libopus0 ffmpeg postgresql-17 postgresql-17-pgvector \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root user (ТЗ §37: container must not run as root when avoidable).
@@ -73,6 +73,9 @@ COPY --chown=app:app backend/ /app/backend/
 RUN mkdir -p /data/archive /data/obsidian /data/index /data/review \
     && chown -R app:app /data
 
+RUN mkdir -p /pg/state /pg/socket /pg/backend /pg/worker /pg/semantic /pg/backup \
+    && chown -R postgres:postgres /pg
+ENV PATH="/usr/lib/postgresql/17/bin:${PATH}"
 # Drop privileges: the server process runs as the non-root `app` user.
 USER app
 

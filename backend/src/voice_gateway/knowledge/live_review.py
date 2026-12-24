@@ -5,11 +5,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import threading
 import time
 
-import yaml
+from .eligibility import ai_excluded
 
 from .audit import _directory, _read_markdown
 from .audit_client import Client
@@ -30,33 +29,6 @@ def _sha(text):
 def _read(vault, path):
     with _directory(vault, Path(path).parts[:-1]) as parent:
         return _read_markdown(parent, Path(path).name, _MAX_FILE_BYTES).decode()
-
-
-def _private(text):
-    if not text.lstrip('\ufeff').startswith('---'):
-        return False
-    front = re.split(r'(?m)^---[ \t]*\r?$', text.lstrip('\ufeff'), maxsplit=2)
-    if len(front) != 3 or len(front[1]) > 8192:
-        return True
-    try:
-        fields = yaml.compose(front[1], Loader=yaml.SafeLoader)
-    except (yaml.YAMLError, RecursionError):
-        return True
-    if fields is None:
-        return False
-    if not isinstance(fields, yaml.MappingNode):
-        return True
-    for key, value in fields.value:
-        if not isinstance(key, yaml.ScalarNode) or key.value == '<<':
-            return True
-        field = key.value.lower()
-        if field in ('private', 'ai_review'):
-            if not isinstance(value, yaml.ScalarNode):
-                return True
-            allowed = ('false', 'off', 'no', '0') if field == 'private' else ('true', 'on', 'yes', '1')
-            if value.value.strip().lower() not in allowed:
-                return True
-    return False
 
 
 def _prior(db, texts):
@@ -95,7 +67,8 @@ def _questions(db, texts):
 
 
 def cycle(vault, state, key, *, transport=None, retry=False):
-    if not (state / 'semantic.sqlite').is_file():
+    from ..postgres import db as storage
+    if not storage.enabled() and not (state / 'semantic.sqlite').is_file():
         raise ValueError('missing_audit_state')
     exchange = Exchange()
     with Client(vault, state, key, transport) as client:
@@ -117,7 +90,7 @@ def cycle(vault, state, key, *, transport=None, retry=False):
             text = _read(vault, path)
             if _sha(text) != doc.sha256:
                 raise ValueError('changed_source')
-            if not _private(text):
+            if not ai_excluded(text):
                 texts[path] = text
         seen = dict(db.execute('SELECT path,status FROM live_seen'))
         if not seen and texts:
@@ -136,7 +109,7 @@ def cycle(vault, state, key, *, transport=None, retry=False):
             elif sha in hashes:
                 db.execute("INSERT INTO live_seen VALUES(?,?,'copy')", (path, sha))
                 continue
-            db.execute("INSERT OR REPLACE INTO live_seen VALUES(?,?,'started')", (path, sha))
+            db.execute("INSERT INTO live_seen VALUES(?,?,'started') ON CONFLICT(path) DO UPDATE SET sha=excluded.sha,status=excluded.status", (path, sha))
             try:
                 claims, items = compare_new(client, path, text, _prior(db, texts), texts)
                 verify = {path} | {c['path'] for item in items for c in item['citations']}
