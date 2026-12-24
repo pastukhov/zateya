@@ -129,6 +129,9 @@ jobs:
           DEPLOY_SEQUENCE: ${{ github.run_number }}
           BACKEND_DIGEST: ${{ needs.publish.outputs.backend_digest }}
           ALICE_DIGEST: ${{ needs.publish.outputs.alice_digest }}
+          ZATEYA_PG_BACKEND_PASSWORD: ${{ secrets.ZATEYA_PG_BACKEND_PASSWORD }}
+          ZATEYA_PG_WORKER_PASSWORD: ${{ secrets.ZATEYA_PG_WORKER_PASSWORD }}
+          ZATEYA_PG_SEMANTIC_PASSWORD: ${{ secrets.ZATEYA_PG_SEMANTIC_PASSWORD }}
           ZATEYA_DELIVERY_KEY: ${{ secrets.ZATEYA_DELIVERY_KEY }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           VOICE_DEVICE_TOKENS: ${{ secrets.VOICE_DEVICE_TOKENS }}
@@ -153,8 +156,8 @@ jobs:
                                      validate=True)
               groups = {
                   "backend": ("LLM_API_KEY", "VOICE_DEVICE_TOKENS", "VOICE_API_KEY",
-                              "ALICE_SKILL_ID", "ALICE_ALLOWED_YANDEX_ID"),
-                  "semantic": ("ZATEYA_AUDIT_OPENAI_KEY",),
+                              "ALICE_SKILL_ID", "ALICE_ALLOWED_YANDEX_ID", "ZATEYA_PG_BACKEND_PASSWORD"),
+                  "semantic": ("ZATEYA_AUDIT_OPENAI_KEY", "ZATEYA_PG_SEMANTIC_PASSWORD"),
               }
               payload = {
                   "sha": sha, "sequence": sequence,
@@ -171,6 +174,14 @@ jobs:
                          for name, value in values.items()):
                       raise ValueError
                   payload[role] = values
+              passwords = [os.environ[f"ZATEYA_PG_{role}_PASSWORD"]
+                           for role in ("BACKEND", "WORKER", "SEMANTIC")]
+              if len(set(passwords)) != 3 or not all(re.fullmatch(r"[a-zA-Z0-9_-]{64}", p) for p in passwords):
+                  raise ValueError
+              # The installed unit validates exactly two environment groups.
+              # Neither API client receives the full worker credential.
+              payload["backend"]["ZATEYA_PG_WORKER_A"] = passwords[1][:32]
+              payload["semantic"]["ZATEYA_PG_WORKER_B"] = passwords[1][32:]
               nonce = os.urandom(12)
               ciphertext = AESGCM(key).encrypt(nonce, json.dumps(payload).encode(),
                                                b"zateya-release-v2")

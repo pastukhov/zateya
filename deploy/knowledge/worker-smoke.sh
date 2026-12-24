@@ -7,6 +7,12 @@ project="zateya-worker-smoke-${scratch##*.}"
 project=${project,,}
 export ZATEYA_INDEX_SMOKE_IMAGE="${ZATEYA_INDEX_SMOKE_IMAGE:-zateya-voice-gateway:latest}"
 
+# Disposable passwords, independent from the invoking shell and production.
+export ZATEYA_PG_BACKEND_PASSWORD=$(printf 'x%.0s' {1..64})
+export ZATEYA_PG_SEMANTIC_PASSWORD=$(printf 'z%.0s' {1..64})
+export ZATEYA_PG_WORKER_A=$(printf 'a%.0s' {1..32})
+export ZATEYA_PG_WORKER_B=$(printf 'b%.0s' {1..32})
+
 # Reuse the production service definition with isolated paths and a fresh volume.
 cp "$root/docker-compose.yml" "$scratch/docker-compose.yml"
 cat > "$scratch/override.yml" <<'YAML'

@@ -1,7 +1,6 @@
 """Store connections. Compose explicitly selects PostgreSQL, never a fallback."""
 from contextlib import contextmanager
 import os
-from pathlib import Path
 import sqlite3
 from urllib.parse import unquote, urlsplit
 
@@ -18,7 +17,7 @@ def enabled():
 def session(*, autocommit=False):
     role = os.environ["ZATEYA_PG_ROLE"]
     return psycopg.connect(host="/pg/socket", user=role, dbname="zateya",
-                           password=Path("/pg/client/password").read_text(),
+                           password=os.environ[f"ZATEYA_PG_{role.upper()}_PASSWORD"],
                            connect_timeout=3, autocommit=autocommit)
 
 

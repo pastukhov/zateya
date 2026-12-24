@@ -73,7 +73,7 @@ COPY --chown=app:app backend/ /app/backend/
 RUN mkdir -p /data/archive /data/obsidian /data/index /data/review \
     && chown -R app:app /data
 
-RUN mkdir -p /pg/state /pg/socket /pg/backend /pg/worker /pg/semantic /pg/backup \
+RUN mkdir -p /pg/state /pg/socket /pg/backup \
     && chown -R postgres:postgres /pg
 ENV PATH="/usr/lib/postgresql/17/bin:${PATH}"
 # Drop privileges: the server process runs as the non-root `app` user.

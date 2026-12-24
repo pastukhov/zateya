@@ -126,4 +126,6 @@ if __name__ == "__main__":
     except Exception as error:
         print("Migration aborted", type(error).__name__, getattr(error, "sqlstate", None), flush=True)
         raise SystemExit(1) from None
+    for label in ("A", "B"):
+        os.environ.pop(f"ZATEYA_PG_WORKER_{label}", None)
     os.execvp(sys.argv[1], sys.argv[1:])

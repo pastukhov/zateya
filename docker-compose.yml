@@ -25,6 +25,8 @@ services:
     entrypoint: ["python", "-m", "backend.src.voice_gateway.postgres.migrate"]
     environment:
       ZATEYA_PG_ROLE: backend
+      ZATEYA_PG_BACKEND_PASSWORD: "${ZATEYA_PG_BACKEND_PASSWORD:-}"
+      ZATEYA_PG_WORKER_A: "${ZATEYA_PG_WORKER_A:-}"
       TMPDIR: /tmp
       VOICE_BIND_HOST: ${VOICE_BIND_HOST:-0.0.0.0}
       VOICE_BIND_PORT: ${VOICE_BIND_PORT:-8080}
@@ -80,7 +82,6 @@ services:
       - ./data/obsidian:/data/obsidian
       - ./data/ssh:/data/ssh:ro
       - pg-socket:/pg/socket:ro
-      - pg-backend:/pg/client:ro
     healthcheck:
       test:
         - CMD
@@ -110,6 +111,7 @@ services:
     entrypoint: ["python", "-m", "backend.src.voice_gateway.postgres.migrate"]
     environment:
       ZATEYA_PG_ROLE: worker
+      ZATEYA_PG_WORKER_PASSWORD: "${ZATEYA_PG_WORKER_A:-}${ZATEYA_PG_WORKER_B:-}"
       TMPDIR: /tmp
       ZATEYA_INDEX_NAME: ${ZATEYA_INDEX_NAME:-obsidian}
     cpus: 0.5
@@ -124,7 +126,6 @@ services:
           create_host_path: false
       - knowledge-index:/data/index
       - pg-socket:/pg/socket:ro
-      - pg-worker:/pg/client:ro
     healthcheck:
       test: ["CMD", "python", "-m", "backend.src.voice_gateway.knowledge.worker", "health", "--interval", "60"]
       interval: 15s
@@ -149,6 +150,8 @@ services:
     entrypoint: ["python", "-m", "backend.src.voice_gateway.postgres.migrate"]
     environment:
       ZATEYA_PG_ROLE: semantic
+      ZATEYA_PG_SEMANTIC_PASSWORD: "${ZATEYA_PG_SEMANTIC_PASSWORD:-}"
+      ZATEYA_PG_WORKER_B: "${ZATEYA_PG_WORKER_B:-}"
       TMPDIR: /tmp
       VOICE_BIND_PORT: ${VOICE_BIND_PORT:-8080}
       ZATEYA_AUDIT_OPENAI_KEY: ${ZATEYA_AUDIT_OPENAI_KEY:-}
@@ -166,7 +169,6 @@ services:
       - knowledge-index:/data/index
       - review-exchange:/data/review
       - pg-socket:/pg/socket:ro
-      - pg-semantic:/pg/client:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',8091),timeout=2).close()"]
       interval: 5s
@@ -189,13 +191,13 @@ services:
     command: ["python", "-m", "backend.src.voice_gateway.postgres.server"]
     environment:
       TMPDIR: /tmp
+      ZATEYA_PG_BACKEND_PASSWORD: "${ZATEYA_PG_BACKEND_PASSWORD:-}"
+      ZATEYA_PG_SEMANTIC_PASSWORD: "${ZATEYA_PG_SEMANTIC_PASSWORD:-}"
+      ZATEYA_PG_WORKER_PASSWORD: "${ZATEYA_PG_WORKER_A:-}${ZATEYA_PG_WORKER_B:-}"
     volumes:
       - pg-state:/pg/state
       - pg-backup:/pg/backup
       - pg-socket:/pg/socket
-      - pg-worker:/pg/worker
-      - pg-backend:/pg/backend
-      - pg-semantic:/pg/semantic
     healthcheck:
       test: ["CMD-SHELL", "test -e /tmp/serving && pg_isready -qh /pg/socket -d zateya"]
       interval: 3s
@@ -250,20 +252,5 @@ volumes:
   knowledge-index:
   review-exchange:
   pg-socket:
-  pg-backend:
-    driver_opts:
-      type: tmpfs
-      device: tmpfs
-      o: "size=64k,uid=100,mode=0711,nosuid,nodev,noexec"
-  pg-worker:
-    driver_opts:
-      type: tmpfs
-      device: tmpfs
-      o: "size=64k,uid=100,mode=0711,nosuid,nodev,noexec"
-  pg-semantic:
-    driver_opts:
-      type: tmpfs
-      device: tmpfs
-      o: "size=64k,uid=100,mode=0711,nosuid,nodev,noexec"
   pg-state:
   pg-backup:
