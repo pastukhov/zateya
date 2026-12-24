@@ -99,7 +99,10 @@ def _boundary(question):
 
 
 def skip_notes(question):
-    return bool(re.search(r"(?i)\b(?:без (?:моих )?заметок|не (?:ищи|смотри|заглядывай) в (?:моих )?заметк)", question))
+    return bool(re.search(
+        r"(?i)\b(?:без (?:поиска в )?(?:моих )?замет(?:ок|ках)|"
+        r"не (?:ищи|смотри|заглядывай) в (?:моих )?заметк(?:ах|и|е|у)|"
+        r"не используй (?:мои )?заметки)\b", " ".join(question.split())))
 
 
 def known_boundary(question, vocabulary):
