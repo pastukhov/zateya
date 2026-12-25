@@ -1,0 +1,2 @@
+        # Only replies to Docker connections to the Zateya home ingress.
+        iifname "wg-hub" oifname "br-*" ip saddr 192.168.11.2 tcp sport 7071 ip daddr 172.18.0.0/16 ct direction reply ct state established ct status snat ct original ip daddr 192.168.11.2 ct original proto-dst 7071 counter accept
