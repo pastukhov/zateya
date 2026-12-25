@@ -1,125 +1,16 @@
 [Unit]
-Description=Zateya voice gateway (Docker Compose)
+Description=Zateya Compose services
 Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
-RequiresMountsFor=/opt/zateya
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-WorkingDirectory=/opt/zateya
-UMask=0077
-TimeoutStartSec=20min
-TimeoutStopSec=60
-ExecStartPre=/usr/bin/test -d /opt/zateya/data/obsidian/.git
-# A deployment restart keeps the live stack until verification completes.
-ExecStop=/bin/sh -c 'test -s /var/lib/zateya-delivery/inbox || exec /usr/bin/docker compose -p zateya stop -t 30'
-StandardInput=data
-ExecStart=/usr/bin/python3 -I -
-StandardInputText=import base64, json, os, re, stat, subprocess, tempfile
-StandardInputText=from pathlib import Path
-StandardInputText=from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
-StandardInputText=state = Path("/var/lib/zateya-delivery")
-StandardInputText=env = Path(".env")
-StandardInputText=compose = ["docker", "compose", "-p", "zateya"]
-StandardInputText=git = ["git", "-c", "core.hooksPath=/dev/null"]
-StandardInputText=identity = "https://github.com/pastukhov/zateya/.github/workflows/deploy.yml@refs/heads/main"
-
-StandardInputText=def run(*args):
-StandardInputText=\s   return subprocess.check_output(args, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=360).decode().strip()
-
-StandardInputText=ENV_RECORD = re.compile(
-StandardInputText=\s   r"""(?mx) ^[\\t ]* (?:export[\\t ]+)? (?P<name>[\\w.-]+) [\\t ]*
-StandardInputText=\s   (?: [=:][\\t ]* (?: '(?:\\\\'|(?!\\\\')[^'])*' | "(?:\\\\[\\s\\S]|[^"\\\\])*" | [^\\r\\n]* ) )?
-StandardInputText=\s   [\\t ]* (?:\\#[^\\r\\n]*)? \\r? (?:\\n|$) """
-StandardInputText=)
-
-StandardInputText=def replace(path, data, mode=0o600):
-StandardInputText=\s   with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".env.", delete=False) as f:
-StandardInputText=\s       try:
-StandardInputText=\s           f.write(data)
-StandardInputText=\s           f.flush()
-StandardInputText=\s           os.fchmod(f.fileno(), mode)
-StandardInputText=\s           os.fsync(f.fileno())
-StandardInputText=\s           os.replace(f.name, path)
-StandardInputText=\s       finally:
-StandardInputText=\s           Path(f.name).unlink(missing_ok=True)
-
-StandardInputText=def start():
-StandardInputText=\s   run(*compose, "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "150")
-StandardInputText=\s   run(*compose, "exec", "-T", "backend", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.getenv('VOICE_BIND_PORT','8080')+'/health/ready',timeout=5)")
-StandardInputText=\s   if "alice-proxy" in run(*compose, "config", "--services").splitlines():
-StandardInputText=\s       run(*compose, "exec", "-T", "alice-proxy", "wget", "-q", "-O", "/dev/null", "-T", "5", "http://127.0.0.1:8080/health/ready")
-
-StandardInputText=def apply(request):
-StandardInputText=\s   packet, token = request.splitlines()
-StandardInputText=\s   if len(packet) > 65536 or not re.fullmatch(rb"[A-Za-z0-9_.-]{1,4096}", token):
-StandardInputText=\s       raise ValueError()
-StandardInputText=\s   sealed = base64.b64decode(packet, validate=True)
-StandardInputText=\s   key = base64.b64decode(Path("/etc/zateya-delivery.key").read_bytes().strip(), validate=True)
-StandardInputText=\s   release = json.loads(AESGCM(key).decrypt(sealed[:12], sealed[12:], b"zateya-release-v2"))
-StandardInputText=\s   sha, seq = release["sha"], release["sequence"]
-StandardInputText=\s   accepted = state / "accepted"
-StandardInputText=\s   if seq <= int(accepted.read_text().split()[0]) or not re.fullmatch("[0-9a-f]{40}", sha):
-StandardInputText=\s       raise ValueError()
-StandardInputText=\s   if run(*git, "symbolic-ref", "HEAD") != "refs/heads/main" or run(*git, "status", "--porcelain", "--untracked-files=no"):
-StandardInputText=\s       raise ValueError()
-StandardInputText=\s   run(*git, "fetch", "--no-tags", "--no-recurse-submodules", "https://github.com/pastukhov/zateya.git", "refs/heads/main")
-StandardInputText=\s   if run(*git, "rev-parse", "FETCH_HEAD") != sha:
-StandardInputText=\s       raise ValueError()
-StandardInputText=\s   values = release["backend"] | release["semantic"]
-StandardInputText=\s   with tempfile.TemporaryDirectory(dir="/run") as auth:
-StandardInputText=\s       os.environ["DOCKER_CONFIG"] = auth
-StandardInputText=\s       password = base64.b64encode(b"pastukhov:" + token).decode()
-StandardInputText=\s       Path(auth, "config.json").write_text(json.dumps({"auths":{"ghcr.io":{"auth":password}}}))
-StandardInputText=\s       for role, name in (("backend","backend"), ("alice","alice-proxy")):
-StandardInputText=\s           digest = release[role + "_digest"]
-StandardInputText=\s           if not re.fullmatch("sha256:[0-9a-f]{64}", digest):
-StandardInputText=\s               raise ValueError()
-StandardInputText=\s           image = "ghcr.io/pastukhov/zateya/" + name + "@" + digest
-StandardInputText=\s           run("cosign", "verify", "--certificate-identity", identity, "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", "--certificate-github-workflow-sha", sha, image)
-StandardInputText=\s           run("docker", "pull", image)
-StandardInputText=\s           values["ZATEYA_" + role.upper() + "_IMAGE"] = image
-StandardInputText=\s       del os.environ["DOCKER_CONFIG"]
-StandardInputText=\s   run(*git, "merge", "--ff-only", "--no-overwrite-ignore", sha)
-StandardInputText=\s   original = env.read_bytes()
-StandardInputText=\s   text = ENV_RECORD.sub(lambda m: "" if m["name"] in values else m[0], original.decode("utf-8-sig"))
-StandardInputText=\s   for name, value in values.items():
-StandardInputText=\s       line = name + "=" + json.dumps(value.replace("$", "$$"), ensure_ascii=False)
-StandardInputText=\s       text = text.rstrip("\\n") + "\\n" + line + "\\n"
-StandardInputText=\s   try:
-StandardInputText=\s       replace(env, text.encode())
-StandardInputText=\s       services = json.loads(run(*compose, "--profile", "semantic", "--profile", "alice", "config", "--format", "json"))["services"]
-StandardInputText=\s       for role, service in (("backend","backend"), ("semantic","knowledge-semantic")):
-StandardInputText=\s           actual = services[service]["environment"]
-StandardInputText=\s           if any(actual.get(k) != v.replace("$", "$$") for k,v in release[role].items()):
-StandardInputText=\s               raise ValueError()
-StandardInputText=\s       if any(services[k]["image"] != values["ZATEYA_BACKEND_IMAGE"] for k in ("backend","knowledge-worker","knowledge-semantic")) or services["alice-proxy"]["image"] != values["ZATEYA_ALICE_IMAGE"]:
-StandardInputText=\s           raise ValueError()
-StandardInputText=\s       start()
-StandardInputText=\s       replace(accepted, f"{seq} 1\\n".encode())
-StandardInputText=\s       replace(state / "released", f"{seq} {sha}\\n".encode(), 0o644)
-StandardInputText=\s   except Exception:
-StandardInputText=\s       replace(env, original)
-StandardInputText=\s       raise
-
-StandardInputText=info = env.lstat()
-StandardInputText=if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
-StandardInputText=\s   raise SystemExit("Unsafe .env")
-StandardInputText=with (state / "inbox").open("r+b") as stream:
-StandardInputText=\s   request = stream.read(70000)
-StandardInputText=\s   stream.truncate(0)
-StandardInputText=if request:
-StandardInputText=\s   try:
-StandardInputText=\s       apply(request)
-StandardInputText=\s   except Exception as error:
-StandardInputText=\s       os.environ.pop("DOCKER_CONFIG", None)
-StandardInputText=\s       print("Release rejected, starting previous settings:", type(error).__name__, flush=True)
-StandardInputText=\s       start()
-StandardInputText=else:
-StandardInputText=\s   start()
+WorkingDirectory=/opt/zateya/production
+TimeoutStartSec=30min
+ExecStart=/usr/bin/docker compose -p zateya -f compose.yml pull
+ExecStart=/usr/bin/docker compose -p zateya -f compose.yml up -d --no-build --wait --wait-timeout 180
 
 [Install]
 WantedBy=multi-user.target

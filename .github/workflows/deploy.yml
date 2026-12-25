@@ -97,42 +97,28 @@ jobs:
               /usr/bin/python3 -c 'import json, sys; print(next(v.split("@")[1] for v in json.load(sys.stdin) if v.startswith(sys.argv[1] + "@")))' "$image")
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
             cosign sign --yes "$image@$digest"
+            cosign verify --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+              --certificate-github-workflow-sha "$GITHUB_SHA" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image@$digest" >/dev/null
             docker tag "$image:$GITHUB_SHA" "$image:main"
             push_with_retry docker push "$image:main"
             printf '%s_digest=%s\n' "$role" "$digest" >> "$GITHUB_OUTPUT"
           done
 
-  seal:
+  restart:
     needs: [required-ci, publish]
     if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && needs.required-ci.result == 'success' && needs.publish.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, zateya-deploy]
     environment: zateya-production
-    timeout-minutes: 5
-    outputs:
-      envelope: ${{ steps.seal.outputs.envelope }}
+    timeout-minutes: 35
     steps:
-      - name: Ensure system AES-GCM library is available
-        run: |
-          if ! /usr/bin/python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM' 2>/dev/null; then
-            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
-            if [[ ! -f "$ubuntu_sources" ]]; then
-              ubuntu_sources=/etc/apt/sources.list
-            fi
-            apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o Dir::Etc::sourceparts=-)
-            sudo apt-get "${apt_options[@]}" -q update
-            sudo apt-get "${apt_options[@]}" install -y --no-install-recommends python3-cryptography
-          fi
-      - name: Seal production release
-        id: seal
+      - name: Update production parameters
+        shell: bash
         env:
-          DEPLOY_SHA: ${{ github.sha }}
-          DEPLOY_SEQUENCE: ${{ github.run_number }}
           BACKEND_DIGEST: ${{ needs.publish.outputs.backend_digest }}
           ALICE_DIGEST: ${{ needs.publish.outputs.alice_digest }}
           ZATEYA_PG_BACKEND_PASSWORD: ${{ secrets.ZATEYA_PG_BACKEND_PASSWORD }}
           ZATEYA_PG_WORKER_PASSWORD: ${{ secrets.ZATEYA_PG_WORKER_PASSWORD }}
           ZATEYA_PG_SEMANTIC_PASSWORD: ${{ secrets.ZATEYA_PG_SEMANTIC_PASSWORD }}
-          ZATEYA_DELIVERY_KEY: ${{ secrets.ZATEYA_DELIVERY_KEY }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           VOICE_DEVICE_TOKENS: ${{ secrets.VOICE_DEVICE_TOKENS }}
           VOICE_API_KEY: ${{ secrets.VOICE_API_KEY }}
@@ -140,92 +126,47 @@ jobs:
           ALICE_ALLOWED_YANDEX_ID: ${{ secrets.ALICE_ALLOWED_YANDEX_ID }}
           ZATEYA_AUDIT_OPENAI_KEY: ${{ secrets.ZATEYA_AUDIT_OPENAI_KEY }}
         run: |
-          /usr/bin/python3 - <<'PY'
-          import base64
-          import json
-          import os
-          import re
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          /usr/bin/python3 -I - <<'PY'
+          import json, os, re, stat
 
-          try:
-              sha = os.environ["DEPLOY_SHA"]
-              sequence = int(os.environ["DEPLOY_SEQUENCE"])
-              backend_digest = os.environ["BACKEND_DIGEST"]
-              alice_digest = os.environ["ALICE_DIGEST"]
-              key = base64.b64decode(os.environ["ZATEYA_DELIVERY_KEY"].removesuffix("\n"),
-                                     validate=True)
-              groups = {
-                  "backend": ("LLM_API_KEY", "VOICE_DEVICE_TOKENS", "VOICE_API_KEY",
-                              "ALICE_SKILL_ID", "ALICE_ALLOWED_YANDEX_ID", "ZATEYA_PG_BACKEND_PASSWORD"),
-                  "semantic": ("ZATEYA_AUDIT_OPENAI_KEY", "ZATEYA_PG_SEMANTIC_PASSWORD"),
-              }
-              payload = {
-                  "sha": sha, "sequence": sequence,
-                  "backend_digest": backend_digest, "alice_digest": alice_digest,
-              }
-              if (len(key) != 32 or sequence < 1 or
-                  not re.fullmatch(r"[0-9a-f]{40}", sha) or
-                  any(not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
-                      for digest in (backend_digest, alice_digest))):
-                  raise ValueError
-              for role, names in groups.items():
-                  values = {name: os.environ[name] for name in names}
-                  if any("\0" in value or (not value and name != "VOICE_API_KEY")
-                         for name, value in values.items()):
-                      raise ValueError
-                  payload[role] = values
-              passwords = [os.environ[f"ZATEYA_PG_{role}_PASSWORD"]
-                           for role in ("BACKEND", "WORKER", "SEMANTIC")]
-              if len(set(passwords)) != 3 or not all(re.fullmatch(r"[a-zA-Z0-9_-]{64}", p) for p in passwords):
-                  raise ValueError
-              # The installed unit validates exactly two environment groups.
-              # Neither API client receives the full worker credential.
-              payload["backend"]["ZATEYA_PG_WORKER_A"] = passwords[1][:32]
-              payload["semantic"]["ZATEYA_PG_WORKER_B"] = passwords[1][32:]
-              nonce = os.urandom(12)
-              ciphertext = AESGCM(key).encrypt(nonce, json.dumps(payload).encode(),
-                                               b"zateya-release-v2")
-              envelope = base64.b64encode(nonce + ciphertext).decode("ascii")
-              if len(envelope) > 65536:
-                  raise ValueError
-              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-                  out.write(f"envelope={envelope}\n")
-          except (OSError, KeyError, ValueError):
-              raise SystemExit("Unable to seal production release. Check environment settings.")
+          values = {}
+          for key in ("BACKEND_DIGEST", "ALICE_DIGEST"):
+              digest = os.environ[key]
+              if not re.fullmatch("sha256:[0-9a-f]{64}", digest):
+                  raise SystemExit("Invalid image digest")
+              values[key] = digest[7:]
+          passwords = set()
+          for role in ("BACKEND", "WORKER", "SEMANTIC"):
+              key = f"ZATEYA_PG_{role}_PASSWORD"
+              password = os.environ[key]
+              if not re.fullmatch("[a-zA-Z0-9_-]{64}", password) or password in passwords:
+                  raise SystemExit("Invalid database credentials")
+              passwords.add(password)
+              values[key] = password
+          for key in ("LLM_API_KEY", "VOICE_DEVICE_TOKENS", "VOICE_API_KEY", "ALICE_SKILL_ID",
+                      "ALICE_ALLOWED_YANDEX_ID", "ZATEYA_AUDIT_OPENAI_KEY"):
+              values[key] = os.environ[key]
+              if not values[key] and key != "VOICE_API_KEY":
+                  raise SystemExit("Missing " + key)
+
+          fd = os.open("/opt/zateya/production/.env", os.O_RDWR | os.O_NOFOLLOW)
+          with os.fdopen(fd, "r+", encoding="utf-8") as file:
+              info = os.fstat(fd)
+              if info.st_uid != os.getuid() or info.st_mode != stat.S_IFREG | 0o600 or info.st_nlink != 1:
+                  raise SystemExit("Unsafe .env")
+              # Preserve local settings. Managed entries are single-line JSON strings.
+              obsolete = {"ZATEYA_PG_WORKER_A", "ZATEYA_PG_WORKER_B",
+                          "ZATEYA_BACKEND_IMAGE", "ZATEYA_ALICE_IMAGE"}
+              lines = [line for line in file.read().split("\n")
+                       if line and line.partition("=")[0].strip() not in values.keys() | obsolete]
+              for key, value in values.items():
+                  lines.append(key + "=" + json.dumps(value.replace("$", "$$"), ensure_ascii=False))
+              data = "\n".join(lines) + "\n"
+              file.seek(0)
+              file.write(data)
+              file.truncate()
+              file.flush()
+              os.fsync(fd)
           PY
-
-  restart:
-    needs: [required-ci, publish, seal]
-    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && needs.required-ci.result == 'success' && needs.publish.result == 'success' && needs.seal.result == 'success'
-    permissions:
-      packages: read
-    runs-on: [self-hosted, linux, zateya-deploy]
-    timeout-minutes: 25
-    steps:
-      - name: Submit the release and restart the gateway
-        shell: bash
-        env:
-          DEPLOY_SHA: ${{ github.sha }}
-          DEPLOY_SEQUENCE: ${{ github.run_number }}
-          ENVELOPE: ${{ needs.seal.outputs.envelope }}
-          GHCR_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]] ||
-              [[ ! "$DEPLOY_SEQUENCE" =~ ^[1-9][0-9]*$ ]] ||
-              [[ ! "$ENVELOPE" =~ ^[A-Za-z0-9+/]+=*$ ]] ||
-              ((${#ENVELOPE} > 65536)) ||
-              [[ ! "$GHCR_TOKEN" =~ ^[A-Za-z0-9_.-]+$ ]]; then
-            echo "Production release request is missing or invalid." >&2
-            exit 1
-          fi
-          inbox=/var/lib/zateya-delivery/inbox
-          [[ -f "$inbox" && ! -L "$inbox" ]]
-          printf '%s\n%s\n' "$ENVELOPE" "$GHCR_TOKEN" > "$inbox"
-          unset ENVELOPE GHCR_TOKEN
-          sudo -n /usr/bin/systemctl restart zateya.service
-          if [[ "$(/usr/bin/cat /var/lib/zateya-delivery/released)" != "$DEPLOY_SEQUENCE $DEPLOY_SHA" ]]; then
-            echo "Production release receipt does not match this workflow." >&2
-            exit 1
-          fi
-          echo "Deployed $DEPLOY_SHA"
+      - name: Apply images and wait for health checks
+        run: sudo -n /usr/bin/systemctl restart zateya.service
