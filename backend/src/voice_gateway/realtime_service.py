@@ -91,11 +91,11 @@ async def standby(ws):
     detector = await asyncio.to_thread(WakeDetector)
     await ws.send_text("standby")
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + STANDBY_SECONDS
+    renew_at = loop.time() + STANDBY_SECONDS
     next_ping = loop.time() + KEEPALIVE_SECONDS
     batch = bytearray()
 
-    async def receive_before(limit):
+    async def receive_before(limit=float("inf")):
         remaining = limit - loop.time()
         if remaining <= 0:
             return None
@@ -119,12 +119,18 @@ async def standby(ws):
             audio_test_logger.info("Standby audio frames=%d gap_max_ms=%d receive_max_ms=%d detector_max_ms=%d",
                                    frames, round(1000 * gap_max), round(1000 * receive_max),
                                    round(1000 * detector_max))
+            counts = detector.counts
+            if isinstance(counts, dict):
+                audio_test_logger.info(
+                    "Standby wake partial=%d final=%d weak=%d other=%d unstable=%d reset=%d",
+                    counts["partial"], counts["final"], counts["weak"], counts["other"],
+                    counts["unstable"], counts["reset"])
             reported = frames
 
     try:
         while True:
             started = loop.time()
-            event = await receive_before(deadline)
+            event = await receive_before()
             received = loop.time()
             if event is None or event.get("text") == "done":
                 return False
@@ -143,8 +149,10 @@ async def standby(ws):
             detected = await asyncio.to_thread(detector.feed, bytes(batch))
             detector_max = max(detector_max, loop.time() - started)
             batch.clear()
-            if loop.time() >= deadline:
-                return False
+            if loop.time() >= renew_at:
+                if not await authorize(ws.headers["x-device-id"], ws.headers["authorization"]):
+                    return False
+                renew_at = loop.time() + STANDBY_SECONDS
             if detected:
                 break
             # The reverse proxy times out after 100 s without upstream traffic.
