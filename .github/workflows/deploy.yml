@@ -149,6 +149,11 @@ jobs:
               if not values[key] and key != "VOICE_API_KEY":
                   raise SystemExit("Missing " + key)
 
+          ENV_RECORD = re.compile(
+              r"""(?mx) ^[\t ]* (?:export[\t ]+)? (?P<name>[\w.-]+) [\t ]*
+              (?: [=:][\t ]* (?: '(?:\\'|(?!\\')[^'])*' | "(?:\\[\s\S]|[^"\\])*" | [^\r\n]* ) )?
+              [\t ]* (?:\#[^\r\n]*)? \r? (?:\n|$) """
+          )
           fd = os.open("/opt/zateya/production/.env", os.O_RDWR | os.O_NOFOLLOW)
           with os.fdopen(fd, "r+", encoding="utf-8") as file:
               info = os.fstat(fd)
@@ -157,8 +162,10 @@ jobs:
               # Preserve local settings. Managed entries are single-line JSON strings.
               obsolete = {"ZATEYA_PG_WORKER_A", "ZATEYA_PG_WORKER_B",
                           "ZATEYA_BACKEND_IMAGE", "ZATEYA_ALICE_IMAGE"}
-              lines = [line for line in file.read().split("\n")
-                       if line and line.partition("=")[0].strip() not in values.keys() | obsolete]
+              managed = values.keys() | obsolete
+              text = ENV_RECORD.sub(lambda match: "" if match["name"] in managed else match[0],
+                                    file.read().removeprefix("\ufeff"))
+              lines = [text.rstrip("\n")]
               for key, value in values.items():
                   lines.append(key + "=" + json.dumps(value.replace("$", "$$"), ensure_ascii=False))
               data = "\n".join(lines) + "\n"

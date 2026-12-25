@@ -117,6 +117,8 @@ def test_unit():
 def test_release(tmp_path, bad):
     target = tmp_path / '.env'
     original = 'ALICE_CONTEXT_DEVICE_ID=existing\nLLM_API_KEY="old"\n'
+    multiline = 'TTS_INSTRUCTIONS="line one\nLLM_API_KEY=inner\nline three"\n'
+    original += multiline
     target.write_text(original)
     target.chmod(0o600)
     env = {name: "synthetic-$HOME- '#\n" + name for name in CREDENTIALS}
@@ -130,6 +132,7 @@ def test_release(tmp_path, bad):
         assert result.returncode and target.read_text() == original
         return
     assert result.returncode == 0, result.stderr
+    assert multiline in target.read_text()
     assert 'old' not in target.read_text()
     cmd = ['docker', 'compose', '--env-file', str(target), '-p', 'zateya', '-f',
            str(ROOT / 'deploy/compose.production.yml'), 'config', '--format', 'json']
