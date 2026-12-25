@@ -157,35 +157,74 @@ class Gaps:
         self.last = now
 
 
+class AudioQueue(asyncio.Queue):
+    """Shed only excess idle PCM after the speaker tail when behind."""
+    def __init__(self):
+        super().__init__(maxsize=250)
+        self.silence = self.trimmed = self.peak = 0
+
+    def offer(self, pcm, key, end_ms):
+        voiced = np.max(np.abs(np.frombuffer(pcm, dtype="<i2").astype(np.int32))) > 40
+        self.silence = 0 if voiced else self.silence + 1
+        if self.silence > 20 and self.qsize() >= 16:
+            self.trimmed += 1
+            return False
+        if self.full():
+            raise ProviderLost("Live output backlog")
+        self.put_nowait((pcm, key, end_ms, voiced))
+        self.peak = max(self.peak, self.qsize())
+        return voiced
+
+
 async def playback(device, frames, echo, output_gaps, progress):
     clock = FrameClock()
     speaking = False
     tail = 0
     due = 0
+    deadline = None
     while True:
-        pcm, key, end_ms, voiced = await frames.get()
+        if deadline is not None:
+            # Let the device drain during silence, without stalling a resuming
+            # speaker. Only a new "speaking" resets the board's played cursor.
+            if progress.played == progress.sent or time.monotonic() >= deadline:
+                if progress.played < progress.sent:
+                    logger.warning("Live playback acknowledgement missing at idle pending_ms=%d",
+                                   progress.sent - progress.played)
+                await device.send_text("listening")
+                output_gaps.last = None
+                speaking = False
+                deadline = None
+        try:
+            async with asyncio.timeout(FRAME_SECONDS if deadline is not None else None):
+                pcm, key, end_ms, voiced = await frames.get()
+        except TimeoutError:
+            continue
         await asyncio.sleep(max(0, due - time.monotonic()))
         due = clock.advance(time.monotonic())
         # Live also streams silence. Keep the mic open without playing idle noise.
         if voiced:
+            if deadline is not None:
+                progress.resume()
+                deadline = None
+                output_gaps.last = None
             tail = 20
         if tail:
             if not speaking:
-                await progress.restart(key, end_ms)
+                progress.begin(key, end_ms)
                 await device.send_text("speaking")
                 speaking = True
             if not voiced:
                 progress.queued(progress.key)
+            started = time.monotonic()
             await device.send_bytes(pcm)
+            progress.speaker_send = max(progress.speaker_send, time.monotonic() - started)
             progress.wrote(key if voiced else progress.key, end_ms)
             output_gaps.mark()
             echo.reference(pcm)
             tail -= 1
-        elif speaking:
+        elif speaking and deadline is None:
             progress.finish()
-            await device.send_text("listening")
-            output_gaps.last = None
-            speaking = False
+            deadline = time.monotonic() + .75
 
 
 async def live_bridge(device, provider, stats, vault, *, key, submit=None, history=(), remember=None, semantic=None):
@@ -194,7 +233,7 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
 
     echo = EchoFilter()
     mic_gaps, provider_gaps, output_gaps = Gaps(), Gaps(), Gaps()
-    frames = asyncio.Queue(maxsize=250)
+    frames = AudioQueue()
     transcript = Transcript()
     progress = Playback()
     sources = {}
@@ -284,8 +323,10 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
                             raise ValueError("Invalid PCM")
                         mic_gaps.mark()
                         progress.microphone()
+                        started = time.monotonic()
                         await send("session.input_audio.append",
                                    audio=base64.b64encode(echo.filter(pcm)).decode())
+                        progress.mic_send = max(progress.mic_send, time.monotonic() - started)
                     mic = spawn(device.receive())
                 elif task is remote:
                     event = json.loads(data)
@@ -300,13 +341,8 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
                         provider_gaps.mark()
                         partial.extend(base64.b64decode(event["delta"], validate=True))
                         while len(partial) >= FRAME_BYTES:
-                            if frames.full():
-                                raise ProviderLost("Live output backlog")
-                            pcm = bytes(partial[:FRAME_BYTES])
-                            voiced = np.max(np.abs(np.frombuffer(pcm, dtype="<i2").astype(np.int32))) > 40
-                            if voiced:
+                            if frames.offer(bytes(partial[:FRAME_BYTES]), current[2], current[3]):
                                 progress.queued(current[2])
-                            frames.put_nowait((pcm, current[2], current[3], voiced))
                             del partial[:FRAME_BYTES]
                     elif kind in ("session.input_transcript.delta", "session.output_transcript.delta"):
                         last_activity = time.monotonic()
@@ -327,6 +363,10 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         if ready:
+            logger.info("Live audio queue_peak_frames=%d trimmed_silence_frames=%d "
+                        "mic_send_max_ms=%d speaker_send_max_ms=%d",
+                        frames.peak, frames.trimmed, round(progress.mic_send * 1000),
+                        round(progress.speaker_send * 1000))
             logger.info("Live audio max_gap_ms mic=%d provider=%d playback=%d",
                         mic_gaps.maximum, provider_gaps.maximum, output_gaps.maximum)
         if ready and not closed:

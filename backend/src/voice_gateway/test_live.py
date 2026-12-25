@@ -324,23 +324,75 @@ def test_late_transcript_and_follow_up_in_trailing_silence(tmp_path, late):
     asyncio.run(asyncio.wait_for(scenario(), 4))
 
 
-def test_wait_for_playback_report_before_resetting_clock():
+def test_late_playback_report_before_resetting_clock():
     from .live_playback import Playback
+    p = Playback()
+    p.begin(0, 20)
+    p.queued(0)
+    p.wrote(0)
+    p.finish()
+    p.queued(0)
+    p.ack('played:20')
+    p.begin(0, 20)
+    assert p.played == p.sent == 0 and not p.complete
+    p.wrote(0)
+    p.finish()
+    p.ack('played:20')
+    assert p.complete == {0}
+
+
+def test_silence_backlog_does_not_restart_the_session():
+    from .live import AudioQueue
+    queue = AudioQueue()
+    voice = b'\x00\x10' * 480
+    for frame in [voice] + [bytes(960)] * 400 + [voice]:
+        queue.offer(frame, 0, 20)
+    assert queue.trimmed == 380
+    assert queue.peak == 22
+    assert [queue.get_nowait()[0] for _ in range(22)] == [voice] + [bytes(960)] * 20 + [voice]
+
+
+def test_continuation_does_not_wait_for_missing_ack():
+    from .live import playback, Gaps
+    from .live_playback import Playback
+    from .echo_filter import EchoFilter
+
     async def scenario():
+        d = Device()
         p = Playback()
-        p.begin(0, 20)
-        p.queued(0)
-        p.wrote(0)
-        p.finish()
-        p.queued(0)
-        next_interval = asyncio.create_task(p.restart(0, 20))
-        await asyncio.sleep(0)
-        assert not next_interval.done()
-        p.ack('played:20')
-        await next_interval
-        assert p.played == p.sent == 0 and not p.complete
-        p.wrote(0)
-        p.finish()
-        p.ack('played:20')
-        assert p.complete == {0}
-    asyncio.run(asyncio.wait_for(scenario(), 2))
+        frames = asyncio.Queue()
+        voice = b'\x00\x10' * 480
+        for pcm in [voice] + [bytes(960)] * 22 + [voice] + [bytes(960)] * 20:
+            voiced = pcm == voice
+            if voiced:
+                p.queued(0)
+            frames.put_nowait((pcm, 0, 20, voiced))
+        task = asyncio.create_task(playback(d, frames, EchoFilter(), Gaps(), p))
+        try:
+            assert await d.output.get() == 'speaking'
+            for _ in range(20):
+                assert isinstance(await d.output.get(), bytes)
+            assert await asyncio.wait_for(d.output.get(), .35) == voice
+            for _ in range(19):
+                assert isinstance(await d.output.get(), bytes)
+            assert not p.complete
+            p.ack('played:800')
+            assert await d.output.get() == 'listening'
+            assert p.complete == {0}
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(asyncio.wait_for(scenario(), 4))
+
+
+def test_audio_queue_keeps_normal_silence_and_fails_on_real_overload():
+    from .live import AudioQueue, ProviderLost
+    queue = AudioQueue()
+    for _ in range(300):
+        queue.offer(bytes(960), 0, 20)
+        assert not queue.get_nowait()[-1]
+    assert queue.trimmed == 0
+    for _ in range(250):
+        queue.offer(b'\x00\x10' * 480, 0, 20)
+    with pytest.raises(ProviderLost):
+        queue.offer(b'\x00\x10' * 480, 0, 20)
