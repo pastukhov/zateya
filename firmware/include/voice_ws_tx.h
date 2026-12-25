@@ -4,6 +4,15 @@
 #include <stdint.h>
 
 #define VOICE_WS_MAX_PAYLOAD 960
+/* 24 x 20 ms, in PSRAM. Cover a short Wi-Fi stall without unbounded lag. */
+#define VOICE_WS_MIC_FRAMES 24
+
+static inline int voice_ws_poll_ms(unsigned queued, bool partial, bool control) {
+  /* Still check inbound packets on every iteration. Avoid spinning on TLS backpressure. */
+  if (partial) return 2;
+  if (queued > 1) return 0;
+  return queued || control ? 2 : 10;
+}
 
 typedef struct {
   uint8_t bytes[VOICE_WS_MAX_PAYLOAD + 8];

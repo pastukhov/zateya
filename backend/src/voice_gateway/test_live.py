@@ -398,3 +398,45 @@ def test_audio_queue_keeps_normal_silence_and_fails_on_real_overload():
         queue.offer(b'\x00\x10' * 480, 0, 20)
     with pytest.raises(ProviderLost):
         queue.offer(b'\x00\x10' * 480, 0, 20)
+
+
+@pytest.mark.parametrize("count", [20, 40])
+def test_slow_microphone_send_does_not_block_reception_or_speaker(tmp_path, count):
+    async def scenario():
+        d, p = Device(), Provider()
+        blocked, resume = asyncio.Event(), asyncio.Event()
+        send = p.send
+
+        async def slow_send(raw):
+            if 'session.input_audio.append' in raw:
+                blocked.set()
+                await resume.wait()
+            await send(raw)
+
+        p.send = slow_send
+        task = asyncio.create_task(live_bridge(d, p, Ledger(), tmp_path, key="fake"))
+        await p.output.get()
+        await p.input.put({"type": "session.started"})
+        assert await d.output.get() == "ready"
+        frames = [bytes([i]) * 960 for i in range(count)]
+        for pcm in frames:
+            await d.input.put({"bytes": pcm})
+        await blocked.wait()
+        await p.input.put({"type": "session.output_audio.delta",
+                           "delta": base64.b64encode(frames[1] * 3).decode()})
+        assert await d.output.get() == "speaking"
+        assert await d.output.get() == frames[1]
+        for _ in range(200):
+            if d.input.empty():
+                break
+            await asyncio.sleep(0)
+        assert d.input.qsize() == max(0, count - 25)
+        await d.input.put({"text": "done"})
+        resume.set()
+        for pcm in frames:
+            assert base64.b64decode((await p.output.get())["audio"]) == pcm
+        assert (await p.output.get())["type"] == "session.close"
+        await p.input.put({"type": "session.closed", "usage": {}})
+        await task
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))

@@ -24,7 +24,7 @@
 
 #define FRAME_BYTES (VOICE_REALTIME_SAMPLES * sizeof(int16_t))
 #define RX_FRAMES 48
-#define TX_FRAMES 8
+#define TX_FRAMES VOICE_WS_MIC_FRAMES
 #define WORKER_STACK_BYTES 8192
 #define TX_STALL_MS 4000
 
@@ -318,10 +318,10 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
       return failed(VOICE_REALTIME_ERR_READY_TIMEOUT, 0);
 
     /* Consume incoming data first, even when a write is stalled. */
-    bool tx_waiting = voice_ws_tx_pending(out) || uxQueueMessagesWaiting(tx) ||
-                      paused_pending || clear_pending || pong_pending ||
+    bool control = paused_pending || clear_pending || pong_pending ||
                       (testing && atomic_load(&test_end_requested) && !test_end_sent);
-    int available = esp_transport_poll_read(ws, tx_waiting ? 2 : 10);
+    int poll_ms = voice_ws_poll_ms(uxQueueMessagesWaiting(tx), voice_ws_tx_pending(out), control);
+    int available = esp_transport_poll_read(ws, poll_ms);
     if (available < 0) return failed(VOICE_REALTIME_ERR_POLL, available);
     if (available > 0) {
       const int64_t read_start = testing ? esp_timer_get_time() : 0;
