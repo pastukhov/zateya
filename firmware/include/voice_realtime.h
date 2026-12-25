@@ -67,6 +67,7 @@ typedef struct {
   uint32_t tx_dropped;
   voice_mic_timing_t capture, sent;
   uint32_t queue_peak, queue_wait_ms, read_ms, write_ms, blocked_ms, write_retries;
+  uint32_t socket_waits, tls_wants;
   bool wifi_awake, tcp_nodelay;
   /* Last dialogue retained through standby until the next dialogue is ready. */
   uint32_t overlap_frames;

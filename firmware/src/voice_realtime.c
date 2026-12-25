@@ -286,8 +286,12 @@ static bool begin_frame(voice_ws_tx_t *out, uint8_t opcode, const void *payload,
 
 /* Avoid blocking inside mbedTLS after its initial poll, while preserving the
  * blocking socket semantics expected by ESP-IDF's websocket read parser. */
-static int write_pending(esp_transport_handle_t tls, const voice_ws_tx_t *out) {
+typedef enum { RETRY_OTHER, RETRY_SOCKET, RETRY_TLS } retry_reason_t;
+
+static int write_pending(esp_transport_handle_t tls, const voice_ws_tx_t *out,
+                         retry_reason_t *reason) {
   int writable = esp_transport_poll_write(tls, 0);
+  if (!writable && reason) *reason = RETRY_SOCKET;
   if (writable <= 0) return writable;
   int sock = esp_transport_get_socket(tls);
   int flags = fcntl(sock, F_GETFL, 0);
@@ -295,8 +299,10 @@ static int write_pending(esp_transport_handle_t tls, const voice_ws_tx_t *out) {
   int written = esp_transport_write(tls, (const char *)out->bytes + out->offset,
                                     out->length - out->offset, 0);
   if (fcntl(sock, F_SETFL, flags) < 0) return -1;
-  if (written == ESP_TLS_ERR_SSL_WANT_WRITE || written == ESP_TLS_ERR_SSL_WANT_READ)
+  if (written == ESP_TLS_ERR_SSL_WANT_WRITE || written == ESP_TLS_ERR_SSL_WANT_READ) {
+    if (reason) *reason = RETRY_TLS;
     return 0;
+  }
   return written;
 }
 
@@ -465,12 +471,17 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
     }
 
     int64_t attempt = esp_timer_get_time();
-    int written = write_pending(tls, out);
+    retry_reason_t reason = RETRY_OTHER;
+    int written = write_pending(tls, out, &reason);
     int64_t finished = esp_timer_get_time();
     uint32_t duration = (uint32_t)((finished - attempt) / 1000);
     uint32_t pending = (uint32_t)((finished - write_start) / 1000);
     portENTER_CRITICAL(&diag_lock);
-    if (!written) diag.write_retries++;
+    if (!written) {
+      diag.write_retries++;
+      if (reason == RETRY_SOCKET) diag.socket_waits++;
+      if (reason == RETRY_TLS) diag.tls_wants++;
+    }
     if (duration > diag.write_ms) diag.write_ms = duration;
     if (pending > diag.blocked_ms) diag.blocked_ms = pending;
     portEXIT_CRITICAL(&diag_lock);
@@ -554,7 +565,7 @@ static void run_session(void) {
         if (safe_close) {
           memset(out, 0, sizeof(*out));
           if (begin_frame(out, WS_TRANSPORT_OPCODES_CLOSE, NULL, 0))
-            (void)write_pending(tls, out);
+            (void)write_pending(tls, out, NULL);
         }
       }
     }
