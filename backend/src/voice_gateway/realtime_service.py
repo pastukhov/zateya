@@ -109,26 +109,51 @@ async def standby(ws):
             raise WebSocketDisconnect(event.get("code", 1000))
         return event
 
-    while True:
-        event = await receive_before(deadline)
-        if event is None or event.get("text") == "done":
-            return False
-        pcm = event.get("bytes")
-        if pcm is None or len(pcm) != STANDBY_FRAME_BYTES:
-            raise ValueError("Invalid standby packet")
-        batch.extend(pcm)
-        if len(batch) < 5 * STANDBY_FRAME_BYTES:
-            continue
-        detected = await asyncio.to_thread(detector.feed, bytes(batch))
-        batch.clear()
-        if loop.time() >= deadline:
-            return False
-        if detected:
-            break
-        # The reverse proxy times out after 100 s without upstream traffic.
-        if loop.time() >= next_ping:
-            await ws.send_text("waiting")
-            next_ping = loop.time() + KEEPALIVE_SECONDS
+    frames = reported = 0
+    receive_max = detector_max = gap_max = 0.
+    previous = None
+
+    def report():
+        nonlocal reported
+        if frames > reported:
+            audio_test_logger.info("Standby audio frames=%d gap_max_ms=%d receive_max_ms=%d detector_max_ms=%d",
+                                   frames, round(1000 * gap_max), round(1000 * receive_max),
+                                   round(1000 * detector_max))
+            reported = frames
+
+    try:
+        while True:
+            started = loop.time()
+            event = await receive_before(deadline)
+            received = loop.time()
+            if event is None or event.get("text") == "done":
+                return False
+            pcm = event.get("bytes")
+            if pcm is None or len(pcm) != STANDBY_FRAME_BYTES:
+                raise ValueError("Invalid standby packet")
+            frames += 1
+            receive_max = max(receive_max, received - started)
+            if previous is not None:
+                gap_max = max(gap_max, received - previous)
+            previous = received
+            batch.extend(pcm)
+            if len(batch) < 5 * STANDBY_FRAME_BYTES:
+                continue
+            started = loop.time()
+            detected = await asyncio.to_thread(detector.feed, bytes(batch))
+            detector_max = max(detector_max, loop.time() - started)
+            batch.clear()
+            if loop.time() >= deadline:
+                return False
+            if detected:
+                break
+            # The reverse proxy times out after 100 s without upstream traffic.
+            if loop.time() >= next_ping:
+                report()
+                await ws.send_text("waiting")
+                next_ping = loop.time() + KEEPALIVE_SECONDS
+    finally:
+        report()
 
     await ws.send_text("wake")
     pause_deadline = loop.time() + PAUSE_TIMEOUT

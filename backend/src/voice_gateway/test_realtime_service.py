@@ -429,7 +429,8 @@ def test_standby_failures_stay_local(stubs, monkeypatch, failure):
     assert not opened
 
 
-def test_standby_heartbeat_and_no_fallback(stubs, monkeypatch):
+def test_standby_heartbeat_and_no_fallback(stubs, monkeypatch, caplog):
+    caplog.set_level("INFO", logger=service.audio_test_logger.name)
     _, opened = stubs
     monkeypatch.setattr(service, "WakeDetector", Mock(return_value=Mock(feed=Mock(return_value=False))))
     monkeypatch.setattr(service, "KEEPALIVE_SECONDS", 0)
@@ -444,6 +445,9 @@ def test_standby_heartbeat_and_no_fallback(stubs, monkeypatch):
             assert socket.receive_text() == "waiting"
             socket.send_text("done")
             assert socket.receive_text() == "done"
+    assert "Standby audio frames=5" in caplog.text
+    assert "receive_max_ms=" in caplog.text and "detector_max_ms=" in caplog.text
+    assert "synthetic" not in caplog.text
     assert not opened
 
 
