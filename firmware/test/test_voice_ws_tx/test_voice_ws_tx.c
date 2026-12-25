@@ -53,8 +53,17 @@ static void test_invalid_sizes_and_failed_writes_do_not_advance(void) {
   TEST_ASSERT_EQUAL_UINT(0, tx.offset);
 }
 
+static void test_mic_backlog_drains_without_blocking_on_read(void) {
+  TEST_ASSERT_GREATER_OR_EQUAL(400, VOICE_WS_MIC_FRAMES * 20);
+  TEST_ASSERT_EQUAL(0, voice_ws_poll_ms(4, false, false));
+  TEST_ASSERT_EQUAL(2, voice_ws_poll_ms(4, true, true));
+  TEST_ASSERT_EQUAL(2, voice_ws_poll_ms(0, false, true));
+  TEST_ASSERT_EQUAL(10, voice_ws_poll_ms(0, false, false));
+}
+
 int main(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_mic_backlog_drains_without_blocking_on_read);
   RUN_TEST(test_pcm_frame_is_masked_in_one_buffer);
   RUN_TEST(test_delayed_partial_write_cannot_interleave_pong);
   RUN_TEST(test_invalid_sizes_and_failed_writes_do_not_advance);

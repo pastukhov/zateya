@@ -231,6 +231,29 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
     async def send(kind, **fields):
         await asyncio.wait_for(provider.send(json.dumps(dict(type=kind, **fields))), 3)
 
+    # One ordered uplink. Pause reads at 480 ms rather than dropping speech
+    # or letting a slow provider block playback and transcript processing.
+    uplink = asyncio.Queue(maxsize=24)
+    space = asyncio.Event()
+    space.set()
+    mic_peak = 0
+    mic_wait = 0.
+
+    async def receive_mic():
+        await space.wait()
+        return await device.receive()
+
+    async def forward_audio():
+        nonlocal mic_wait
+        while True:
+            received, pcm = await uplink.get()
+            space.set()
+            started = time.monotonic()
+            mic_wait = max(mic_wait, started - received)
+            await send("session.input_audio.append", audio=base64.b64encode(pcm).decode())
+            progress.mic_send = max(progress.mic_send, time.monotonic() - started)
+            uplink.task_done()
+
     echo = EchoFilter()
     mic_gaps, provider_gaps, output_gaps = Gaps(), Gaps(), Gaps()
     frames = AudioQueue()
@@ -293,6 +316,7 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
         await device.send_text("ready")
         logger.info("Live started model=%s voice=%s", SESSION["model"], VOICE)
         player = spawn(playback(device, frames, echo, output_gaps, progress))
+        sender = spawn(forward_audio())
         mic = spawn(device.receive())
         remote = spawn(provider.recv())
         lookup = None
@@ -306,14 +330,26 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
                 data = task.result()
                 if task is player:
                     raise RuntimeError("Player closed")
+                if task is sender:
+                    raise RuntimeError("Microphone sender closed")
                 if task is mic:
                     if data.get("type") == "websocket.disconnect":
                         raise WebSocketDisconnect()
                     if data.get("text") == "done":
-                        if remote in done and not remote.exception():
-                            terminal = json.loads(remote.result())
-                            if terminal.get("type") == "session.closed":
-                                await finalize(terminal)
+                        # Preserve queued PCM on an orderly stop. The provider
+                        # can close independently while the last send is pending.
+                        for before_drain in (True, False):
+                            if remote.done() and not remote.exception():
+                                terminal = json.loads(remote.result())
+                                if terminal.get("type") == "session.closed":
+                                    await finalize(terminal)
+                                    return
+                            if before_drain:
+                                drain = spawn(uplink.join())
+                                await asyncio.wait((drain, sender), timeout=3,
+                                                   return_when=asyncio.FIRST_COMPLETED)
+                        if sender.done():
+                            sender.result()
                         return
                     if data.get("text"):
                         progress.ack(data["text"])
@@ -323,11 +359,11 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
                             raise ValueError("Invalid PCM")
                         mic_gaps.mark()
                         progress.microphone()
-                        started = time.monotonic()
-                        await send("session.input_audio.append",
-                                   audio=base64.b64encode(echo.filter(pcm)).decode())
-                        progress.mic_send = max(progress.mic_send, time.monotonic() - started)
-                    mic = spawn(device.receive())
+                        uplink.put_nowait((time.monotonic(), echo.filter(pcm)))
+                        mic_peak = max(mic_peak, uplink.qsize())
+                    if uplink.full():
+                        space.clear()
+                    mic = spawn(receive_mic())
                 elif task is remote:
                     event = json.loads(data)
                     kind = event["type"]
@@ -363,6 +399,8 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         if ready:
+            logger.info("Live audio mic_peak_frames=%d mic_wait_max_ms=%d echo_filtered=%d",
+                        mic_peak, round(mic_wait * 1000), echo.suppressed)
             logger.info("Live audio queue_peak_frames=%d trimmed_silence_frames=%d "
                         "mic_send_max_ms=%d speaker_send_max_ms=%d",
                         frames.peak, frames.trimmed, round(progress.mic_send * 1000),
