@@ -17,7 +17,7 @@ ExecStartPre=/usr/bin/test -d /opt/zateya/data/obsidian/.git
 ExecStop=/bin/sh -c 'test -s /var/lib/zateya-delivery/inbox || exec /usr/bin/docker compose -p zateya stop -t 30'
 StandardInput=data
 ExecStart=/usr/bin/python3 -I -
-StandardInputText=import base64, json, os, re, stat, subprocess, tempfile
+StandardInputText=import base64, json, os, re, stat, subprocess, tempfile, time
 StandardInputText=from pathlib import Path
 StandardInputText=from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -27,9 +27,27 @@ StandardInputText=compose = ["docker", "compose", "-p", "zateya"]
 StandardInputText=git = ["git", "-c", "core.hooksPath=/dev/null"]
 StandardInputText=identity = "https://github.com/pastukhov/zateya/.github/workflows/deploy.yml@refs/heads/main"
 
-StandardInputText=def run(*args):
-StandardInputText=\s   return subprocess.check_output(args, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=360).decode().strip()
-
+StandardInputText=def run(*args, deadline=None):
+StandardInputText=\s   timeout = 360 if deadline is None else deadline - time.monotonic()
+StandardInputText=\s   if timeout <= 0:
+StandardInputText=\s       raise subprocess.TimeoutExpired(args, 0)
+StandardInputText=\s   return subprocess.check_output(args, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout).decode().strip()
+StandardInputText=
+StandardInputText=def pull(role, image, deadline):
+StandardInputText=\s   for attempt in (1, 2):
+StandardInputText=\s       started = time.monotonic()
+StandardInputText=\s       print("Pulling", role, "attempt", attempt, flush=True)
+StandardInputText=\s       try:
+StandardInputText=\s           run("docker", "pull", "--quiet", image, deadline=min(deadline, started + 660))
+StandardInputText=\s       except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+StandardInputText=\s           print("Pull failed", role, type(exc).__name__, "seconds", round(time.monotonic()-started), flush=True)
+StandardInputText=\s           if attempt == 2 or deadline - time.monotonic() <= 5:
+StandardInputText=\s               raise
+StandardInputText=\s           time.sleep(5)
+StandardInputText=\s       else:
+StandardInputText=\s           print("Pulled", role, "seconds", round(time.monotonic()-started), flush=True)
+StandardInputText=\s           return
+StandardInputText=
 StandardInputText=ENV_RECORD = re.compile(
 StandardInputText=\s   r"""(?mx) ^[\\t ]* (?:export[\\t ]+)? (?P<name>[\\w.-]+) [\\t ]*
 StandardInputText=\s   (?: [=:][\\t ]* (?: '(?:\\\\'|(?!\\\\')[^'])*' | "(?:\\\\[\\s\\S]|[^"\\\\])*" | [^\\r\\n]* ) )?
@@ -54,6 +72,9 @@ StandardInputText=\s   if "alice-proxy" in run(*compose, "config", "--services")
 StandardInputText=\s       run(*compose, "exec", "-T", "alice-proxy", "wget", "-q", "-O", "/dev/null", "-T", "5", "http://127.0.0.1:8080/health/ready")
 
 StandardInputText=def apply(request):
+StandardInputText=\s   deadline = time.monotonic() + 14 * 60
+StandardInputText=\s   def prepare(*args):
+StandardInputText=\s       return run(*args, deadline=min(deadline, time.monotonic() + 360))
 StandardInputText=\s   packet, token = request.splitlines()
 StandardInputText=\s   if len(packet) > 65536 or not re.fullmatch(rb"[A-Za-z0-9_.-]{1,4096}", token):
 StandardInputText=\s       raise ValueError()
@@ -64,10 +85,10 @@ StandardInputText=\s   sha, seq = release["sha"], release["sequence"]
 StandardInputText=\s   accepted = state / "accepted"
 StandardInputText=\s   if seq <= int(accepted.read_text().split()[0]) or not re.fullmatch("[0-9a-f]{40}", sha):
 StandardInputText=\s       raise ValueError()
-StandardInputText=\s   if run(*git, "symbolic-ref", "HEAD") != "refs/heads/main" or run(*git, "status", "--porcelain", "--untracked-files=no"):
+StandardInputText=\s   if prepare(*git, "symbolic-ref", "HEAD") != "refs/heads/main" or prepare(*git, "status", "--porcelain", "--untracked-files=no"):
 StandardInputText=\s       raise ValueError()
-StandardInputText=\s   run(*git, "fetch", "--no-tags", "--no-recurse-submodules", "https://github.com/pastukhov/zateya.git", "refs/heads/main")
-StandardInputText=\s   if run(*git, "rev-parse", "FETCH_HEAD") != sha:
+StandardInputText=\s   prepare(*git, "fetch", "--no-tags", "--no-recurse-submodules", "https://github.com/pastukhov/zateya.git", "refs/heads/main")
+StandardInputText=\s   if prepare(*git, "rev-parse", "FETCH_HEAD") != sha:
 StandardInputText=\s       raise ValueError()
 StandardInputText=\s   values = release["backend"] | release["semantic"]
 StandardInputText=\s   with tempfile.TemporaryDirectory(dir="/run") as auth:
@@ -79,11 +100,11 @@ StandardInputText=\s           digest = release[role + "_digest"]
 StandardInputText=\s           if not re.fullmatch("sha256:[0-9a-f]{64}", digest):
 StandardInputText=\s               raise ValueError()
 StandardInputText=\s           image = "ghcr.io/pastukhov/zateya/" + name + "@" + digest
-StandardInputText=\s           run("cosign", "verify", "--certificate-identity", identity, "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", "--certificate-github-workflow-sha", sha, image)
-StandardInputText=\s           run("docker", "pull", image)
+StandardInputText=\s           prepare("cosign", "verify", "--certificate-identity", identity, "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", "--certificate-github-workflow-sha", sha, image)
+StandardInputText=\s           pull(role, image, deadline)
 StandardInputText=\s           values["ZATEYA_" + role.upper() + "_IMAGE"] = image
 StandardInputText=\s       del os.environ["DOCKER_CONFIG"]
-StandardInputText=\s   run(*git, "merge", "--ff-only", "--no-overwrite-ignore", sha)
+StandardInputText=\s   prepare(*git, "merge", "--ff-only", "--no-overwrite-ignore", sha)
 StandardInputText=\s   original = env.read_bytes()
 StandardInputText=\s   text = ENV_RECORD.sub(lambda m: "" if m["name"] in values else m[0], original.decode("utf-8-sig"))
 StandardInputText=\s   for name, value in values.items():
