@@ -1,0 +1,227 @@
+# Install as /opt/zateya/production/compose.yml
+services:
+  backend:
+    # Reap orphan Git/SSH children; Python must not serve as container init.
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    image: ghcr.io/pastukhov/zateya/backend@sha256:${BACKEND_DIGEST:?missing digest}
+    user: "1000:1000"
+    ports:
+      - "7070:7070"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["sh", "-c", "exec uvicorn backend.src.voice_gateway.app:app --host $${VOICE_BIND_HOST:-0.0.0.0} --port $${VOICE_BIND_PORT:-8000}"]
+    entrypoint: ["python", "-m", "backend.src.voice_gateway.postgres.migrate"]
+    environment:
+      ZATEYA_PG_ROLE: backend
+      ZATEYA_PG_BACKEND_PASSWORD: "${ZATEYA_PG_BACKEND_PASSWORD:-}"
+      TMPDIR: /tmp
+      VOICE_BIND_HOST: ${VOICE_BIND_HOST:-0.0.0.0}
+      VOICE_BIND_PORT: 7070
+      ARCHIVE_ROOT: /data/archive
+      FIRMWARE_RELEASE_ROOT: /data/firmware
+      USAGE_PRICING_PATH: ${USAGE_PRICING_PATH:-/data/archive/pricing.yaml}
+      VOICE_JOB_DATABASE: /data/archive/voice-jobs.sqlite
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_RESPONSE_FORMAT: ${LLM_RESPONSE_FORMAT:-text}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-8192}
+      LLM_HISTORY_TURNS: ${LLM_HISTORY_TURNS:-6}
+      LLM_HISTORY_MAX_CHARS: ${LLM_HISTORY_MAX_CHARS:-12000}
+      VOICE_DEVICE_TOKENS: ${VOICE_DEVICE_TOKENS:-}
+      VOICE_API_KEY: ${VOICE_API_KEY:-}
+      VOICE_AUTH_ENABLED: ${VOICE_AUTH_ENABLED:-}
+      VOICE_RATE_LIMIT: ${VOICE_RATE_LIMIT:-100}
+      VOICE_RATE_PERIOD: ${VOICE_RATE_PERIOD:-60}
+      STT_MODEL: ${STT_MODEL:-}
+      STT_TIMEOUT: ${STT_TIMEOUT:-60}
+      # Only the activation flag reaches backend. The API key stays in knowledge-semantic.
+      ZATEYA_UNIFIED_SPEECH: ${ZATEYA_AUDIT_OPENAI_KEY:+true}
+      TTS_MODEL: ${TTS_MODEL:-}
+      TTS_RESPONSE_FORMAT: ${TTS_RESPONSE_FORMAT:-wav}
+      TTS_VOICE: ${TTS_VOICE:-}
+      TTS_INSTRUCTIONS: ${TTS_INSTRUCTIONS-}
+      TTS_LANGUAGE_CODE: ${TTS_LANGUAGE_CODE:-}
+      TTS_TIMEOUT: ${TTS_TIMEOUT:-60}
+      MP3_TTS_MODEL: ${MP3_TTS_MODEL:-}
+      MP3_TTS_VOICE: ${MP3_TTS_VOICE:-}
+      MP3_TTS_INSTRUCTIONS: ${MP3_TTS_INSTRUCTIONS-}
+      MP3_TTS_LANGUAGE_CODE: ${MP3_TTS_LANGUAGE_CODE:-}
+      MP3_TTS_TIMEOUT: ${MP3_TTS_TIMEOUT:-60}
+      VOICE_KNOWLEDGE_ENABLED: ${VOICE_KNOWLEDGE_ENABLED:-true}
+      OBSIDIAN_VAULT_PATH: /data/obsidian
+      OBSIDIAN_INBOX: ${OBSIDIAN_INBOX:-Voice Inbox}
+      NOTE_INCLUDE_TRANSCRIPT: ${NOTE_INCLUDE_TRANSCRIPT:-false}
+      GIT_SSH_COMMAND: ssh -i /data/ssh/id_ed25519 -o UserKnownHostsFile=/data/ssh/known_hosts -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10
+      GIT_AUTHOR_NAME: ${GIT_AUTHOR_NAME:-Затея}
+      GIT_AUTHOR_EMAIL: ${GIT_AUTHOR_EMAIL:-zateya@localhost}
+      GIT_COMMITTER_NAME: ${GIT_COMMITTER_NAME:-Затея}
+      GIT_COMMITTER_EMAIL: ${GIT_COMMITTER_EMAIL:-zateya@localhost}
+      ALICE_ENABLED: ${ALICE_ENABLED:-false}
+      ALICE_SKILL_ID: ${ALICE_SKILL_ID:-}
+      ALICE_ALLOWED_YANDEX_ID: ${ALICE_ALLOWED_YANDEX_ID:-}
+      ALICE_CONTEXT_DEVICE_ID: ${ALICE_CONTEXT_DEVICE_ID:-}
+    volumes:
+      - /opt/zateya/data/archive:/data/archive
+      - review-exchange:/data/review
+      - /opt/zateya/data/firmware:/data/firmware:ro
+      - /opt/zateya/data/obsidian:/data/obsidian
+      - /opt/zateya/data/ssh:/data/ssh:ro
+      - pg-socket:/pg/socket:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health/ready' % os.environ.get('VOICE_BIND_PORT', '8080'))
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
+  knowledge-worker:
+    image: ghcr.io/pastukhov/zateya/backend@sha256:${BACKEND_DIGEST:?missing digest}
+    user: "1000:1000"
+    init: true
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["python", "-m", "backend.src.voice_gateway.postgres.migrate"]
+    environment:
+      ZATEYA_PG_ROLE: worker
+      ZATEYA_PG_WORKER_PASSWORD: "${ZATEYA_PG_WORKER_PASSWORD:?missing worker password}"
+      TMPDIR: /tmp
+      ZATEYA_INDEX_NAME: ${ZATEYA_INDEX_NAME:-obsidian}
+    cpus: 0.5
+    mem_limit: 512m
+    command: ["python", "-m", "backend.src.voice_gateway.knowledge.worker", "run", "--interval", "60"]
+    volumes:
+      - type: bind
+        source: /opt/zateya/data/obsidian
+        target: /vault
+        read_only: true
+        bind:
+          create_host_path: false
+      - knowledge-index:/data/index
+      - pg-socket:/pg/socket:ro
+    healthcheck:
+      test: ["CMD", "python", "-m", "backend.src.voice_gateway.knowledge.worker", "health", "--interval", "60"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    restart: unless-stopped
+
+  knowledge-semantic:
+    image: ghcr.io/pastukhov/zateya/backend@sha256:${BACKEND_DIGEST:?missing digest}
+    user: "1000:1000"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["python", "-m", "backend.src.voice_gateway.postgres.migrate"]
+    environment:
+      ZATEYA_PG_ROLE: semantic
+      ZATEYA_PG_SEMANTIC_PASSWORD: "${ZATEYA_PG_SEMANTIC_PASSWORD:-}"
+      TMPDIR: /tmp
+      VOICE_BIND_PORT: 7070
+      ZATEYA_AUDIT_OPENAI_KEY: ${ZATEYA_AUDIT_OPENAI_KEY:-}
+      ZATEYA_INDEX_NAME: ${ZATEYA_INDEX_NAME:-obsidian}
+    cpus: 0.5
+    mem_limit: 512m
+    command: ["python", "-m", "backend.src.voice_gateway.knowledge.live_review"]
+    volumes:
+      - type: bind
+        source: /opt/zateya/data/obsidian
+        target: /vault
+        read_only: true
+        bind:
+          create_host_path: false
+      - knowledge-index:/data/index
+      - review-exchange:/data/review
+      - pg-socket:/pg/socket:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',8091),timeout=2).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 4
+      start_period: 110s
+    restart: unless-stopped
+
+  postgres:
+    image: ghcr.io/pastukhov/zateya/backend@sha256:${BACKEND_DIGEST:?missing digest}
+    user: "100:103"
+    group_add: ["101"]
+    network_mode: none
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    command: ["python", "-m", "backend.src.voice_gateway.postgres.server"]
+    environment:
+      TMPDIR: /tmp
+      ZATEYA_PG_BACKEND_PASSWORD: "${ZATEYA_PG_BACKEND_PASSWORD:-}"
+      ZATEYA_PG_SEMANTIC_PASSWORD: "${ZATEYA_PG_SEMANTIC_PASSWORD:-}"
+      ZATEYA_PG_WORKER_PASSWORD: "${ZATEYA_PG_WORKER_PASSWORD:?missing worker password}"
+    volumes:
+      - pg-state:/pg/state
+      - pg-backup:/pg/backup
+      - pg-socket:/pg/socket
+    healthcheck:
+      test: ["CMD-SHELL", "test -e /tmp/serving && pg_isready -qh /pg/socket -d zateya"]
+      interval: 3s
+      timeout: 3s
+      retries: 5
+      start_period: 60s
+    stop_signal: SIGINT
+    stop_grace_period: 45s
+    restart: unless-stopped
+
+  alice-proxy:
+    image: ghcr.io/pastukhov/zateya/alice-proxy@sha256:${ALICE_DIGEST:?missing digest}
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports:
+      - "0.0.0.0:7071:8080"
+    environment:
+      TMPDIR: /tmp
+      VOICE_BIND_PORT: 7070
+      NGINX_ENVSUBST_FILTER: ^VOICE_BIND_PORT$
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "5", "http://127.0.0.1:8080/health/ready"]
+      interval: 10s
+      timeout: 6s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  knowledge-index:
+  review-exchange:
+  pg-socket:
+  pg-state:
+  pg-backup:

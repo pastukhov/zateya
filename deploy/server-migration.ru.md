@@ -70,15 +70,7 @@ docker compose -p zateya build backend
 
 ## Запуск и проверка
 
-Установите обновлённый unit, затем запустите службу:
-
-```sh
-sudo install -m 644 deploy/zateya.service /etc/systemd/system/zateya.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now zateya
-docker compose -p zateya ps
-docker compose -p zateya logs --tail=100 backend
-```
+Порядок установки и выпуска описан в [инструкции поставки](github/README.md).
 
 Проверьте локальные `/health/live` и `/health/ready`. Для статуса Git используйте авторизованный `GET /api/voice/knowledge/git` с заголовками `X-Device-Id` и `Authorization: Bearer …`; endpoint возвращает статус публикации, а не содержимое заметок.
 
