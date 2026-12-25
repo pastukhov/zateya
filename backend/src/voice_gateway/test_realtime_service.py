@@ -430,6 +430,8 @@ def test_standby_failures_stay_local(stubs, monkeypatch, failure):
 
 
 def test_standby_heartbeat_and_no_fallback(stubs, monkeypatch, caplog):
+    monkeypatch.setattr(service.audio_test_logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(service.audio_test_logger, "propagate", False)
     caplog.set_level("INFO", logger=service.audio_test_logger.name)
     _, opened = stubs
     monkeypatch.setattr(service, "WakeDetector", Mock(return_value=Mock(feed=Mock(return_value=False))))
