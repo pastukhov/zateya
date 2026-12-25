@@ -389,18 +389,22 @@ def test_standby_wake_boundary(stubs, monkeypatch):
             assert socket.receive_text() == "done"
 
 
-def test_standby_session_expires_without_cloud(stubs, monkeypatch):
-    _, opened = stubs
-    monkeypatch.setattr(service, "WakeDetector", Mock())
-    monkeypatch.setattr(service, "STANDBY_SECONDS", 0.02)
-    stats = Mock(side_effect=AssertionError("standby opened ledger"))
-    monkeypatch.setattr(service, "ModelUsage", stats)
+def test_standby_renews_until_revoked_without_cloud(stubs, monkeypatch):
+    auth, opened = stubs
+    auth.side_effect = [True, True, False]
+    monkeypatch.setattr(service, "WakeDetector", Mock(return_value=Mock(feed=Mock(return_value=False))))
+    monkeypatch.setattr(service, "STANDBY_SECONDS", 0)
+    monkeypatch.setattr(service, "KEEPALIVE_SECONDS", 0)
     with TestClient(service.create_app("synthetic")) as client:
         with client.websocket_connect(PATH, headers=WAKE_HEADERS) as socket:
             assert socket.receive_text() == "standby"
+            for _ in range(5):
+                socket.send_bytes(bytes(640))
+            assert socket.receive_text() == "waiting"
+            for _ in range(5):
+                socket.send_bytes(bytes(640))
             assert socket.receive_text() == "done"
-            assert socket.receive()["type"] == "websocket.close"
-    stats.assert_not_called()
+    assert auth.await_count == 3
     assert not opened
 
 
@@ -434,7 +438,9 @@ def test_standby_heartbeat_and_no_fallback(stubs, monkeypatch, caplog):
     monkeypatch.setattr(service.audio_test_logger, "propagate", False)
     caplog.set_level("INFO", logger=service.audio_test_logger.name)
     _, opened = stubs
-    monkeypatch.setattr(service, "WakeDetector", Mock(return_value=Mock(feed=Mock(return_value=False))))
+    counts = dict(partial=0, final=0, weak=1, other=2, unstable=3, reset=4, secret="synthetic")
+    detector = Mock(feed=Mock(return_value=False), counts=counts)
+    monkeypatch.setattr(service, "WakeDetector", Mock(return_value=detector))
     monkeypatch.setattr(service, "KEEPALIVE_SECONDS", 0)
     with TestClient(service.create_app("synthetic")) as client:
         with pytest.raises(WebSocketDisconnect):
@@ -448,6 +454,7 @@ def test_standby_heartbeat_and_no_fallback(stubs, monkeypatch, caplog):
             socket.send_text("done")
             assert socket.receive_text() == "done"
     assert "Standby audio frames=5" in caplog.text
+    assert "Standby wake partial=0 final=0 weak=1 other=2 unstable=3 reset=4" in caplog.text
     assert "receive_max_ms=" in caplog.text and "detector_max_ms=" in caplog.text
     assert "synthetic" not in caplog.text
     assert not opened
