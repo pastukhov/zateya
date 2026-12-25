@@ -278,10 +278,6 @@ static bool wifi_start_with_setup(const voice_wifi_profile_t *profiles) {
    * broadcasting when saved credentials exist. */
   if (esp_wifi_set_config(WIFI_IF_AP, &ap) != ESP_OK) return false;
   if (configured && esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK) return false;
-#ifdef VOICE_BOARD_CORES3_LITE
-  if (esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20) != ESP_OK)
-    ESP_LOGW(TAG, "Cannot limit station bandwidth to 20 MHz");
-#endif
   s_wifi_started_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
   voice_wifi_setup_init(&s_wifi_setup, configured, s_wifi_started_ms);
   voice_wifi_setup_set_ap_active(&s_wifi_setup, !configured);
