@@ -318,3 +318,26 @@ def test_unit_release(tmp_path, monkeypatch, case):
             assert not any('merge' in args for args in calls)
         else:
             assert len([c for c in calls if 'up' in c]) == 2
+
+
+@pytest.mark.parametrize("failure", [subprocess.CalledProcessError(1, "pull"), subprocess.TimeoutExpired("pull", 660)])
+def test_pull_deadline_and_retry(monkeypatch, failure):
+    namespace = {}
+    exec(unit_source().split("info = env.lstat()")[0], namespace)
+    now = [0]
+    calls = []
+    def fetch(args, **kw):
+        calls.append((args, kw['timeout']))
+        now[0] += 420
+        if len(calls) == 1:
+            raise failure
+        return b''
+    monkeypatch.setattr(subprocess, 'check_output', fetch)
+    monkeypatch.setattr(namespace['time'], 'monotonic', lambda: now[0])
+    monkeypatch.setattr(namespace['time'], 'sleep', lambda delay: now.__setitem__(0, now[0]+delay))
+    namespace['pull']('backend', 'image', 840)
+    assert len(calls) == 2 and calls[0][1] > 360
+    assert 0 < calls[1][1] <= 420
+    with pytest.raises(subprocess.TimeoutExpired):
+        namespace['pull']('alice', 'second', 840)
+    assert len(calls) == 2
