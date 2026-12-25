@@ -183,6 +183,8 @@ def test_virtual_live_playback_and_source_memory(tmp_path, monkeypatch, played, 
     import logging
     from . import live
     from .dialog_memory import DialogTurn
+    monkeypatch.setattr(live.logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(live.logger, "propagate", False)
     caplog.set_level(logging.INFO, logger=live.logger.name)
     async def scenario():
         d, p, ledger = Device(), Provider(), Ledger()
