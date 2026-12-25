@@ -593,13 +593,14 @@ static esp_err_t h_config_get(httpd_req_t *req) {
       ",\"transport\":{\"wifi_awake\":%s,\"tcp_nodelay\":%s,"
       "\"capture_gap_ms\":%u,\"capture_late\":%u,\"tx_gap_ms\":%u,\"tx_late\":%u,"
       "\"queue_peak\":%u,\"queue_wait_ms\":%u,\"tls_read_ms\":%u,\"tls_write_ms\":%u,"
-      "\"frame_write_ms\":%u,\"write_retries\":%u}",
+      "\"frame_write_ms\":%u,\"write_retries\":%u,\"socket_waits\":%u,\"tls_wants\":%u}",
       realtime.wifi_awake ? "true" : "false", realtime.tcp_nodelay ? "true" : "false",
       (unsigned)realtime.capture.max_gap_ms, (unsigned)realtime.capture.late,
       (unsigned)realtime.sent.max_gap_ms, (unsigned)realtime.sent.late,
       (unsigned)realtime.queue_peak, (unsigned)realtime.queue_wait_ms,
       (unsigned)realtime.read_ms, (unsigned)realtime.write_ms,
-      (unsigned)realtime.blocked_ms, (unsigned)realtime.write_retries);
+      (unsigned)realtime.blocked_ms, (unsigned)realtime.write_retries,
+      (unsigned)realtime.socket_waits, (unsigned)realtime.tls_wants);
   if (timing < 0 || (size_t)timing >= sizeof(body) - used) return ESP_FAIL;
   used += (size_t)timing;
   used += (size_t)snprintf(body + used, sizeof(body) - used,
