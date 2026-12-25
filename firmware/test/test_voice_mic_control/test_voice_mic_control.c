@@ -32,8 +32,39 @@ static void test_silence_listening_and_standby(void) {
   TEST_ASSERT_EQUAL_INT16(4321, queued[320]);
 }
 
+static void test_partial_dma_and_stop_before_rate_change(void) {
+  voice_mic_reader_t reader = {.samples = 320};
+  TEST_ASSERT_EQUAL(640, voice_mic_remaining(&reader));
+  TEST_ASSERT_FALSE(voice_mic_advance(&reader, 319));
+  TEST_ASSERT_FALSE(voice_mic_advance(&reader, 0));
+  TEST_ASSERT_EQUAL(321, voice_mic_remaining(&reader));
+  TEST_ASSERT_TRUE(voice_mic_advance(&reader, 321));
+  TEST_ASSERT_EQUAL(640, voice_mic_remaining(&reader));
+  TEST_ASSERT_FALSE(voice_mic_advance(&reader, 160));
+  reader = (voice_mic_reader_t){.samples = 480};
+  TEST_ASSERT_EQUAL(960, voice_mic_remaining(&reader));
+  TEST_ASSERT_TRUE(voice_mic_advance(&reader, 960));
+}
+
+static void test_transport_gaps_and_phase_boundary(void) {
+  voice_mic_timing_t timing = {0};
+  voice_mic_mark(&timing, 100, 320);
+  voice_mic_mark(&timing, 120, 320);
+  voice_mic_mark(&timing, 900, 480);
+  TEST_ASSERT_EQUAL(20, timing.max_gap_ms);
+  voice_mic_mark(&timing, 1200, 480);
+  TEST_ASSERT_EQUAL(300, timing.max_gap_ms);
+  TEST_ASSERT_EQUAL(1, timing.late);
+  timing = (voice_mic_timing_t){0};
+  voice_mic_mark(&timing, UINT32_MAX-9, 480);
+  voice_mic_mark(&timing, 10, 480);
+  TEST_ASSERT_EQUAL(20, timing.max_gap_ms);
+}
+
 int main(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_partial_dma_and_stop_before_rate_change);
+  RUN_TEST(test_transport_gaps_and_phase_boundary);
   RUN_TEST(test_interruption_survives_queue_and_tls_retry);
   RUN_TEST(test_silence_listening_and_standby);
   return UNITY_END();

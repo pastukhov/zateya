@@ -1,5 +1,6 @@
 #pragma once
 #include "voice_settings.h"
+#include "voice_mic_control.h"
 #include "voice_test_link.h"
 
 #define VOICE_REALTIME_SAMPLES 480
@@ -64,6 +65,9 @@ typedef struct {
   uint32_t tx_queued;
   uint32_t tx_frames;
   uint32_t tx_dropped;
+  voice_mic_timing_t capture, sent;
+  uint32_t queue_peak, queue_wait_ms, read_ms, write_ms, blocked_ms, write_retries;
+  bool wifi_awake, tcp_nodelay;
   /* Last dialogue retained through standby until the next dialogue is ready. */
   uint32_t overlap_frames;
   uint32_t overlap_signal_frames;
