@@ -8,6 +8,9 @@
 #include "freertos/task.h"
 #include "board.h"
 #include "voice_tls.h"
+#ifdef VOICE_BOARD_CORES3_LITE
+#include "voice_realtime.h"
+#endif
 #include "voice_diagnostics.h"
 #include "esp_timer.h"
 #include "connectivity_policy.h"
@@ -38,6 +41,13 @@ static void health_task(void *arg) {
     }
     uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
     voice_diag_mark_ready(VOICE_DIAG_TLS_READY, now_ms);
+#ifdef VOICE_BOARD_CORES3_LITE
+    /* A live WebSocket already checks reachability. Avoid parallel TLS handshakes. */
+    if (voice_realtime_running()) {
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+#endif
     if (!connectivity_retry_due(&probe, now_ms, true, 15000u)) {
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;

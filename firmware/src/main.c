@@ -66,6 +66,7 @@
 #include "audio_realtime.h"
 #include "voice_audio_test.h"
 #include "voice_speaker.h"
+#include "voice_mic_control.h"
 #include "voice_powered_dialog.h"
 #endif
 #include <stdbool.h>
@@ -1500,19 +1501,17 @@ typedef enum {
   REALTIME_AUDIO_OFF, REALTIME_AUDIO_STANDBY, REALTIME_AUDIO_DUPLEX
 } realtime_audio_mode_t;
 
-static bool realtime_active, realtime_automatic, realtime_progress;
+static bool realtime_active, realtime_automatic;
 static realtime_audio_mode_t realtime_audio;
 static voice_powered_dialog_t powered_dialog;
-static int16_t realtime_input[480];
-static size_t realtime_used;
 
 static void realtime_audio_stop(void) {
+  voice_mic_stop();
   if (realtime_audio == REALTIME_AUDIO_DUPLEX) {
     voice_speaker_stop();
     audio_realtime_stop();
   } else if (realtime_audio == REALTIME_AUDIO_STANDBY) audio_capture_stop();
   realtime_audio = REALTIME_AUDIO_OFF;
-  realtime_used = 0;
 }
 
 static bool realtime_audio_set(realtime_audio_mode_t mode) {
@@ -1531,26 +1530,18 @@ static bool realtime_audio_set(realtime_audio_mode_t mode) {
     return false;
   }
   realtime_audio = mode;
+  if (!voice_mic_start(mode == REALTIME_AUDIO_STANDBY)) {
+    realtime_audio_stop();
+    voice_realtime_note_error(VOICE_REALTIME_ERR_AUDIO_START, ESP_ERR_NO_MEM);
+    return false;
+  }
   return true;
 }
 
-static bool realtime_audio_tick(void) {
+static bool realtime_audio_ok(void) {
   if (realtime_audio == REALTIME_AUDIO_OFF) return true;
-  if (realtime_audio == REALTIME_AUDIO_DUPLEX && voice_speaker_failed())
-    return false;
-  const size_t samples = realtime_audio == REALTIME_AUDIO_STANDBY ? 320 : 480;
-  const size_t bytes = samples * sizeof(int16_t);
-  realtime_used += audio_capture_read((uint8_t *)realtime_input + realtime_used,
-                                     bytes - realtime_used, 0);
-  if (realtime_used == bytes) {
-    realtime_progress = true;
-    realtime_used = 0;
-    if (!voice_realtime_send(realtime_input, samples)) {
-      voice_realtime_note_error(VOICE_REALTIME_ERR_AUDIO_SEND, 0);
-      return false;
-    }
-  }
-  return true;
+  return !voice_mic_failed() &&
+         (realtime_audio != REALTIME_AUDIO_DUPLEX || !voice_speaker_failed());
 }
 
 static bool realtime_foreground(uint32_t now) {
@@ -1565,7 +1556,6 @@ static bool realtime_foreground(uint32_t now) {
 
 static bool realtime_tick(void) {
   static bool testing, switching_to_manual;
-  realtime_progress = false;
   uint32_t now = hw_clock_ms();
   const bool enabled = voice_settings_wake_enabled();
   const bool stop_tap = board_ui_realtime_stop_tap();
@@ -1628,7 +1618,6 @@ static bool realtime_tick(void) {
       return false;
     }
     realtime_active = true;
-    realtime_used = 0;
   }
   const bool automatic = voice_powered_dialog_allowed(&powered_dialog, enabled, now) &&
       voice_gateway_health_status() == 200 &&
@@ -1640,7 +1629,6 @@ static bool realtime_tick(void) {
       realtime_automatic = !manual;
       if (voice_realtime_start(&voice_settings, realtime_automatic)) {
         realtime_active = true;
-        realtime_used = 0;
       } else {
         voice_ota_voice_end();
         if (realtime_automatic) voice_powered_dialog_finished(&powered_dialog, true, now);
@@ -1658,7 +1646,7 @@ static bool realtime_tick(void) {
       if (status == VOICE_REALTIME_STANDBY) mode = REALTIME_AUDIO_STANDBY;
       else if (status == VOICE_REALTIME_LISTENING || status == VOICE_REALTIME_SPEAKING)
         mode = REALTIME_AUDIO_DUPLEX;
-      if (!realtime_audio_set(mode) || !realtime_audio_tick()) failed = stop = true;
+      if (!realtime_audio_set(mode) || !realtime_audio_ok()) failed = stop = true;
     }
     if (stop) {
       realtime_audio_stop();
@@ -1691,7 +1679,7 @@ static void voice_main_loop(void) {
 #endif
 #if defined(ESP_PLATFORM) && defined(VOICE_BOARD_CORES3_LITE)
     if (realtime_tick()) {
-      if (!realtime_progress) vTaskDelay(pdMS_TO_TICKS(10));
+      vTaskDelay(pdMS_TO_TICKS(10));
       continue;
     }
 #endif

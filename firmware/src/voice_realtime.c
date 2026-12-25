@@ -45,7 +45,7 @@ static bool automatic_session;
 static atomic_bool test_session, test_end_requested;
 static atomic_uint generation, last_tx_ms;
 typedef struct {
-  uint32_t samples;
+  uint32_t samples, captured_ms;
   voice_mic_frame_t mic;
   int16_t pcm[VOICE_REALTIME_SAMPLES];
 } tx_frame_t;
@@ -193,6 +193,7 @@ bool voice_realtime_send(const int16_t *pcm, size_t samples) {
     return false;
   if (samples != input_samples()) return !testing;
   queued_frame->samples = samples;
+  queued_frame->captured_ms = (uint32_t)(esp_timer_get_time() / 1000);
   queued_frame->mic = voice_mic_copy(queued_frame->pcm, pcm, samples,
       !testing && samples == VOICE_REALTIME_SAMPLES && voice_realtime_state() == VOICE_REALTIME_SPEAKING);
   if (xQueueSend(tx, queued_frame, 0) != pdTRUE) {
@@ -208,7 +209,10 @@ bool voice_realtime_send(const int16_t *pcm, size_t samples) {
     if (xQueueSend(tx, queued_frame, 0) != pdTRUE)
       return failed(VOICE_REALTIME_ERR_TX_QUEUE, uxQueueMessagesWaiting(tx));
   }
+  unsigned depth = uxQueueMessagesWaiting(tx);
   portENTER_CRITICAL(&diag_lock);
+  voice_mic_mark(&diag.capture, queued_frame->captured_ms, samples);
+  if (depth > diag.queue_peak) diag.queue_peak = depth;
   diag.tx_queued++;
   portEXIT_CRITICAL(&diag_lock);
   return true;
@@ -308,7 +312,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
   bool testing = atomic_load(&test_session), test_end_sent = false;
   bool paused_pending = false, paused_sent = false, sending_paused = false;
   unsigned clear_position = 0, last_report = 0;
-  int64_t next_report = 0, last_progress = 0;
+  int64_t next_report = 0, last_progress = 0, write_start = 0;
   uint8_t outgoing_opcode = 0;
   int64_t ready_deadline = esp_timer_get_time() + 15000000;
   *safe_close = true;
@@ -324,7 +328,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
     int available = esp_transport_poll_read(ws, poll_ms);
     if (available < 0) return failed(VOICE_REALTIME_ERR_POLL, available);
     if (available > 0) {
-      const int64_t read_start = testing ? esp_timer_get_time() : 0;
+      const int64_t read_start = esp_timer_get_time();
       int count = esp_transport_read(ws, frame, FRAME_BYTES, 1000);
       if (count < 0) return failed(VOICE_REALTIME_ERR_RX_READ, count);
       int opcode = esp_transport_ws_get_read_opcode(ws);
@@ -341,6 +345,10 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
           offset += count;
         }
       }
+      unsigned elapsed = (unsigned)((esp_timer_get_time() - read_start) / 1000);
+      portENTER_CRITICAL(&diag_lock);
+      if (elapsed > diag.read_ms) diag.read_ms = elapsed;
+      portEXIT_CRITICAL(&diag_lock);
       if (atomic_load(&cancelled)) return true;
       if (opcode == WS_TRANSPORT_OPCODES_TEXT && offset) {
         frame[offset] = 0;
@@ -446,11 +454,26 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
         test_end_sent = prepared;
       }
       if (!prepared) continue;
-      last_progress = esp_timer_get_time();
+      last_progress = write_start = esp_timer_get_time();
+      if (outgoing_opcode == WS_TRANSPORT_OPCODES_BINARY) {
+        uint32_t delay = (uint32_t)(write_start / 1000) - worker_frame->captured_ms;
+        portENTER_CRITICAL(&diag_lock);
+        if (delay > diag.queue_wait_ms) diag.queue_wait_ms = delay;
+        portEXIT_CRITICAL(&diag_lock);
+      }
       *safe_close = false;
     }
 
+    int64_t attempt = esp_timer_get_time();
     int written = write_pending(tls, out);
+    int64_t finished = esp_timer_get_time();
+    uint32_t duration = (uint32_t)((finished - attempt) / 1000);
+    uint32_t pending = (uint32_t)((finished - write_start) / 1000);
+    portENTER_CRITICAL(&diag_lock);
+    if (!written) diag.write_retries++;
+    if (duration > diag.write_ms) diag.write_ms = duration;
+    if (pending > diag.blocked_ms) diag.blocked_ms = pending;
+    portEXIT_CRITICAL(&diag_lock);
     voice_ws_tx_result_t result = voice_ws_tx_advance(out, written);
     if (result == VOICE_WS_TX_ERROR ||
         (result == VOICE_WS_TX_WAIT && esp_timer_get_time() - last_progress >= TX_STALL_MS * 1000LL)) {
@@ -473,6 +496,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
         if (testing) voice_test_link_tx(test_link, completed_ms);
         portENTER_CRITICAL(&diag_lock);
         if (testing) test_link_snapshot = test_link->stats;
+        voice_mic_mark(&diag.sent, completed_ms, worker_frame->samples);
         diag.tx_frames++;
         if (worker_frame->mic != VOICE_MIC_NORMAL) diag.overlap_frames++;
         if (worker_frame->mic == VOICE_MIC_OVERLAP_SIGNAL) diag.overlap_signal_frames++;
@@ -516,8 +540,14 @@ static void run_session(void) {
       } else {
         int fd = esp_transport_get_socket(tls);
         int on = 1;
-        if (fd >= 0 && setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) != 0)
-          ESP_LOGW("voice_realtime", "TCP_NODELAY unavailable");
+        bool nodelay = fd >= 0 && setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) == 0;
+        wifi_ps_type_t ps;
+        bool awake = esp_wifi_get_ps(&ps) == ESP_OK && ps == WIFI_PS_NONE;
+        portENTER_CRITICAL(&diag_lock);
+        diag.wifi_awake = awake;
+        diag.tcp_nodelay = nodelay;
+        portEXIT_CRITICAL(&diag_lock);
+        if (!nodelay) ESP_LOGW("voice_realtime", "TCP_NODELAY unavailable");
         bool safe_close;
         success = dialogue(ws, tls, &safe_close);
         if (!success) atomic_store(&state, VOICE_REALTIME_ERROR);
