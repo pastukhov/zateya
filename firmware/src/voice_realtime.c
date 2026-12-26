@@ -1,6 +1,7 @@
 #include "voice_realtime.h"
 #if defined(ESP_PLATFORM) && defined(VOICE_BOARD_CORES3_LITE)
 #include "voice_tls.h"
+#include "voice_ota.h"
 #include "voice_ws_tx.h"
 #include "voice_playout.h"
 #include "voice_mic_control.h"
@@ -57,7 +58,7 @@ static bool report_playback;
  * A duplicate clear still gets a protocol acknowledgement. */
 static bool playback_dirty;
 static voice_playout_t playout;
-static char host[192], headers[352];
+static char host[192], headers[384];
 static int port;
 static portMUX_TYPE diag_lock = portMUX_INITIALIZER_UNLOCKED;
 static voice_realtime_diagnostics_t diag;
@@ -247,7 +248,7 @@ static void clear_audio(void) {
   atomic_fetch_add(&generation, 1);
 }
 
-static bool command(char *message, size_t length) {
+static bool command(char *message, size_t length, int64_t ready_start_us) {
   message[length] = 0;
   if (!strcmp(message, "ready")) {
     xQueueReset(tx);
@@ -255,7 +256,7 @@ static bool command(char *message, size_t length) {
     if (!atomic_load(&test_session)) diag.overlap_frames = diag.overlap_signal_frames = 0;
     if (!diag.ready) {
       diag.ready = true;
-      diag.ready_ms = (esp_timer_get_time() - diag_start_us) / 1000;
+      diag.ready_ms = (esp_timer_get_time() - ready_start_us) / 1000;
     }
     portEXIT_CRITICAL(&diag_lock);
     atomic_store(&last_tx_ms, (uint32_t)(esp_timer_get_time() / 1000));
@@ -322,6 +323,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
   size_t pong_length = 0;
   bool pong_pending = false, clear_pending = false;
   bool standby_seen = false;
+  int64_t resume_us = 0, ready_start_us = diag_start_us;
   bool testing = atomic_load(&test_session), test_end_sent = false;
   bool paused_pending = false, paused_sent = false, sending_paused = false;
   unsigned clear_position = 0, last_report = 0;
@@ -331,6 +333,10 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
   *safe_close = true;
   while (!atomic_load(&cancelled)) {
     if (voice_realtime_state() == VOICE_REALTIME_DONE) return true;
+    if (voice_realtime_state() == VOICE_REALTIME_STANDBY && voice_ota_waiting()) {
+      atomic_store(&state, VOICE_REALTIME_DONE);
+      return true;
+    }
     if (voice_realtime_state() == VOICE_REALTIME_CONNECTING && esp_timer_get_time() > ready_deadline)
       return failed(VOICE_REALTIME_ERR_READY_TIMEOUT, 0);
 
@@ -371,11 +377,31 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
           standby_seen = true;
           atomic_store(&last_tx_ms, (uint32_t)(esp_timer_get_time() / 1000));
           atomic_store(&state, VOICE_REALTIME_STANDBY);
+        } else if (!strcmp(frame, "resume")) {
+          if (!voice_ws_resume(automatic_session, active(), &paused_sent))
+            return failed(VOICE_REALTIME_ERR_RX_FORMAT, 0);
+          /* Complete any in-flight TLS frame unchanged. The server drains
+           * 24 kHz packets up to the first 16 kHz microphone frame. */
+          resume_us = esp_timer_get_time();
+          atomic_store(&state, VOICE_REALTIME_STANDBY);
+          xQueueReset(tx);
+          clear_audio();
+          clear_pending = false;
+          last_report = 0;
+          next_report = 0;
+          atomic_store(&last_tx_ms, (uint32_t)(resume_us / 1000));
+          portENTER_CRITICAL(&diag_lock);
+          diag.ready = false;
+          diag.ready_ms = 0;
+          diag.resumes++;
+          diag.resume_pcm_ms = 0;
+          portEXIT_CRITICAL(&diag_lock);
         } else if (!strcmp(frame, "wake")) {
           if (voice_realtime_state() != VOICE_REALTIME_STANDBY)
             return failed(VOICE_REALTIME_ERR_RX_FORMAT, 0);
           atomic_store(&state, VOICE_REALTIME_CONNECTING);
           xQueueReset(tx);
+          ready_start_us = esp_timer_get_time();
           paused_pending = true;
           ready_deadline = esp_timer_get_time() + 15000000;
         } else if (!strcmp(frame, "ready") &&
@@ -388,7 +414,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
           clear_pending = true;
           clear_position = played_position();
         }
-        if (!command(frame, offset)) return false;
+        if (!command(frame, offset, ready_start_us)) return false;
         if (!strcmp(frame, "speaking") || !strcmp(frame, "clear")) {
           last_report = 0;
           next_report = 0;
@@ -516,6 +542,10 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
         if (testing) test_link_snapshot = test_link->stats;
         voice_mic_mark(&diag.sent, completed_ms, worker_frame->samples);
         diag.tx_frames++;
+        if (resume_us && worker_frame->samples == VOICE_REALTIME_STANDBY_SAMPLES) {
+          diag.resume_pcm_ms = (esp_timer_get_time() - resume_us) / 1000;
+          resume_us = 0;
+        }
         if (worker_frame->mic != VOICE_MIC_NORMAL) diag.overlap_frames++;
         if (worker_frame->mic == VOICE_MIC_OVERLAP_SIGNAL) diag.overlap_signal_frames++;
         portEXIT_CRITICAL(&diag_lock);
@@ -677,7 +707,7 @@ static bool start_session(const voice_settings_t *settings, bool automatic, bool
   atomic_store(&test_session, testing);
   atomic_store(&test_end_requested, false);
   snprintf(headers, sizeof(headers), "Authorization: Bearer %s\r\nX-Device-Id: %s\r\n%s",
-           settings->device_token, settings->device_id, automatic ? "X-Zateya-Wake: 1\r\n" : "");
+           settings->device_token, settings->device_id, automatic ? "X-Zateya-Wake: 1\r\nX-Zateya-Resume: 1\r\n" : "");
   atomic_store(&cancelled, false);
   atomic_store(&state, VOICE_REALTIME_CONNECTING);
   atomic_store(&running, true);

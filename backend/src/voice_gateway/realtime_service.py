@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import threading
 import uuid
-from time import monotonic_ns
+from time import monotonic, monotonic_ns
 
 import httpx
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -15,7 +15,7 @@ from websockets.asyncio.client import connect
 
 from .live import live_bridge, URL as LIVE_URL
 from .model_usage import ModelUsage
-from .realtime_bridge import bridge, ProviderLost
+from .realtime_bridge import bridge, ProviderLost, FRAME_BYTES
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from .dialog_memory import DialogMemory
 from .dialog_vectors import DialogVectors
@@ -86,10 +86,13 @@ async def finish(ws, message, code):
         logger.info("Realtime transport closed during final send")
 
 
-async def standby(ws):
+async def standby(ws, returned=None):
     """Keep 16 kHz audio in an isolated local recognition phase."""
+    preparing = monotonic()
     detector = await asyncio.to_thread(WakeDetector)
-    await ws.send_text("standby")
+    resuming = returned is not None
+    sent = monotonic()
+    await ws.send_text("resume" if resuming else "standby")
     loop = asyncio.get_running_loop()
     renew_at = loop.time() + STANDBY_SECONDS
     next_ping = loop.time() + KEEPALIVE_SECONDS
@@ -109,6 +112,7 @@ async def standby(ws):
             raise WebSocketDisconnect(event.get("code", 1000))
         return event
 
+    resume_deadline = loop.time() + PAUSE_TIMEOUT
     frames = reported = 0
     receive_max = detector_max = gap_max = 0.
     previous = None
@@ -130,11 +134,25 @@ async def standby(ws):
     try:
         while True:
             started = loop.time()
-            event = await receive_before()
+            event = await receive_before(resume_deadline if resuming else float("inf"))
             received = loop.time()
             if event is None or event.get("text") == "done":
                 return False
             pcm = event.get("bytes")
+            if resuming:
+                # The first 16 kHz frame is the ordered boundary. Old 24 kHz
+                # audio and playback receipts may already be in the TCP stream.
+                receipt = event.get("text") or ""
+                if (pcm is not None and len(pcm) == FRAME_BYTES
+                        or receipt.startswith("played:") and receipt[7:].isdigit()):
+                    continue
+                if pcm is not None and len(pcm) == STANDBY_FRAME_BYTES:
+                    resuming = False
+                    now = monotonic()
+                    audio_test_logger.info(
+                        "Standby resumed detector_init_ms=%d first_pcm_ms=%d return_ms=%d",
+                        round((sent - preparing) * 1000), round((now - sent) * 1000),
+                        round((now - returned) * 1000))
             if pcm is None or len(pcm) != STANDBY_FRAME_BYTES:
                 raise ValueError("Invalid standby packet")
             frames += 1
@@ -163,6 +181,7 @@ async def standby(ws):
     finally:
         report()
 
+    waking = monotonic()
     await ws.send_text("wake")
     pause_deadline = loop.time() + PAUSE_TIMEOUT
     while True:
@@ -170,6 +189,7 @@ async def standby(ws):
         if event is None:
             raise TimeoutError("Standby pause acknowledgement timed out")
         if event.get("text") == "paused":
+            audio_test_logger.info("Standby paused ack_ms=%d", round((monotonic() - waking) * 1000))
             return True
         if event.get("text") == "done":
             return False
@@ -300,6 +320,7 @@ class _LiveSocket:
     def __init__(self, socket):
         self.socket = socket
         self.ready = False
+        self.started = monotonic()
 
     def __getattr__(self, name):
         return getattr(self.socket, name)
@@ -310,6 +331,8 @@ class _LiveSocket:
         await self.socket.send_text(message)
         if message == "ready":
             self.ready = True
+            audio_test_logger.info("Live connected startup_ms=%d",
+                                   round((monotonic() - self.started) * 1000))
 
 
 def create_app(key, review_loop=None, *, live=False):
@@ -369,11 +392,52 @@ def create_app(key, review_loop=None, *, live=False):
             return
         await finish(ws, "done", 1000)
 
+    async def run_turn(ws, device, authorization):
+        if live:
+            ws = _LiveSocket(ws)
+        for attempt in range(3):
+            stream = ws
+            if attempt and (not live or ws.ready):
+                await ws.send_text("clear")
+                stream = _ResumingSocket(ws)
+            try:
+                if attempt:
+                    await asyncio.sleep(.2 * attempt)
+                stats = ModelUsage()
+                async with connect(
+                    LIVE_URL if live else f"wss://api.openai.com/v1/realtime?model={MODEL}",
+                    additional_headers={"Authorization": f"Bearer {key}"},
+                    proxy=None, open_timeout=6, close_timeout=2, logger=provider_logger,
+                ) as provider:
+                    exchange = live_bridge if live else bridge
+                    options = {"key": key, "submit": live_submitter(device, authorization)} if live else {}
+                    closed_at = await exchange(
+                        stream, provider, stats, Path("/vault"), **options,
+                        history=memory.history(device), semantic=vectors,
+                        remember=lambda turn: memory.remember(device, turn))
+                return closed_at
+            except _Stopped:
+                break
+            except (ProviderLost, ConnectionClosed, OSError, InvalidStatus) as exc:
+                if isinstance(exc, InvalidStatus) and exc.response.status_code < 500:
+                    raise
+                if attempt == 2:
+                    raise
+                audio_test_logger.warning("Realtime reconnect attempt=%d cause=%s",
+                                          attempt + 1, type(exc).__name__)
+            finally:
+                if stream is not ws:
+                    await stream.stop()
+
     @app.websocket("/api/voice/realtime")
     async def realtime(ws: WebSocket):
         device = ws.headers.get("x-device-id")
         authorization = ws.headers.get("authorization")
-        if (ws.headers.getlist("x-zateya-wake") not in ([], ["1"])
+        automatic = ws.headers.get("x-zateya-wake") == "1"
+        persistent = live and automatic and ws.headers.getlist("x-zateya-resume") == ["1"]
+        if (("x-zateya-resume" in ws.headers and not automatic)
+                or ws.headers.getlist("x-zateya-resume") not in ([], ["1"])
+                or ws.headers.getlist("x-zateya-wake") not in ([], ["1"])
                 or not key or not device or not authorization or "origin" in ws.headers
                 or ws.query_params or session.locked()):
             return await ws.close(code=1008)
@@ -386,43 +450,20 @@ def create_app(key, review_loop=None, *, live=False):
                 return await ws.close(code=1008)
             await ws.accept()
             try:
-                if ws.headers.get("x-zateya-wake") == "1" and not await standby(ws):
-                    await finish(ws, "done", 1000)
-                    return
-                if live:
-                    ws = _LiveSocket(ws)
-                for attempt in range(3):
-                    stream = ws
-                    if attempt and (not live or ws.ready):
-                        await ws.send_text("clear")
-                        stream = _ResumingSocket(ws)
-                    try:
-                        if attempt:
-                            await asyncio.sleep(.2 * attempt)
-                        stats = ModelUsage()
-                        async with connect(
-                            LIVE_URL if live else f"wss://api.openai.com/v1/realtime?model={MODEL}",
-                            additional_headers={"Authorization": f"Bearer {key}"},
-                            proxy=None, open_timeout=6, close_timeout=2, logger=provider_logger,
-                        ) as provider:
-                            exchange = live_bridge if live else bridge
-                            options = {"key": key, "submit": live_submitter(device, authorization)} if live else {}
-                            await exchange(stream, provider, stats, Path("/vault"), **options,
-                                         history=memory.history(device), semantic=vectors,
-                                         remember=lambda turn: memory.remember(device, turn))
+                returned = None
+                while True:
+                    if automatic and not await standby(ws, returned):
                         break
-                    except _Stopped:
+                    closed_at = await run_turn(ws, device, authorization)
+                    if not persistent or closed_at is None:
                         break
-                    except (ProviderLost, ConnectionClosed, OSError, InvalidStatus) as exc:
-                        if isinstance(exc, InvalidStatus) and exc.response.status_code < 500:
-                            raise
-                        if attempt == 2:
-                            raise
-                        audio_test_logger.warning("Realtime reconnect attempt=%d cause=%s",
-                                                  attempt + 1, type(exc).__name__)
-                    finally:
-                        if stream is not ws:
-                            await stream.stop()
+                    released = monotonic()
+                    if not await authorize(device, authorization):
+                        break
+                    audio_test_logger.info("Live released cleanup_ms=%d auth_ms=%d",
+                                           round((released - closed_at) * 1000),
+                                           round((monotonic() - released) * 1000))
+                    returned = closed_at
             except WebSocketDisconnect:
                 return
             except Exception as exc:

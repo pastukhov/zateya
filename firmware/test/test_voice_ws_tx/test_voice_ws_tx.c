@@ -64,8 +64,18 @@ static void test_mic_backlog_drains_without_blocking_on_read(void) {
   TEST_ASSERT_EQUAL(10, voice_ws_poll_ms(0, false, false));
 }
 
+static void test_resume_requires_an_automatic_live_turn(void) {
+  bool paused_sent = true;
+  TEST_ASSERT_FALSE(voice_ws_resume(false, true, &paused_sent));
+  TEST_ASSERT_FALSE(voice_ws_resume(true, false, &paused_sent));
+  TEST_ASSERT_TRUE(voice_ws_resume(true, true, &paused_sent));
+  TEST_ASSERT_FALSE(paused_sent);
+  TEST_ASSERT_FALSE(voice_ws_resume(true, true, &paused_sent));
+}
+
 int main(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_resume_requires_an_automatic_live_turn);
   RUN_TEST(test_mic_backlog_drains_without_blocking_on_read);
   RUN_TEST(test_pcm_frame_is_masked_in_one_buffer);
   RUN_TEST(test_delayed_partial_write_cannot_interleave_pong);

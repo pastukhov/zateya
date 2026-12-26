@@ -596,7 +596,7 @@ static esp_err_t h_config_get(httpd_req_t *req) {
       "\"capture_gap_ms\":%u,\"capture_late\":%u,\"tx_gap_ms\":%u,\"tx_late\":%u,"
       "\"queue_peak\":%u,\"queue_wait_ms\":%u,\"tls_read_ms\":%u,\"tls_write_ms\":%u,"
       "\"frame_write_ms\":%u,\"write_retries\":%u,\"socket_waits\":%u,\"tls_wants\":%u,"
-      "\"internal_free\":%u,\"internal_min\":%u,\"internal_largest\":%u}",
+      "\"resumes\":%u,\"resume_pcm_ms\":%u,\"internal_free\":%u,\"internal_min\":%u,\"internal_largest\":%u}",
       realtime.wifi_awake ? "true" : "false", realtime.tcp_nodelay ? "true" : "false",
       (unsigned)realtime.capture.max_gap_ms, (unsigned)realtime.capture.late,
       (unsigned)realtime.sent.max_gap_ms, (unsigned)realtime.sent.late,
@@ -604,6 +604,7 @@ static esp_err_t h_config_get(httpd_req_t *req) {
       (unsigned)realtime.read_ms, (unsigned)realtime.write_ms,
       (unsigned)realtime.blocked_ms, (unsigned)realtime.write_retries,
       (unsigned)realtime.socket_waits, (unsigned)realtime.tls_wants,
+      (unsigned)realtime.resumes, (unsigned)realtime.resume_pcm_ms,
       (unsigned)heap_caps_get_free_size(caps), (unsigned)heap_caps_get_minimum_free_size(caps),
       (unsigned)heap_caps_get_largest_free_block(caps));
   if (timing < 0 || (size_t)timing >= sizeof(body) - used) return ESP_FAIL;

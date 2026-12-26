@@ -8,6 +8,13 @@
 /* 24 x 20 ms, in PSRAM. Cover a short Wi-Fi stall without unbounded lag. */
 #define VOICE_WS_MIC_FRAMES 24
 
+/* Each wake needs a new pause acknowledgement before accepting ready. */
+static inline bool voice_ws_resume(bool automatic, bool active, bool *paused_sent) {
+  if (!automatic || !active || !*paused_sent) return false;
+  *paused_sent = false;
+  return true;
+}
+
 static inline int voice_ws_poll_ms(unsigned queued, bool partial, bool control) {
   /* Still check inbound packets on every iteration. Avoid spinning on TLS backpressure. */
   if (partial) return 2;

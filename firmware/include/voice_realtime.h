@@ -77,6 +77,7 @@ typedef struct {
   uint32_t clears;
   uint32_t played_frames;
   uint32_t ready_ms;
+  uint32_t resumes, resume_pcm_ms;
   uint32_t elapsed_ms;
   bool ready;
 } voice_realtime_diagnostics_t;

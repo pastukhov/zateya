@@ -518,3 +518,102 @@ def test_live_reconnect_sends_ready_once(stubs, monkeypatch):
         with client.websocket_connect(PATH, headers=HEADERS) as ws:
             assert [ws.receive_text() for _ in range(4)] == ["ready", "clear", "listening", "done"]
     assert [url for url, _ in opened] == ["wss://api.openai.com/v1/live/sessions"] * 2
+
+
+RESUME_HEADERS = {**WAKE_HEADERS, "X-Zateya-Resume": "1"}
+
+
+async def short_live(socket, *args, **kwargs):
+    from time import monotonic
+    await socket.send_text("ready")
+    assert await socket.receive_bytes() == bytes(960)
+    return monotonic()
+
+
+def activate(socket):
+    for _ in range(5):
+        socket.send_bytes(b"s" * 640)
+    assert socket.receive_text() == "wake"
+    socket.send_text("paused")
+    assert socket.receive_text() == "ready"
+    socket.send_bytes(bytes(960))
+
+
+def test_two_live_sessions_one_socket(stubs, monkeypatch, caplog):
+    _, opened = stubs
+    detector = Mock(feed=Mock(return_value=True))
+    monkeypatch.setattr(service, "WakeDetector", lambda: detector)
+    import json
+    from .test_realtime_bridge import Provider, Ledger
+
+    ledger = Ledger()
+
+    class OneTurn(Provider):
+        async def send(self, raw):
+            message = json.loads(raw)
+            if message["type"] == "session.start":
+                await self.input.put({"type": "session.started"})
+            elif message["type"] == "session.input_audio.append":
+                await self.input.put({"type": "session.closed", "usage": {"seconds": 2}})
+
+    @asynccontextmanager
+    async def connect(*args, **kwargs):
+        provider = OneTurn()
+        opened.append(provider)
+        yield provider
+
+    monkeypatch.setattr(service, "connect", connect)
+    monkeypatch.setattr(service, "ModelUsage", lambda: ledger)
+    monkeypatch.setattr(service.audio_test_logger, "handlers", [caplog.handler])
+    caplog.set_level("INFO", logger=service.audio_test_logger.name)
+    with TestClient(service.create_app("synthetic", live=True)) as client:
+        with client.websocket_connect(PATH, headers=RESUME_HEADERS) as socket:
+            assert socket.receive_text() == "standby"
+            for n in (1, 2):
+                activate(socket)
+                assert socket.receive_text() == "resume"
+                assert len(opened) == n
+                socket.send_bytes(b"x" * 960)
+                socket.send_text("played:20")
+            socket.send_text("done")
+            assert socket.receive_text() == "done"
+    assert ledger.events == [("live", {"seconds": 2})] * 2
+    assert [c.args for c in detector.feed.call_args_list] == [(b"s" * 3200,)] * 2
+    assert "return_ms=" in caplog.text and "first_pcm_ms=" in caplog.text
+
+
+@pytest.mark.parametrize("legacy,revoked", [(True, False), (False, True)])
+def test_resume_requires_capability_and_access(stubs, monkeypatch, legacy, revoked):
+    auth, opened = stubs
+    if revoked:
+        auth.side_effect = [True, False]
+    monkeypatch.setattr(service, "WakeDetector", lambda: Mock(feed=Mock(return_value=True)))
+    monkeypatch.setattr(service, "live_bridge", short_live)
+    with TestClient(service.create_app("synthetic", live=True)) as client:
+        with client.websocket_connect(PATH, headers=WAKE_HEADERS if legacy else RESUME_HEADERS) as socket:
+            assert socket.receive_text() == "standby"
+            activate(socket)
+            assert socket.receive_text() == "done"
+    assert len(opened) == 1
+
+
+def test_resume_rejects_late_dialogue_pcm(stubs, monkeypatch):
+    monkeypatch.setattr(service, "WakeDetector", lambda: Mock(feed=Mock(return_value=True)))
+    monkeypatch.setattr(service, "live_bridge", short_live)
+    with TestClient(service.create_app("synthetic", live=True)) as client:
+        with client.websocket_connect(PATH, headers=RESUME_HEADERS) as socket:
+            assert socket.receive_text() == "standby"
+            activate(socket)
+            assert socket.receive_text() == "resume"
+            socket.send_bytes(bytes(640))
+            socket.send_bytes(bytes(960))
+            assert socket.receive_text() == "error"
+
+
+def test_resume_cannot_fall_back_to_direct_live(stubs):
+    _, opened = stubs
+    with TestClient(service.create_app("synthetic", live=True)) as client:
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(PATH, headers={**HEADERS, "X-Zateya-Resume": "1"}):
+                pytest.fail("resume requires a wake connection")
+    assert not opened
