@@ -26,7 +26,7 @@
 #define RX_FRAMES 48
 #define TX_FRAMES VOICE_WS_MIC_FRAMES
 #define WORKER_STACK_BYTES 8192
-#define TX_STALL_MS 4000
+
 
 
 static QueueHandle_t tx, rx;
@@ -183,6 +183,13 @@ static size_t input_samples(void) {
   return 0;
 }
 
+static uint32_t tx_stall_ms(void) {
+  portENTER_CRITICAL(&diag_lock);
+  uint32_t sent = diag.tx_frames;
+  portEXIT_CRITICAL(&diag_lock);
+  return voice_ws_stall_ms(voice_realtime_state() == VOICE_REALTIME_STANDBY, sent);
+}
+
 bool voice_realtime_send(const int16_t *pcm, size_t samples) {
   if (!pcm || (samples != VOICE_REALTIME_STANDBY_SAMPLES && samples != VOICE_REALTIME_SAMPLES))
     return false;
@@ -199,7 +206,7 @@ bool voice_realtime_send(const int16_t *pcm, size_t samples) {
   if (xQueueSend(tx, queued_frame, 0) != pdTRUE) {
     if (testing) return false;
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-    if ((uint32_t)(now - atomic_load(&last_tx_ms)) >= TX_STALL_MS)
+    if ((uint32_t)(now - atomic_load(&last_tx_ms)) >= tx_stall_ms())
       return failed(VOICE_REALTIME_ERR_TX_QUEUE, uxQueueMessagesWaiting(tx));
     if (xQueueReceive(tx, discarded_frame, 0) == pdTRUE) {
       portENTER_CRITICAL(&diag_lock);
@@ -487,7 +494,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
     portEXIT_CRITICAL(&diag_lock);
     voice_ws_tx_result_t result = voice_ws_tx_advance(out, written);
     if (result == VOICE_WS_TX_ERROR ||
-        (result == VOICE_WS_TX_WAIT && esp_timer_get_time() - last_progress >= TX_STALL_MS * 1000LL)) {
+        (result == VOICE_WS_TX_WAIT && esp_timer_get_time() - last_progress >= tx_stall_ms() * 1000LL)) {
       voice_realtime_error_t error = outgoing_opcode == WS_TRANSPORT_OPCODES_PONG
           ? VOICE_REALTIME_ERR_PONG : (outgoing_opcode == WS_TRANSPORT_OPCODES_TEXT
           ? VOICE_REALTIME_ERR_PLAYED_REPORT : VOICE_REALTIME_ERR_TX_WRITE);

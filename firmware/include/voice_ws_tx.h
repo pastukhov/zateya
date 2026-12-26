@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "voice_stream_policy.h"
 
 #define VOICE_WS_MAX_PAYLOAD 960
 /* 24 x 20 ms, in PSRAM. Cover a short Wi-Fi stall without unbounded lag. */

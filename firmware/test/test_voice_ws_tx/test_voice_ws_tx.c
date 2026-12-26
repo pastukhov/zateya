@@ -55,6 +55,9 @@ static void test_invalid_sizes_and_failed_writes_do_not_advance(void) {
 
 static void test_mic_backlog_drains_without_blocking_on_read(void) {
   TEST_ASSERT_GREATER_OR_EQUAL(400, VOICE_WS_MIC_FRAMES * 20);
+  TEST_ASSERT_EQUAL(2200, voice_ws_stall_ms(true, 500));
+  TEST_ASSERT_EQUAL(4000, voice_ws_stall_ms(true, 499));
+  TEST_ASSERT_EQUAL(4000, voice_ws_stall_ms(false, 500));
   TEST_ASSERT_EQUAL(0, voice_ws_poll_ms(4, false, false));
   TEST_ASSERT_EQUAL(2, voice_ws_poll_ms(4, true, true));
   TEST_ASSERT_EQUAL(2, voice_ws_poll_ms(0, false, true));
