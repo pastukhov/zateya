@@ -52,6 +52,8 @@ static atomic_bool boot_confirmed;
 static atomic_bool application_ready = true;
 void voice_ota_set_application_ready(bool ready) { atomic_store(&application_ready, ready); }
 static atomic_bool updates_disabled;
+static atomic_bool waiting_for_idle;
+bool voice_ota_waiting(void) { return atomic_load(&waiting_for_idle); }
 static char gateway_base[192];
 static char device_id[32];
 static char authorization[200];
@@ -427,6 +429,7 @@ static void ota_task(void *arg) {
       };
       voice_ota_decision_t decision = voice_ota_decide(&offer);
       if (decision == VOICE_OTA_IGNORE) break;
+      atomic_store(&waiting_for_idle, !offer.idle && offer.usb_powered && offer.network_ready);
       if (decision == VOICE_OTA_INSTALL &&
           voice_activity_claim(&activity, VOICE_ACTIVITY_OTA)) {
 #ifdef VOICE_BOARD_CAPSULE
@@ -441,6 +444,7 @@ static void ota_task(void *arg) {
       }
       vTaskDelay(pdMS_TO_TICKS(1000));
     }
+    atomic_store(&waiting_for_idle, false);
     if (install) {
       atomic_store(&progress_percent, 0);
       if (!install_image(&manifest, next)) {

@@ -39,7 +39,7 @@ def test_simultaneous_pcm_and_final_usage(tmp_path):
         assert (await p.output.get())["type"] == "session.close"
         assert not ledger.events
         await p.input.put({"type": "session.closed", "usage": {"seconds": 18}})
-        await task
+        assert await task is None
         assert ledger.events == [("live", {"seconds": 18})]
     asyncio.run(asyncio.wait_for(scenario(), 2))
 

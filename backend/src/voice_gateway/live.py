@@ -265,12 +265,12 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
     tasks = set()
     prior = [(turn.question, turn.answer) for turn in history]
     last_activity = time.monotonic()
-    closed = False
+    closed_at = None
     ready = False
 
     async def finalize(event):
-        nonlocal closed
-        closed = True
+        nonlocal closed_at
+        closed_at = time.monotonic()
         await asyncio.to_thread(stats.record, "live", SESSION["model"], event.get("usage"))
         logger.info("Live finalized")
 
@@ -323,7 +323,7 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
         while True:
             now = time.monotonic()
             if now - last_activity >= 60:
-                return
+                break
             done, _ = await asyncio.wait(tasks, timeout=1, return_when=asyncio.FIRST_COMPLETED)
             for task in sorted(done, key=lambda item: item is not mic):
                 tasks.remove(task)
@@ -369,7 +369,7 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
                     kind = event["type"]
                     if kind == "session.closed":
                         await finalize(event)
-                        return
+                        return closed_at
                     if kind == "error":
                         logger.warning("Live provider rejected event")
                         raise ValueError("Live event rejected")
@@ -407,20 +407,22 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
                         round(progress.speaker_send * 1000))
             logger.info("Live audio max_gap_ms mic=%d provider=%d playback=%d",
                         mic_gaps.maximum, provider_gaps.maximum, output_gaps.maximum)
-        if ready and not closed:
+        if ready and closed_at is None:
             try:
                 async with asyncio.timeout(15):
+                    closing = time.monotonic()
                     await send("session.close")
                     while True:
                         event = json.loads(await provider.recv())
                         if event["type"] == "session.closed":
                             await finalize(event)
+                            logger.info("Live close handshake_ms=%d", round((closed_at - closing) * 1000))
                             break
             except (OSError, ConnectionClosed, json.JSONDecodeError):
                 # Cleanup must not restart a session the device already stopped.
                 pass
             finally:
-                if not closed:
+                if closed_at is None:
                     await asyncio.to_thread(stats.record, "live", SESSION["model"], None)
                     logger.warning("Live finalization incomplete")
         if remember and ready:
@@ -430,3 +432,6 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
                 if (a == "input" and b == "output" and turn in heard
                         and q.strip() and reply.strip()):
                     remember(DialogTurn(q, reply, sources.get(turn, ())))
+    # Idle expiry reaches here only after the close handshake. Explicit device
+    # stops return None above and never start another standby cycle.
+    return closed_at
