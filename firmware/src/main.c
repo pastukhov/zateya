@@ -1631,7 +1631,7 @@ static bool realtime_tick(void) {
         realtime_active = true;
       } else {
         voice_ota_voice_end();
-        if (realtime_automatic) voice_powered_dialog_finished(&powered_dialog, true, now);
+        if (realtime_automatic) voice_powered_dialog_finished(&powered_dialog, true, 0, now);
         else enter_state(STATE_ERROR, "dialog connection failed");
       }
     }
@@ -1653,7 +1653,8 @@ static bool realtime_tick(void) {
       voice_realtime_stop();
       realtime_active = false;
       voice_ota_voice_end();
-      if (realtime_automatic) voice_powered_dialog_finished(&powered_dialog, failed, now);
+      if (realtime_automatic)
+        voice_powered_dialog_finished(&powered_dialog, failed, voice_realtime_diagnostics().tx_frames, now);
       else if (failed) enter_state(STATE_ERROR, "dialog interrupted");
     }
   }

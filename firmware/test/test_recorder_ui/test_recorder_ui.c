@@ -232,15 +232,18 @@ static void powered_dialog_touch_latches_until_power_changes(void) {
 static void powered_dialog_completion_and_failure_release_service_window(void) {
   voice_powered_dialog_t policy = {0};
   voice_powered_dialog_update(&policy, true, false, true, 10);
-  voice_powered_dialog_finished(&policy, false, 20);
-  TEST_ASSERT_FALSE(voice_powered_dialog_allowed(&policy, true, 3019));
-  TEST_ASSERT_TRUE(voice_powered_dialog_allowed(&policy, true, 3020));
-  voice_powered_dialog_finished(&policy, true, 4000);
+  voice_powered_dialog_finished(&policy, false, 0, 20);
+  TEST_ASSERT_FALSE(voice_powered_dialog_allowed(&policy, true, 1119));
+  TEST_ASSERT_TRUE(voice_powered_dialog_allowed(&policy, true, 1120));
+  voice_powered_dialog_finished(&policy, true, 500, 3000);
+  TEST_ASSERT_FALSE(voice_powered_dialog_allowed(&policy, true, 4099));
+  TEST_ASSERT_TRUE(voice_powered_dialog_allowed(&policy, true, 4100));
+  voice_powered_dialog_finished(&policy, true, 499, 4000);
   TEST_ASSERT_FALSE(voice_powered_dialog_allowed(&policy, true, 33999));
   TEST_ASSERT_TRUE(voice_powered_dialog_allowed(&policy, true, 34000));
-  voice_powered_dialog_finished(&policy, false, UINT32_MAX - 1000);
+  voice_powered_dialog_finished(&policy, false, 0, UINT32_MAX - 1000);
   TEST_ASSERT_FALSE(voice_powered_dialog_allowed(&policy, true, UINT32_MAX - 1));
-  TEST_ASSERT_TRUE(voice_powered_dialog_allowed(&policy, true, 2000));
+  TEST_ASSERT_TRUE(voice_powered_dialog_allowed(&policy, true, 99));
 }
 
 static void core_slider_previews_then_saves_one_level(void) {
