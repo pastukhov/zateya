@@ -68,10 +68,13 @@ class GitSync:
         path = self.queue / 'proposal-state'
         if path.is_symlink():
             raise ValueError('symlink proposal state')
-        records = json.loads(path.read_text()) if path.exists() else {}
-        if not isinstance(records, dict) or any(not isinstance(record, dict) for record in records.values()):
+        state = json.loads(path.read_text()) if path.exists() else {'paths': {}, 'tasks': {}}
+        if (not isinstance(state, dict) or set(state) != {'paths', 'tasks'} or
+                any(not isinstance(records, dict) or
+                    any(not isinstance(record, dict) for record in records.values())
+                    for records in state.values())):
             raise ValueError('invalid proposal state')
-        return records
+        return state
 
     def _save_proposal_state(self, records):
         path = self.queue / 'proposal-state'
@@ -95,6 +98,28 @@ class GitSync:
         finally:
             Path(temporary).unlink(missing_ok=True)
 
+    def _main_revision(self):
+        self._git('fetch', 'origin', 'refs/heads/main')
+        return self._git('rev-parse', 'FETCH_HEAD').stdout.strip()
+
+    def _ack_delivered(self, tasks, receipts):
+        # A receipt is written before pushing its exact proposal. Main history,
+        # not current file bytes, is the evidence of delivery. A later delete
+        # or rename is legitimate maintenance, not an unpublished edit.
+        matching = [(created, path, task) for created, path, task in tasks
+                    if receipts.get(path.name, {}).get('task') == task]
+        if not matching:
+            return tasks, 0, None
+        remote = self._main_revision()
+        delivered = set()
+        for _, path, _ in sorted(matching):
+            commit = receipts[path.name]['commit']
+            if self._git('merge-base', '--is-ancestor', commit, remote,
+                         check=False).returncode == 0:
+                path.unlink()
+                delivered.add(path)
+        return [entry for entry in tasks if entry[1] not in delivered], len(delivered), remote
+
     def _sync(self):
         tasks = []
         for path in self.queue.glob('*.json'):
@@ -104,6 +129,24 @@ class GitSync:
             tasks.append((data['created_ns'], path, data))
         if not tasks:
             return self._refresh()
+        # Refuse detached HEAD, another repository root, and merge conflicts.
+        if Path(self._git('rev-parse', '--show-toplevel').stdout.strip()).resolve() != self.vault:
+            raise ValueError('wrong repository')
+        branch = self._git('symbolic-ref', '--quiet', '--short', 'HEAD').stdout.strip()
+        if self.pr_mode and branch != 'main':
+            raise ValueError('PR sync requires main checkout')
+        if self._git('ls-files', '-u').stdout:
+            raise ValueError('unmerged index')
+
+        state = self._proposal_state() if self.pr_mode else {'paths': {}, 'tasks': {}}
+        delivered, remote = 0, None
+        if self.pr_mode:
+            tasks, delivered, remote = self._ack_delivered(tasks, state['tasks'])
+            if not tasks:
+                self._refresh(remote=remote)
+                (self.queue / 'proposal-state').unlink(missing_ok=True)
+                revision = self._git('rev-parse', 'HEAD').stdout.strip()
+                return {'status': 'synced', 'commit': revision, 'updates': delivered}
         # Later publications supersede earlier hashes of the same page.
         files = {}
         identities = {}
@@ -111,7 +154,7 @@ class GitSync:
             files.update(task['files'])
             for relative, digest in task['files'].items():
                 identities[relative] = [task_path.name, created, digest]
-        proposal = self._proposal_state() if self.pr_mode else {}
+        proposal = state['paths']
         materialized = {}
         if not files:
             raise ValueError('empty publication')
@@ -139,14 +182,6 @@ class GitSync:
             elif actual != expected:
                 raise ValueError('unpublished edit')
             materialized[relative] = actual
-        # Refuse detached HEAD, another repository root, and merge conflicts.
-        if Path(self._git('rev-parse', '--show-toplevel').stdout.strip()).resolve() != self.vault:
-            raise ValueError('wrong repository')
-        branch = self._git('symbolic-ref', '--quiet', '--short', 'HEAD').stdout.strip()
-        if self.pr_mode and branch != 'main':
-            raise ValueError('PR sync requires main checkout')
-        if self._git('ls-files', '-u').stdout:
-            raise ValueError('unmerged index')
         paths = sorted(files)
         dirty = self._git('status', '--porcelain', '--', *paths).stdout
         if dirty:
@@ -159,21 +194,34 @@ class GitSync:
             records = {relative: {'task': identities[relative], 'base': base,
                                   'digests': [materialized[relative]]}
                        for relative in paths}
-            self._save_proposal_state(records)
+            receipts = {path.name: state['tasks'][path.name]
+                        for _, path, task in tasks
+                        if state['tasks'].get(path.name, {}).get('task') == task}
+            state = {'paths': records, 'tasks': receipts}
+            self._save_proposal_state(state)
 
             def before_merge(tree):
                 # Write both pre- and post-merge hashes before Git mutates
                 # the working tree; a crash at either side is recoverable.
                 for relative, record in records.items():
-                    content = self._git('show', f'{tree}:{relative}', text=False).stdout
-                    digest = hashlib.sha256(content).hexdigest()
+                    content = self._git('show', f'{tree}:{relative}', text=False, check=False)
+                    if content.returncode != 0:
+                        # An undelivered path removed/renamed remotely cannot
+                        # be silently resurrected or acknowledged.
+                        raise ValueError('queued page absent from merge tree')
+                    digest = hashlib.sha256(content.stdout).hexdigest()
                     if digest not in record['digests']:
                         record['digests'].append(digest)
-                self._save_proposal_state(records)
+                self._save_proposal_state(state)
 
-        self._refresh(before_merge=before_merge)
+        self._refresh(before_merge=before_merge, remote=remote)
         revision = self._git('rev-parse', 'HEAD').stdout.strip()
         if self.pr_mode:
+            # Keep existing exact delivery receipts for unacknowledged tasks;
+            # record newer identities before pushing, even if the push fails.
+            for _, path, task in tasks:
+                state['tasks'].setdefault(path.name, {'task': task, 'commit': revision})
+            self._save_proposal_state(state)
             # Keep the outbox until the checked PR is merged into main.
             # The merge must preserve ancestry; do not squash this branch.
             remote = self._git('rev-parse', 'FETCH_HEAD').stdout.strip()
@@ -187,16 +235,17 @@ class GitSync:
             path.unlink()
         if self.pr_mode:
             (self.queue / 'proposal-state').unlink(missing_ok=True)
-        return {'status': 'synced', 'commit': revision, 'updates': len(tasks)}
+        return {'status': 'synced', 'commit': revision, 'updates': len(tasks) + delivered}
 
-    def _refresh(self, before_merge=None):
+    def _refresh(self, before_merge=None, remote=None):
         if Path(self._git('rev-parse', '--show-toplevel').stdout.strip()).resolve() != self.vault:
             raise ValueError('wrong repository')
         branch = self._git('symbolic-ref', '--quiet', '--short', 'HEAD').stdout.strip()
         if self._git('ls-files', '-u').stdout:
             raise ValueError('unmerged index')
-        self._git('fetch', 'origin', f'refs/heads/{branch}')
-        remote = self._git('rev-parse', 'FETCH_HEAD').stdout.strip()
+        if remote is None:
+            self._git('fetch', 'origin', f'refs/heads/{branch}')
+            remote = self._git('rev-parse', 'FETCH_HEAD').stdout.strip()
         head = self._git('rev-parse', 'HEAD').stdout.strip()
         if remote == head or self._git('merge-base', '--is-ancestor', remote, head, check=False).returncode == 0:
             return {'status': 'idle'}

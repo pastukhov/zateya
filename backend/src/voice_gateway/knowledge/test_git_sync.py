@@ -255,3 +255,90 @@ def test_pr_mode_rejects_unqueued_edit_even_after_pending(repo, commit):
     assert GitSync(root, pr_mode=True).run_once()['status'] == 'conflict'
     assert task.exists()
     assert git(remote, 'rev-parse', 'refs/heads/sync/zateya') == published
+
+
+def merge_proposal_and_remove_page(remote, tmp_path, *, rename=False):
+    other = tmp_path / 'maintenance'
+    git(tmp_path, 'clone', '--branch', 'main', str(remote), str(other))
+    git(other, 'config', 'user.name', 'Maintainer')
+    git(other, 'config', 'user.email', 'maintainer@example.invalid')
+    git(other, 'fetch', 'origin', 'sync/zateya')
+    git(other, 'merge', '--no-ff', 'FETCH_HEAD', '-m', 'merge verified proposal')
+    if rename:
+        git(other, 'mv', 'Затея/ideas/idea.md', 'Затея/ideas/renamed.md')
+    else:
+        git(other, 'rm', 'Затея/ideas/idea.md')
+    git(other, 'commit', '-m', 'maintain delivered page')
+    git(other, 'push', 'origin', 'main')
+    return other
+
+
+@pytest.mark.parametrize('rename', [False, True])
+def test_pr_mode_acknowledges_delivery_before_later_page_removal(repo, tmp_path, rename):
+    root, remote = repo
+    task = enqueue(root)
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'pending'
+    merge_proposal_and_remove_page(remote, tmp_path, rename=rename)
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'synced'
+    assert not task.exists()
+    assert not (root / 'Затея/ideas/idea.md').exists()
+    assert (root / 'Затея/ideas/renamed.md').exists() == rename
+    assert git(root, 'rev-parse', 'HEAD') == git(remote, 'rev-parse', 'main')
+
+
+@pytest.mark.parametrize('rename', [False, True])
+def test_pr_mode_delivered_old_task_does_not_ack_new_edit_to_removed_page(repo, tmp_path, rename):
+    root, remote = repo
+    old_task = enqueue(root)
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'pending'
+    merge_proposal_and_remove_page(remote, tmp_path, rename=rename)
+    new_task = enqueue(root, ident='new', order=2, content='new unpublished idea')
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'conflict'
+    assert not old_task.exists()
+    assert new_task.exists()
+    assert (root / 'Затея/ideas/idea.md').read_text() == 'new unpublished idea'
+
+
+def test_pr_mode_acknowledges_removed_delivered_page_while_new_page_pending(repo, tmp_path):
+    root, remote = repo
+    old_task = enqueue(root)
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'pending'
+    merge_proposal_and_remove_page(remote, tmp_path)
+    new_page = root / 'Затея/ideas/new.md'
+    new_page.write_text('new queued page')
+    new_task = root / 'Затея/.sync/new.json'
+    new_task.write_text(json.dumps(dict(id='new', created_ns=2, files={
+        'Затея/ideas/new.md': hashlib.sha256(new_page.read_bytes()).hexdigest()})))
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'pending'
+    assert not old_task.exists()
+    assert new_task.exists()
+    assert not (root / 'Затея/ideas/idea.md').exists()
+    assert git(remote, 'show', 'refs/heads/sync/zateya:Затея/ideas/new.md') == 'new queued page'
+
+
+
+def test_pr_mode_keeps_missing_undelivered_task(repo):
+    root, remote = repo
+    task = enqueue(root)
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'pending'
+    (root / 'Затея/ideas/idea.md').unlink()
+    assert GitSync(root, pr_mode=True).run_once()['status'] in ('retry', 'conflict')
+    assert task.exists()
+    assert git(remote, 'rev-parse', 'main') != git(remote, 'rev-parse', 'sync/zateya')
+
+
+def test_pr_mode_restarts_after_delivery_ack_before_refresh(repo, tmp_path, monkeypatch):
+    root, remote = repo
+    task = enqueue(root)
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'pending'
+    merge_proposal_and_remove_page(remote, tmp_path)
+    interrupted = GitSync(root, pr_mode=True)
+
+    def fail_refresh(**kwargs):
+        raise subprocess.CalledProcessError(1, 'merge')
+
+    monkeypatch.setattr(interrupted, '_refresh', fail_refresh)
+    assert interrupted.run_once()['status'] == 'retry'
+    assert not task.exists()  # delivery was already proven by main ancestry
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'updated'
+    assert not (root / 'Затея/ideas/idea.md').exists()
