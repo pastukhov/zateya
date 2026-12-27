@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import time
 
 logger = logging.getLogger(__name__)
@@ -22,7 +23,7 @@ class GitSync:
         self.metrics = metrics
         self.pr_mode = pr_mode
 
-    def _git(self, *args, check=True):
+    def _git(self, *args, check=True, text=True):
         # Git and SSH do not need provider or device credentials from the gateway.
         env = {key: os.environ[key] for key in ('PATH', 'HOME', 'LANG', 'LC_ALL', 'SSH_AUTH_SOCK')
                if os.environ.get(key)}
@@ -36,7 +37,7 @@ class GitSync:
                 'ssh -o BatchMode=yes -o ConnectTimeout=10',
         })
         return subprocess.run(['git', '-C', str(self.vault), *args], env=env,
-                              text=True, capture_output=True, timeout=30, check=check)
+                              text=text, capture_output=True, timeout=30, check=check)
 
     def run_once(self):
         started = time.monotonic()
@@ -63,6 +64,37 @@ class GitSync:
                 self.metrics.git_last_success.set(time.time())
         return result
 
+    def _proposal_state(self):
+        path = self.queue / 'proposal-state'
+        if path.is_symlink():
+            raise ValueError('symlink proposal state')
+        records = json.loads(path.read_text()) if path.exists() else {}
+        if not isinstance(records, dict) or any(not isinstance(record, dict) for record in records.values()):
+            raise ValueError('invalid proposal state')
+        return records
+
+    def _save_proposal_state(self, records):
+        path = self.queue / 'proposal-state'
+        # This is separate from the writer's immutable journaled tasks.
+        # Publish atomically and durably before any Git merge changes bytes.
+        data = json.dumps(records, ensure_ascii=False, sort_keys=True)
+        if path.exists() and path.read_text() == data:
+            return
+        fd, temporary = tempfile.mkstemp(prefix='.proposal-', dir=self.queue)
+        try:
+            with os.fdopen(fd, 'w') as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            descriptor = os.open(self.queue, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
     def _sync(self):
         tasks = []
         for path in self.queue.glob('*.json'):
@@ -74,8 +106,13 @@ class GitSync:
             return self._refresh()
         # Later publications supersede earlier hashes of the same page.
         files = {}
-        for _, _, task in sorted(tasks):
+        identities = {}
+        for created, task_path, task in sorted(tasks):
             files.update(task['files'])
+            for relative, digest in task['files'].items():
+                identities[relative] = [task_path.name, created, digest]
+        proposal = self._proposal_state() if self.pr_mode else {}
+        materialized = {}
         if not files:
             raise ValueError('empty publication')
         for relative, expected in files.items():
@@ -88,8 +125,20 @@ class GitSync:
                 path = path / part
                 if path.is_symlink():
                     raise ValueError('symlink page')
-            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            actual = hashlib.sha256(path.read_bytes()).hexdigest()
+            record = proposal.get(relative, {})
+            if record.get('task') == identities[relative]:
+                # A clean merge may legitimately change a committed page.
+                # Accept only bytes recorded for this exact task, on a
+                # descendant of its proposal. A new task has its own identity.
+                if (actual not in record.get('digests', ()) or
+                        self._git('status', '--porcelain', '--', relative).stdout or
+                        self._git('merge-base', '--is-ancestor', record['base'], 'HEAD',
+                                  check=False).returncode != 0):
+                    raise ValueError('unpublished edit')
+            elif actual != expected:
                 raise ValueError('unpublished edit')
+            materialized[relative] = actual
         # Refuse detached HEAD, another repository root, and merge conflicts.
         if Path(self._git('rev-parse', '--show-toplevel').stdout.strip()).resolve() != self.vault:
             raise ValueError('wrong repository')
@@ -104,7 +153,25 @@ class GitSync:
             # --only commits these working-tree paths while retaining other staged files.
             self._git('add', '--', *paths)
             self._git('commit', '--only', '-m', f'voice: publish {len(tasks)} Obsidian update(s)', '--', *paths)
-        self._refresh()
+        before_merge = None
+        if self.pr_mode:
+            base = self._git('rev-parse', 'HEAD').stdout.strip()
+            records = {relative: {'task': identities[relative], 'base': base,
+                                  'digests': [materialized[relative]]}
+                       for relative in paths}
+            self._save_proposal_state(records)
+
+            def before_merge(tree):
+                # Write both pre- and post-merge hashes before Git mutates
+                # the working tree; a crash at either side is recoverable.
+                for relative, record in records.items():
+                    content = self._git('show', f'{tree}:{relative}', text=False).stdout
+                    digest = hashlib.sha256(content).hexdigest()
+                    if digest not in record['digests']:
+                        record['digests'].append(digest)
+                self._save_proposal_state(records)
+
+        self._refresh(before_merge=before_merge)
         revision = self._git('rev-parse', 'HEAD').stdout.strip()
         if self.pr_mode:
             # Keep the outbox until the checked PR is merged into main.
@@ -116,11 +183,13 @@ class GitSync:
                 return {'status': 'pending', 'commit': revision, 'updates': len(tasks)}
         else:
             self._git('push', 'origin', f'HEAD:refs/heads/{branch}')
-        for _, path, _ in tasks:
+        for _, path, _ in sorted(tasks):
             path.unlink()
+        if self.pr_mode:
+            (self.queue / 'proposal-state').unlink(missing_ok=True)
         return {'status': 'synced', 'commit': revision, 'updates': len(tasks)}
 
-    def _refresh(self):
+    def _refresh(self, before_merge=None):
         if Path(self._git('rev-parse', '--show-toplevel').stdout.strip()).resolve() != self.vault:
             raise ValueError('wrong repository')
         branch = self._git('symbolic-ref', '--quiet', '--short', 'HEAD').stdout.strip()
@@ -132,11 +201,16 @@ class GitSync:
         if remote == head or self._git('merge-base', '--is-ancestor', remote, head, check=False).returncode == 0:
             return {'status': 'idle'}
         if self._git('merge-base', '--is-ancestor', head, remote, check=False).returncode == 0:
+            if before_merge is not None:
+                before_merge(remote)
             self._git('merge', '--ff-only', remote)
             return {'status': 'updated'}
         # Inspect the merge before touching HEAD or the index. Real conflicts stay visible.
-        if self._git('merge-tree', '--write-tree', head, remote, check=False).returncode != 0:
+        merged = self._git('merge-tree', '--write-tree', head, remote, check=False)
+        if merged.returncode != 0:
             raise ValueError('conflicting remote changes')
+        if before_merge is not None:
+            before_merge(merged.stdout.splitlines()[0])
         self._git('merge', '--no-edit', remote)
         return {'status': 'updated'}
 

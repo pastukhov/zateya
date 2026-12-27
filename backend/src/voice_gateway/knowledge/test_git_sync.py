@@ -193,3 +193,65 @@ def test_pr_mode_retries_failed_proposal_push_without_losing_outbox(repo):
     assert sync.run_once()['status'] == 'pending'
     assert git(root, 'rev-parse', 'HEAD') == head
     assert task.exists()
+
+
+@pytest.mark.parametrize("push_fails", [False, True])
+def test_pr_mode_recovers_concurrent_same_page_merge_after_restart(repo, tmp_path, monkeypatch, push_fails):
+    root, remote = repo
+    page = root / 'Затея/ideas/idea.md'
+    base = 'first\nseparator\nlast\n'
+    enqueue(root, content=base).unlink()
+    git(root, 'add', '--', 'Затея/ideas/idea.md')
+    git(root, 'commit', '-m', 'base page')
+    git(root, 'push', 'origin', 'main')
+    other = tmp_path / 'phone'
+    git(tmp_path, 'clone', '--branch', 'main', str(remote), str(other))
+    git(other, 'config', 'user.name', 'Phone')
+    git(other, 'config', 'user.email', 'phone@example.invalid')
+    (other / 'Затея/ideas/idea.md').write_text('first\nseparator\nphone last\n')
+    git(other, 'add', '--', 'Затея/ideas/idea.md')
+    git(other, 'commit', '-m', 'phone edit')
+    git(other, 'push', 'origin', 'main')
+    task = enqueue(root, content='voice first\nseparator\nlast\n')
+    first = GitSync(root, pr_mode=True)
+    if push_fails:
+        original_git = first._git
+
+        def intermittent_push(*args, **kwargs):
+            if args[0] == 'push':
+                raise subprocess.CalledProcessError(1, args)
+            return original_git(*args, **kwargs)
+
+        monkeypatch.setattr(first, '_git', intermittent_push)
+    assert first.run_once()['status'] == ('retry' if push_fails else 'pending')
+    assert page.read_text() == 'voice first\nseparator\nphone last\n'
+    assert task.exists()
+    # Retry from a fresh process, keeping the original outbox digest.
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'pending'
+    assert task.exists()
+    # A real merge commit, as produced by GitHub's merge method.
+    git(other, 'fetch', 'origin', 'sync/zateya')
+    git(other, 'merge', '--no-ff', 'FETCH_HEAD', '-m', 'merge verified proposal')
+    git(other, 'push', 'origin', 'main')
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'synced'
+    assert not task.exists()
+    assert page.read_text() == 'voice first\nseparator\nphone last\n'
+    # Subsequent voice writes still work.
+    next_task = enqueue(root, ident='2', order=2, content='next voice edit\n')
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'pending'
+    assert next_task.exists()
+
+
+@pytest.mark.parametrize("commit", [False, True])
+def test_pr_mode_rejects_unqueued_edit_even_after_pending(repo, commit):
+    root, remote = repo
+    task = enqueue(root)
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'pending'
+    (root / 'Затея/ideas/idea.md').write_text('not queued')
+    if commit:
+        git(root, 'add', '--', 'Затея/ideas/idea.md')
+        git(root, 'commit', '-m', 'unqueued manual edit')
+    published = git(remote, 'rev-parse', 'refs/heads/sync/zateya')
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'conflict'
+    assert task.exists()
+    assert git(remote, 'rev-parse', 'refs/heads/sync/zateya') == published
