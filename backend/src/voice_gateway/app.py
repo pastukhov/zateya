@@ -224,7 +224,8 @@ def create_app(
     job_store = VoiceJobStore(job_database, root)
     vault_path = os.environ.get("OBSIDIAN_VAULT_PATH")
     knowledge = KnowledgeStore(Path(vault_path), root / "knowledge-state") if vault_path and os.environ.get("VOICE_KNOWLEDGE_ENABLED", "false").lower() == "true" else None
-    git_sync = GitSync(Path(vault_path), metrics=metrics) if knowledge is not None else None
+    git_sync = GitSync(Path(vault_path), metrics=metrics,
+                       pr_mode=os.environ.get("OBSIDIAN_GIT_PR_MODE", "").lower() == "true") if knowledge is not None else None
     if knowledge is not None and agent_client is None and hermes_client is None:
         raise ValueError("Knowledge capture requires an LLM client")
     shared_text_processor = TextTurnProcessor(

@@ -312,3 +312,18 @@ def test_git_failure_preserves_raw_dictation_before_model_call(tmp_path):
         assert recent[0]['transcript'] == 'Отпуск в январе'
         assert recent[0]['publication_state'] == 'unpublished'
     asyncio.run(scenario())
+
+
+def test_pending_note_pr_does_not_block_next_voice_turn(tmp_path):
+    class PendingSync:
+        def run_once(self):
+            return {'status': 'pending'}
+    async def scenario():
+        vault = tmp_path / 'vault'
+        vault.mkdir()
+        agent = QueryAgent()
+        processor = TextTurnProcessor(agent, knowledge=KnowledgeStore(vault, tmp_path / 'state'),
+                                      git_sync=PendingSync())
+        await processor.process(make_request(archive_dir=tmp_path / 'archive'))
+        assert len(agent.requests) == 1
+    asyncio.run(scenario())

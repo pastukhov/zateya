@@ -15,11 +15,12 @@ logger = logging.getLogger(__name__)
 
 
 class GitSync:
-    def __init__(self, vault: Path, metrics=None):
+    def __init__(self, vault: Path, metrics=None, *, pr_mode=False):
         self.vault = Path(vault).resolve()
         self.queue = self.vault / 'Затея/.sync'
         self.last_result = {'status': 'idle'}
         self.metrics = metrics
+        self.pr_mode = pr_mode
 
     def _git(self, *args, check=True):
         # Git and SSH do not need provider or device credentials from the gateway.
@@ -93,6 +94,8 @@ class GitSync:
         if Path(self._git('rev-parse', '--show-toplevel').stdout.strip()).resolve() != self.vault:
             raise ValueError('wrong repository')
         branch = self._git('symbolic-ref', '--quiet', '--short', 'HEAD').stdout.strip()
+        if self.pr_mode and branch != 'main':
+            raise ValueError('PR sync requires main checkout')
         if self._git('ls-files', '-u').stdout:
             raise ValueError('unmerged index')
         paths = sorted(files)
@@ -102,8 +105,17 @@ class GitSync:
             self._git('add', '--', *paths)
             self._git('commit', '--only', '-m', f'voice: publish {len(tasks)} Obsidian update(s)', '--', *paths)
         self._refresh()
-        self._git('push', 'origin', f'HEAD:refs/heads/{branch}')
         revision = self._git('rev-parse', 'HEAD').stdout.strip()
+        if self.pr_mode:
+            # Keep the outbox until the checked PR is merged into main.
+            # The merge must preserve ancestry; do not squash this branch.
+            remote = self._git('rev-parse', 'FETCH_HEAD').stdout.strip()
+            if self._git('merge-base', '--is-ancestor', revision, remote,
+                         check=False).returncode != 0:
+                self._git('push', 'origin', 'HEAD:refs/heads/sync/zateya')
+                return {'status': 'pending', 'commit': revision, 'updates': len(tasks)}
+        else:
+            self._git('push', 'origin', f'HEAD:refs/heads/{branch}')
         for _, path, _ in tasks:
             path.unlink()
         return {'status': 'synced', 'commit': revision, 'updates': len(tasks)}

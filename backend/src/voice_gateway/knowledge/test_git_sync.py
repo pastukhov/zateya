@@ -161,3 +161,35 @@ def test_refresh_keeps_conflicting_local_and_remote_edits(repo, tmp_path):
     assert git(root, 'rev-parse', 'HEAD') == before
     assert (root / 'initial.md').read_text() == 'local'
     assert not git(root, 'ls-files', '-u')
+
+def test_pr_mode_pushes_only_proposal_and_keeps_outbox_until_main_merge(repo):
+    root, remote = repo
+    task = enqueue(root)
+    main = git(remote, 'rev-parse', 'refs/heads/main')
+    sync = GitSync(root, pr_mode=True)
+    first = sync.run_once()
+    assert first['status'] == 'pending'
+    assert task.exists()
+    head = git(root, 'rev-parse', 'HEAD')
+    assert git(remote, 'rev-parse', 'refs/heads/main') == main
+    assert git(remote, 'rev-parse', 'refs/heads/sync/zateya') == head
+    assert sync.run_once()['status'] == 'pending'
+    assert git(root, 'rev-parse', 'HEAD') == head
+    # Simulate the GitHub merge preserving commit ancestry.
+    git(remote, 'update-ref', 'refs/heads/main', head, main)
+    assert sync.run_once()['status'] == 'synced'
+    assert not task.exists()
+
+
+def test_pr_mode_retries_failed_proposal_push_without_losing_outbox(repo):
+    root, remote = repo
+    task = enqueue(root)
+    sync = GitSync(root, pr_mode=True)
+    git(root, 'remote', 'set-url', 'origin', str(remote) + '-offline')
+    assert sync.run_once()['status'] == 'retry'
+    assert task.exists()
+    head = git(root, 'rev-parse', 'HEAD')
+    git(root, 'remote', 'set-url', 'origin', str(remote))
+    assert sync.run_once()['status'] == 'pending'
+    assert git(root, 'rev-parse', 'HEAD') == head
+    assert task.exists()

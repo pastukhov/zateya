@@ -57,6 +57,7 @@ services:
       MP3_TTS_TIMEOUT: ${MP3_TTS_TIMEOUT:-60}
       VOICE_KNOWLEDGE_ENABLED: ${VOICE_KNOWLEDGE_ENABLED:-true}
       OBSIDIAN_VAULT_PATH: /data/obsidian
+      OBSIDIAN_GIT_PR_MODE: ${OBSIDIAN_GIT_PR_MODE:-true}
       OBSIDIAN_INBOX: ${OBSIDIAN_INBOX:-Voice Inbox}
       NOTE_INCLUDE_TRANSCRIPT: ${NOTE_INCLUDE_TRANSCRIPT:-false}
       GIT_SSH_COMMAND: ssh -i /data/ssh/id_ed25519 -o UserKnownHostsFile=/data/ssh/known_hosts -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10
