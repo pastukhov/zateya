@@ -1,0 +1,36 @@
+version: 2
+updates:
+  # Production gateway's pinned Python requirements are security-sensitive.
+  - package-ecosystem: pip
+    directory: /backend
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+  # Offline voice lab has a separate manifest.
+  - package-ecosystem: pip
+    directory: /backend/voice_lab
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: chore
+  # Base image updates are separate from application requirements.
+  - package-ecosystem: docker
+    directories:
+      - /backend
+      - /deploy
+      - /deploy/firmware
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore
