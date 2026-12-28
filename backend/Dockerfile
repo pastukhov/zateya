@@ -12,7 +12,7 @@
 # archive root env var is read by the app as ARCHIVE_ROOT (current code).
 
 # ---- build stage: resolve + install runtime deps into an isolated prefix --
-FROM python:3.12-slim AS build
+FROM python:3.15-slim AS build
 
 WORKDIR /build
 
@@ -26,7 +26,7 @@ ADD --checksum=sha256:961d5ff98a17f4aa6de69864d0aa71fa5bac682301d2b5d17a3f24c5c9
 RUN python -m zipfile -e /build/ru.zip /opt/
 
 # ---- runtime stage --------------------------------------------------------
-FROM python:3.12-slim-trixie
+FROM python:3.15-slim-trixie
 
 ARG ZATEYA_UID=1000
 ARG ZATEYA_GID=1000
