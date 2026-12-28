@@ -1,0 +1,36 @@
+name: Trusted Codex review shadow gate
+on:
+  workflow_run:
+    workflows: [Gateway CI]
+    types: [requested, in_progress, completed]
+  issue_comment:
+    types: [created, edited, deleted]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 * * * *'
+permissions: {}
+concurrency:
+  group: zateya-trusted-review-shadow
+  cancel-in-progress: false
+jobs:
+  trusted-review:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'issue_comment' || (github.event.issue.pull_request && github.event.comment.user.id == 199175422))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: deploy/github
+      - name: Reconcile exact-base PR evidence from trusted main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I deploy/github/trusted_review_gate.py
