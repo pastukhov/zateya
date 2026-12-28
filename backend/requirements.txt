@@ -12,7 +12,7 @@
 #
 # Versions mirror the project's working virtualenv (Python 3.12).
 
-fastapi==0.133.1
+fastapi==0.168.5
 uvicorn==0.41.0
 httpx==0.28.1
 pydantic==2.13.4
