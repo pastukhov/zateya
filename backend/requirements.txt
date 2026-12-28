@@ -20,7 +20,7 @@ prometheus-client==0.26.0
 anyio==4.12.1
 PyYAML==6.0.5
 cryptography==46.0.5
-websockets==15.0.1
+websockets==17.4
 
 # Local Russian wake detection, loaded only by the Realtime service.
 vosk==0.3.45
