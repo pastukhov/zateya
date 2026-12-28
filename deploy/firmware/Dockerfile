@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ARG ZATEYA_UID=1000
 ARG ZATEYA_GID=1000
