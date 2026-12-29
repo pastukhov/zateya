@@ -61,6 +61,8 @@ def index_loop(vault, embed, stop):
     while not stop.is_set():
         try:
             pending = refresh(vault, embed)
+            if not pending:
+                share_neighbors()
         except Exception as error:
             log.warning("Passage indexing unavailable cause=%s", type(error).__name__)
             pending = 0
@@ -93,3 +95,38 @@ def rank(query, documents, embed):
                     (vector, *eligible, VERSION)):
                 scores.setdefault(path, (1. - distance, offset))
     return scores, lexical
+
+
+def share_neighbors():
+    """Publish only revision-bound nearest pairs to the existing private exchange."""
+    import json
+    import os
+    from tempfile import NamedTemporaryFile
+    from ..knowledge.review_exchange import _root
+
+    root = _root()
+    with db.session() as conn:
+        rows = conn.execute("""
+            WITH heads AS MATERIALIZED (
+                SELECT DISTINCT ON (path) path, revision, embedding
+                FROM search.passages JOIN search.embeddings USING(digest)
+                WHERE model=%s AND path ~ '^Затея/(ideas|wiki/concepts|Материалы)/[^/]+[.]md$'
+                ORDER BY path, position LIMIT 500
+            )
+            , ranked AS (
+            SELECT a.path AS src,a.revision AS rev,b.path AS dst,b.revision AS target_rev,
+                   1-(a.embedding <=> b.embedding) AS score,
+                   row_number() OVER (PARTITION BY a.path ORDER BY a.embedding <=> b.embedding,b.path) AS rank
+            FROM heads a JOIN heads b ON a.path <> b.path
+            WHERE (a.embedding <=> b.embedding) <= 0.44
+            )
+            SELECT src, rev, dst, target_rev, score FROM ranked r
+            WHERE rank <= 3 AND (src < dst OR NOT EXISTS (
+                SELECT FROM ranked s WHERE s.src=r.dst AND s.dst=r.src AND s.rank <= 3))
+            ORDER BY score DESC, src, dst LIMIT 1500
+        """, (VERSION,)).fetchall()
+    pairs = [[a.removeprefix('Затея/'), va, b.removeprefix('Затея/'), vb, float(s)]
+             for a, va, b, vb, s in rows]
+    with NamedTemporaryFile(mode='w', dir=root, delete=False) as out:
+        json.dump(pairs, out)
+    os.replace(out.name, root / 'neighbors.json')
