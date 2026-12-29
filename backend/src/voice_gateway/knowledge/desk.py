@@ -132,7 +132,7 @@ def build(notes, groups, spans, reports, decisions):
         questions.extend(['', '## ' + _text(question(tag)), ''])
         if report:
             validate(report, len(paths))
-            refs = [links[p] for p in paths]
+            refs = [_link(p, notes[p], ATLAS) for p in paths]
             nested = [_link(p, notes[p], ROOT + tag + '.md') for p in paths]
             articles[tag] = [cited(report, k, nested) for k in ('summary', 'details') if report[k]['text']]
             questions.append(cited(report, 'answer', refs) or 'Недостаточно данных.')

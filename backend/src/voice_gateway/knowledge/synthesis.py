@@ -20,7 +20,10 @@ answer — прямой ответ на постоянный вопрос. state
 gap — одно существенное недостающее сведение или нерешённый выбор в форме вопроса.
 next_step — предложи одно конкретное действие, чтобы его прояснить. Не выдумывай задачи,
 личные предпочтения и решения. Отделяй планы от фактов. Новизна не означает истинность.
-При отсутствии сведений оставь text пустым и refs пустым. Для каждого непустого поля
+В первую очередь проверь уточнения, ограничения и подтверждения из concept, указывай
+его номер при использовании. Если есть подтверждение, не предлагай заново выбрать
+между черновиками. Не выдавай варианты draft за действующий план. Не переноси общие
+сведения из concept в выводы о частной теме без прямой связи. При отсутствии сведений оставь text пустым и refs пустым. Для каждого непустого поля
 дай номера подтверждающих источников refs из id. Каждый текст до 700 символов."""
 
 
@@ -57,6 +60,22 @@ def inputs(tag, paths, notes, spans):
             ranked = sorted(candidates, key=lambda t: (-len(subject.intersection(terms(t))), -len(t), t))
             sources.append(p)
             rows.append(dict(id=len(sources), date=str(created(n['meta']) or ''), excerpts=ranked[:4]))
+    if tag:
+        from .maintenance import _targets
+        from collections import Counter
+        concepts = {p for p in notes if p.startswith('wiki/concepts/')}
+        parents = Counter()
+        for row, path in zip(rows, sources):
+            meta = notes[path]['meta']
+            status = meta.get('status')
+            if status in ('draft', 'active', 'archived', 'confirmed', 'obsolete'):
+                row['status'] = status
+            parents.update(sorted(set(_targets(meta, concepts))))
+        for parent, count in parents.most_common(3):
+            context = notes[parent]['plain_raw'][:1800]
+            if count >= 2 and context and not _SECRET.search(context):
+                sources.append(parent)
+                rows.append(dict(id=len(sources), status='concept', excerpts=[context]))
     payload = dict(question=question(tag), sources=rows)
     key = digest(json.dumps([PROMPT, payload], sort_keys=True, ensure_ascii=False).encode())
     return key, payload, sources
@@ -118,7 +137,7 @@ def run(client, directory, texts, pairs, spans):
     from .maintenance import parse_note
     notes = {}
     for path, text in texts.items():
-        if path.startswith('Затея/ideas/') and len(Path(path).parts) == 3:
+        if Path(path).parent.as_posix() in ('Затея/ideas', 'Затея/wiki/concepts'):
             p = path.removeprefix('Затея/')
             note = parse_note(p, text.encode())
             if note:
