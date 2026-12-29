@@ -154,3 +154,15 @@ def test_release(tmp_path, bad):
             else:
                 assert key not in values
     assert services['backend']['environment']['ALICE_CONTEXT_DEVICE_ID'] == 'existing'
+
+
+def test_only_semantic_uses_lan_macvlan():
+    config = yaml.safe_load((ROOT / "deploy/compose.production.yml").read_text())
+    semantic = config["services"]["knowledge-semantic"]
+    assert config["networks"]["lan_macvlan"]["external"]
+    assert set(semantic["networks"]) == {"default", "lan_macvlan"}
+    assert semantic["networks"]["lan_macvlan"] == {
+        "ipv4_address": "192.168.11.6", "mac_address": "02:42:c0:a8:0b:06"}
+    assert "ports" not in semantic
+    assert all("lan_macvlan" not in (v.get("networks") or {})
+               for k, v in config["services"].items() if k != "knowledge-semantic")

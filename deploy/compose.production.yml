@@ -127,6 +127,11 @@ services:
     restart: unless-stopped
 
   knowledge-semantic:
+    networks:
+      default: {}
+      lan_macvlan:
+        ipv4_address: "192.168.11.6"
+        mac_address: "02:42:c0:a8:0b:06"
     image: ghcr.io/pastukhov/zateya/backend@sha256:${BACKEND_DIGEST:?missing digest}
     user: "1000:1000"
     init: true
@@ -218,6 +223,10 @@ services:
       timeout: 6s
       retries: 12
     restart: unless-stopped
+
+networks:
+  lan_macvlan:
+    external: true
 
 volumes:
   knowledge-index:
