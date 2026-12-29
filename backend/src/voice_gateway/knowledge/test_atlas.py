@@ -84,3 +84,22 @@ def test_topic_navigation():
     assert '→ подтверждает →' in page
     del notes[topic]
     assert 'По темам' not in render(notes, date.today(), [], [])
+
+
+def test_incomplete_heads_keep_last_complete_exchange(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+    from ..postgres import search
+    from . import review_exchange
+    session = MagicMock()
+    monkeypatch.setattr(search.db, 'session', lambda: session)
+    monkeypatch.setattr(review_exchange, '_root', lambda: tmp_path)
+    rows = session.__enter__.return_value.execute.return_value.fetchall
+    rows.side_effect = [[(None,) * 5], [], [('Затея/ideas/a.md', 'a', 'Затея/ideas/b.md', 'b', .8)]]
+    path = tmp_path / 'neighbors.json'
+    path.write_text('previous')
+    search.share_neighbors()
+    assert path.read_text() == 'previous'
+    search.share_neighbors()
+    assert path.read_text() == '[]'
+    search.share_neighbors()
+    assert 'ideas/b.md' in path.read_text()
