@@ -226,7 +226,7 @@ class TextTurnProcessor:
                     sync_result = await asyncio.to_thread(self.git_sync.run_once)
                 if lock_was_busy and self.metrics is not None:
                     self.metrics.git_lock_wait.observe(final_attempt_started - sync_started)
-                if sync_result["status"] not in ("idle", "updated", "synced"):
+                if sync_result["status"] not in ("idle", "updated", "synced", "pending"):
                     await self._record_stage(request, "git_refresh", "error", sync_started)
                     logger.warning(
                         "Obsidian refresh blocked before text turn %s: %s",
