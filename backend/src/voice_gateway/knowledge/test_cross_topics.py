@@ -93,3 +93,10 @@ def test_review_requires_a_counterexample_and_original_pair():
     reviewed = dict(links=[good, dict(good, against=''), dict(good, left=3),
                            dict(good, trial='Найти 30 повторов.')])
     assert cross.reviewed(draft, reviewed)['links'] == [good]
+
+
+def test_counterexample_compares_completed_trials():
+    draft = dict(links=[item(1, 2)])
+    good = dict(item(1, 2), against='В обоих вариантах сигнал пропущен одинаково часто.')
+    skipped = dict(good, against='Если забыть включить таймер, то сигнал пропущен.')
+    assert cross.reviewed(draft, dict(links=[good, skipped]))['links'] == [good]
