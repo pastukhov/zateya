@@ -96,3 +96,30 @@ def test_minor_category_gets_room_without_growing_unrelated_tags():
                 a = f'ideas/{group}0.md'
                 pairs.append([a, digest(notes[a]['raw']), p, digest(raw), .88])
     assert 'схемы' in discover(notes, pairs, {})
+
+
+def test_primary_heading_scope():
+    from .synthesis import quote_rows
+    from .quality import supported
+    rows = quote_rows(dict(sources=[dict(status='primary', id=1, excerpts=[
+        '## Подтверждённые перелёты\nЛима — Осло 4 марта, 17:20.\n## Основной план\nЛима — Осло 4 марта, 17:20.'])]))
+    claim = dict(kind='confirmed', text='Лима — Осло 4 марта, 17:20 подтверждён.')
+    assert supported(dict(claim, refs=[1]), rows)['proof'][0].startswith('Подтверждённые')
+    assert not supported(dict(claim, refs=[2]), rows)['text']
+
+
+def test_overnight_scope():
+    from .quality import gap_key
+    assert len({gap_key(f'Где ночёвка 3–4 марта {year} в {city}?')
+                for year in (2030, 2031) for city in ('Лиме', 'Осло')}) == 4
+
+
+def test_card_shortlist_is_bounded(monkeypatch):
+    from . import quality, desk
+    seen = []
+    monkeypatch.setattr(quality, 'balanced', lambda items, *_: seen.extend(items) or items)
+    text = ' '.join(f'API{i}' for i in range(500))
+    note = dict(meta={}, title='Сервисы', plain_raw=text, preview=text, raw=text.encode())
+    lines = desk.cards({'p': note}, {}, {'p': 'source'})
+    assert len(seen) == 96
+    assert sum(line.startswith('## ') for line in lines) == 24

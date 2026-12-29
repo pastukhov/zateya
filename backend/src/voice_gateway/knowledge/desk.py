@@ -61,7 +61,7 @@ def cards(notes, spans, links):
     uncovered = set(links)
     pending = {name for name, entries in names.items() if len(entries) >= 2 or name in explicit}
     ranking = []
-    while pending:
+    while pending and len(ranking) < 96:
         name = min(pending, key=lambda x: (-len(uncovered.intersection(names[x])), -len(names[x]), x))
         pending.remove(name)
         uncovered.difference_update(names[name])

@@ -73,7 +73,9 @@ def concept_context(path, note):
                 r'^##\s+(основной (?:маршрут|вариант|план|проект)|основная (?:идея|версия)|текущее состояние|принятое решение|'
                 r'подтверждённые|утверждённый|актуальное решение)\b', line, re.I))
             if active:
-                selected.append(line.lstrip('# '))
+                selected.append(line)
+        elif active and line.startswith('### '):
+            selected.append('###')
         elif active and line.strip() and line.strip() in note['plain_raw']:
             selected.append(line.strip())
     if selected and any(line in note['plain_raw'] for line in selected):
@@ -148,9 +150,13 @@ def quote_rows(payload):
     rows = []
     for row in payload['sources']:
         for excerpt in row['excerpts']:
+            heading = ''
             for line in excerpt.splitlines():
+                if row.get('status') == 'primary' and line.startswith('##'):
+                    heading = line.removeprefix('## ') if line.startswith('## ') else ''
+                    continue
                 if line.strip():
-                    rows.append(dict(row, id=len(rows)+1, source=row['id'], excerpts=[line]))
+                    rows.append(dict(row, id=len(rows)+1, source=row['id'], heading=heading, excerpts=[line]))
     return rows
 
 

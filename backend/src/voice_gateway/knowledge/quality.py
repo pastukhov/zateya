@@ -35,7 +35,9 @@ def gap_key(text):
     lower = text.lower().replace('ё', 'е')
     span = re.search(r'\b(\d{1,2})(?:\s*[-–—]\s*|\s+на\s+)(\d{1,2})\s+([а-я]+)', lower)
     if span and re.search('ноч|размещен', lower):
-        return ('night', *span.groups())
+        context = re.findall(r'\w+', lower[:span.start()] + ' ' + lower[span.end():])
+        generic = r'где|с|на|не|еще|пока|ночь|ночевк\w*|размещени\w*|подтвержден\w*'
+        return ('night', *span.groups(), tuple(w for w in context if not re.fullmatch(generic, w)))
     return ('text', ' '.join(lower.split()).strip('.?'))
 
 
@@ -55,6 +57,8 @@ def check_statement(text, kind, sources):
         if not any(related([row]) and core.intersection(terms(row['excerpts'][0]))
                    and not re.search(r'(?i)не подтвержд|пока не|не выбра|не найден', row['excerpts'][0])
                    and (row.get('status') in ('confirmed', 'decision')
+                        or re.match(r'(?i)^(подтвержд[её]нные|утвержд[её]нный|принятое решение)\b',
+                                    row.get('heading', ''))
                         or re.search(positive + r'|принято решение|оформлен|по .*подтверждениям', row['excerpts'][0]))
                    for row in trusted):
             return False
@@ -98,4 +102,4 @@ def supported(item, rows):
     if not check_statement(item['text'], kind, selected):
         return dict(text='', refs=[])
     return dict(text=item['text'], kind=kind, refs=[r['source'] for r in selected],
-                proof=[r['excerpts'][0] for r in selected])
+                proof=[(r.get('heading') + '\n' if r.get('heading') else '') + r['excerpts'][0] for r in selected])
