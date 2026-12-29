@@ -1,5 +1,6 @@
 """One private, version-bound synthesis per topic. No vault writes."""
 import json
+import re
 from pathlib import Path
 
 from .atlas import created
@@ -44,6 +45,37 @@ def question(tag):
     return f'Что известно по теме «{tag}» и какие варианты рассматриваются?'
 
 
+PRIMARY = """
+Если есть источник primary, это выделенный основной раздел вики. В вопросах текущего
+состояния опирайся на него, а не на количество старых вариантов. Черновики используй
+как справочные материалы. Не предлагай заново выбирать то, что уже определено.
+Отличай последовательные этапы плана от взаимоисключающих альтернатив и фактические
+подтверждения от намерений. Для узкой темы не пересказывай посторонние детали."""
+
+
+def concept_context(path, note):
+    from .live_compare import _clean
+    body = _clean(path, note['raw'].decode())
+    selected = []
+    active = False
+    for line in body.splitlines():
+        if re.match(r'^#{1,2}\s', line):
+            active = bool(re.match(
+                r'^##\s+(основной (?:маршрут|вариант|план|проект)|основная (?:идея|версия)|текущее состояние|принятое решение|'
+                r'подтверждённые|утверждённый|актуальное решение)\b', line, re.I))
+            if active:
+                selected.append(line.lstrip('# '))
+        elif active and line.strip() and line.strip() in note['plain_raw']:
+            selected.append(line.strip())
+    if selected and any(line in note['plain_raw'] for line in selected):
+        return 'primary', ' '.join(selected)[:1800]
+    return 'concept', note['plain_raw'][:1800]
+
+
+def instructions(payload):
+    return PROMPT + (PRIMARY if any(r.get('status') == 'primary' for r in payload['sources']) else '')
+
+
 def inputs(tag, paths, notes, spans):
     from .full_audit import _SECRET
     rows, sources = [], []
@@ -72,12 +104,12 @@ def inputs(tag, paths, notes, spans):
                 row['status'] = status
             parents.update(sorted(set(_targets(meta, concepts))))
         for parent, count in parents.most_common(3):
-            context = notes[parent]['plain_raw'][:1800]
+            status, context = concept_context(parent, notes[parent])
             if count >= 2 and context and not _SECRET.search(context):
                 sources.append(parent)
-                rows.append(dict(id=len(sources), status='concept', excerpts=[context]))
+                rows.append(dict(id=len(sources), status=status, excerpts=[context]))
     payload = dict(question=question(tag), sources=rows)
-    key = digest(json.dumps([PROMPT, payload], sort_keys=True, ensure_ascii=False).encode())
+    key = digest(json.dumps([instructions(payload), payload], sort_keys=True, ensure_ascii=False).encode())
     return key, payload, sources
 
 
@@ -172,7 +204,7 @@ def run(client, directory, texts, pairs, spans):
     for tag, paths in discover(notes, pairs, spans).items():
         key, payload, refs = inputs(tag, paths, notes, spans)
         if len(refs) >= 2 and not _SECRET.search(tag):
-            generate(key, payload, PROMPT, SCHEMA)
+            generate(key, payload, instructions(payload), SCHEMA)
     for _, key, payload, _ in periods(notes, spans, reports):
         generate(key, payload, PERIOD_PROMPT, PERIOD_SCHEMA)
     if reports != previous:

@@ -124,3 +124,19 @@ def test_topic_uses_current_concept_and_distinguishes_drafts(tmp_path):
     assert data['sources'][0]['status'] == 'draft'
     assert 'версия Б' in str(data) and 'hidden' not in str(data)
     assert concept not in synthesis.inputs('', paths, notes, spans)[2]
+
+
+def test_primary_heading_excludes_old_alternatives(tmp_path):
+    store, _, spans, _ = sample(tmp_path)
+    notes = _load(store)
+    paths = sorted(notes)
+    for n in notes.values():
+        n['meta'].update(category='wiki/concepts/orion', status='draft')
+    concept = 'wiki/concepts/orion.md'
+    store._write(concept, ('## Основной вариант\nУтверждена версия Б.\npassword: hidden\n'
+                           '## Варианты\nВыбор не сделан.').encode())
+    notes[concept] = _load(store)[concept]
+    _, data, _ = synthesis.inputs('проект', paths, notes, spans)
+    assert 'Утверждена версия Б' in str(data)
+    assert 'Выбор не сделан' not in str(data) and 'hidden' not in str(data)
+    assert data['sources'][-1]['status'] == 'primary'
