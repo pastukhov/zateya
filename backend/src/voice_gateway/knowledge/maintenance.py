@@ -16,6 +16,7 @@ from .atlas import ATLAS, START, END, render
 from .topic_pages import updates
 from .eligibility import ai_excluded
 from .review_page import PAGE, _text
+from .quality import noise
 from .store import KnowledgeConflict, digest
 
 TOPIC = '<!-- site-private:start -->\n<!-- zateya:topic:start -->'
@@ -143,6 +144,7 @@ def _summary(notes, ideas, topics, members, today):
         groups['Пора перепроверить'].append(f'{when} — ' + _link(path, notes[path]))
     for path in missing:
         groups['Нет даты проверки'].append(_link(path, notes[path]))
+    ideas = {p for p in ideas if not noise(notes[p])}
     for left, right in combinations(sorted(ideas), 2):
         a, b = notes[left], notes[right]
         common = a['words'] & b['words']

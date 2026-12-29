@@ -7,6 +7,7 @@ from urllib.parse import quote
 from .atlas import created, values
 from .retrieval import terms
 from .review_page import LABELS, _text
+from .quality import noise
 from .store import digest
 
 ROOT = 'Обзор/Темы/'
@@ -30,7 +31,7 @@ def evidence(claims, texts):
 
 
 def discover(notes, pairs, spans):
-    hashes = {p: digest(n['raw']) for p, n in notes.items() if p.startswith('ideas/')}
+    hashes = {p: digest(n['raw']) for p, n in notes.items() if p.startswith('ideas/') and not noise(n)}
     tags = {p: {t.casefold() for t in values(notes[p]['meta'], 'tags')
                 if re.fullmatch(r'[\w-]{2,48}', t) and not t.isdecimal()} for p in hashes}
     for p, sha in hashes.items():
@@ -51,14 +52,22 @@ def discover(notes, pairs, spans):
         for tag in tags[a] & tags[b]:
             groups[tag].update((a, b))
     selected = {}
-    for tag in sorted(groups, key=lambda t: (-len(groups[t]), t)):
+    from .quality import balanced
+    ranking = sorted(groups, key=lambda t: (-len(groups[t]), t))
+    # A two-note subject can represent a small domain. Require a complete
+    # pair, not what remains after another revision has gone stale.
+    from collections import Counter
+    counts = Counter(t for names in tags.values() for t in names)
+    for tag in balanced(ranking, groups, notes):
         paths = groups[tag]
-        if not 3 <= len(paths) <= max(15, len(hashes) // 3):
+        small = len(paths) == counts[tag] == 2 and all(
+            tag in {t.casefold() for t in values(notes[p]['meta'], 'tags')} for p in paths)
+        if not small and not 3 <= len(paths) <= max(15, len(hashes) // 3):
             continue
         if any(len(paths & other) >= .8 * len(paths | other) for other in selected.values()):
             continue
         selected[tag] = paths
-        if len(selected) == 12:
+        if len(selected) == 16:
             break
     return selected
 

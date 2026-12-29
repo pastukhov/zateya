@@ -5,6 +5,7 @@ import re
 from urllib.parse import urlsplit
 
 from .review_page import _text, LABELS
+from .quality import noise
 from .store import digest
 
 ATLAS = 'Обзор/Карта знаний.md'
@@ -88,6 +89,8 @@ def render(notes, today, pairs, decisions, collections=()):
     for a, va, b, vb, score in pairs:
         if a not in notes or b not in notes or revisions[a] != va or revisions[b] != vb:
             continue
+        if noise(notes[a]) or noise(notes[b]):
+            continue
         neighbors[a].append(links[b])
         neighbors[b].append(links[a])
         suggestions.append(f'{links[a]} ↔ {links[b]} · {score:.0%}')
@@ -96,7 +99,7 @@ def render(notes, today, pairs, decisions, collections=()):
                     and (today - dates[old]).days >= 60 and 0 <= (today - dates[new]).days <= 30):
                 revisit.append(f'{links[old]} — похожа на свежую запись {links[new]}')
     if not revisit:
-        old = sorted(p for p, d in dates.items() if p.startswith('ideas/') and d and (today-d).days >= 60)
+        old = sorted(p for p, d in dates.items() if not noise(notes[p]) and p.startswith('ideas/') and d and (today-d).days >= 60)
         if old:
             revisit.append('Идея недели · ' + links[old[(today.toordinal() // 7) % len(old)]])
     lines = [START, '[[Затея/Обзор/Актуальные вопросы]]']

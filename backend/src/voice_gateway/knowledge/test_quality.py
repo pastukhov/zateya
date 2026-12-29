@@ -1,0 +1,98 @@
+"""Offline acceptance checks, using invented material only."""
+from datetime import date
+
+import pytest
+
+from ..dialog_search import dialog_search
+from .maintenance import parse_note
+from .store import digest
+
+
+@pytest.mark.parametrize('query,expected', [
+    ('Какая ночь в начале поездки ещё не подтверждена?', ['4–5']),
+    ('Когда обратный вылет из Лимы и прилёт в Осло?', ['17:20', '09:15']),
+    ('Какой причал указан для прибытия на остров Синий?', ['Blue Pier']),
+    ('Какая бронь есть на 2048 год?', []),
+])
+def test_evidence_search(tmp_path, query, expected):
+    (tmp_path/'confirmed.md').write_text('# Перелёты\nЛима | 14.02.2031 | 17:20\nОсло | 15.02.2031 | 09:15')
+    (tmp_path/'overview.md').write_text('# План\n## Основной маршрут\nНочь 4–5 февраля пока не подтверждена.')
+    (tmp_path/'book.md').write_text('# Логистика\nОстров Синий. Прибытие на Blue Pier.')
+    (tmp_path/'old.md').write_text('---\nstatus: draft\n---\n# Бронь и причал на остров Синий\nЛима и Осло')
+    (tmp_path/'private.md').write_text('---\nai_review: false\n---\n# Бронь 2048\nprivate')
+    pages = dialog_search(tmp_path, query)['retrieved_pages']
+    if not expected:
+        assert not pages
+        return
+    assert any(all(word in ' '.join(x['quote'] for x in p['quotes']) for word in expected)
+               for p in pages[:3])
+
+
+def test_test_recording_is_not_a_recommendation():
+    from .trails import revisit
+    notes = {'ideas/a.md': parse_note('a', b'---\ncreated: 2025-01-01\n---\nOld idea'),
+             'ideas/b.md': parse_note('b', '---\ntitle: Тестовая запись\ncreated: 2026-03-05\n---\nПроба'.encode())}
+    a, b = notes
+    pairs = [(a, digest(notes[a]['raw']), b, digest(notes[b]['raw']), .9)]
+    assert 'Свежая перекличка' not in str(revisit(notes, {a:a,b:b}, pairs, date(2026,3,7), []))
+
+
+def test_calendar_and_gap_boundaries():
+    from .quality import gap_key, period_supported
+    assert not period_supported('В начале года обсуждали новый экран', ['2026-09', '2026-10'])
+    assert period_supported('Осенью обсуждали новый экран', ['2026-09', '2026-10'])
+    assert gap_key('Где ночёвка 3–4 марта?') == gap_key('Не подтверждена ночь с 3 на 4 марта')
+    assert gap_key('Где ночёвка 3–4 марта?') != gap_key('Где ночёвка 4–5 марта?')
+
+
+def test_draft_cannot_confirm_a_fact():
+    from .quality import check_statement
+    source = {'status':'draft','excerpts':['Рейс на остров 4 марта.']}
+    assert not check_statement('Рейс 4 марта подтверждён.', 'confirmed', [source])
+    assert not check_statement('Рейс 7 марта.', 'option', [source])
+    assert check_statement('Вариант рейса 4 марта.', 'option', [source])
+
+
+def test_primary_heading_does_not_confirm_unrelated_draft():
+    from .quality import check_statement
+    sources = [dict(status='primary', excerpts=['Подтверждена гостиница на озере 8 мая.']),
+               dict(status='draft', excerpts=['Катер на остров 8 мая.'])]
+    assert not check_statement('Катер на остров 8 мая подтверждён.', 'confirmed', sources)
+    assert not check_statement('Бронь подтверждена.', 'confirmed', [
+        dict(status='primary', excerpts=['Бронь не подтверждена.'])])
+
+
+def test_small_domain_keeps_a_card():
+    from .quality import balanced
+    notes = {str(i):dict(meta={'category': 'x' if i < 25 else 'y'}) for i in range(26)}
+    ranking = balanced(list(notes), {p:[p] for p in notes}, notes)
+    assert ranking[:2] == ['0','25']
+
+
+def test_gap_keeps_all_sources():
+    from .desk import merge_gaps
+    result = '\n'.join(merge_gaps([('остров', 'Где ночёвка 3–4 марта?', ['a']),
+                                   ('отпуск', 'Не подтверждена ночь с 3 на 4 марта', ['b'])]))
+    assert result.count('## ') == 1 and 'a · b' in result
+
+
+def test_measure_requires_same_document():
+    from .quality_eval import measure
+    pages = [dict(content='a', quotes=[dict(quote='x')]),
+             dict(content='x', quotes=[dict(quote='y')])]
+    assert measure(pages, ['x','y']) == dict(first=2, quoted=None, count=2)
+
+
+def test_minor_category_gets_room_without_growing_unrelated_tags():
+    from .topic_pages import discover
+    notes = {}
+    pairs = []
+    for group, count in [('Атлас', 4), ('Схемы', 2)]:
+        for i in range(count):
+            p = f'ideas/{group}{i}.md'
+            raw = f'---\ncategory: {group}\ntags: [{group}]\n---\n{group} {i}'.encode()
+            notes[p] = parse_note(p, raw)
+            if i:
+                a = f'ideas/{group}0.md'
+                pairs.append([a, digest(notes[a]['raw']), p, digest(raw), .88])
+    assert 'схемы' in discover(notes, pairs, {})
