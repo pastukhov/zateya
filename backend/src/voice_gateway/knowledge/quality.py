@@ -67,7 +67,7 @@ def check_statement(text, kind, sources):
     if kind in ('confirmed', 'decision') or re.search(positive, assertion):
         if re.search(negative, text):
             return False
-        trusted = [r for r in sources if r.get('status') in ('confirmed', 'primary', 'decision')]
+        trusted = [r for r in sources if r.get('status') in ('confirmed', 'primary', 'decision', 'concept')]
         core = {t for t in terms(text) if len(t) >= 3 and not re.match(
             'подтвержд|заброни|оплачен|утвержд|решени|принят|январ|феврал|март|апрел|мая|июн|июл|август|сентябр|октябр|ноябр|декабр', t)}
         evidence = [row for row in trusted if core.intersection(terms(row['excerpts'][0]))

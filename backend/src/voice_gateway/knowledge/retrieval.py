@@ -297,7 +297,14 @@ class VaultRetrieval:
                      or not extra_terms.intersection(headlines[leader]))
             if retry:
                 wanted.update(extra_terms)
+            subjects = set()
+            if 'перелеты' in extra:
+                subjects = set(terms(question)) - set(terms(
+                    'когда обратный вылет прилёт перелёт вылетаем прилетаем обратно время дата рейс во сколько'))
+                subjects = {t for t in subjects if any(t in headlines[p] or t in bodies[p] for p in by_path)}
             for path, row in list(by_path.items()):
+                if subjects and not subjects.intersection(headlines[path] | bodies[path]):
+                    continue
                 if intent.search(row[4]):
                     boost = 20 + 16 * len(extra_terms & headlines[path])
                     if 'перелеты' in extra and re.search(r'(?i)перел[её]т|рейс|авиабилет', row[3]):

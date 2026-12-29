@@ -161,3 +161,18 @@ def test_two_confirmed_legs():
     assert check_statement(claim, 'confirmed', source)
     source[1]['status'] = 'active'
     assert not check_statement(claim, 'confirmed', source)
+
+
+def test_explicit_concept_confirmation():
+    from .quality import check_statement
+    claim = 'Утверждена версия Б.'
+    assert check_statement(claim, 'summary', [dict(status='concept', excerpts=[claim])])
+    assert not check_statement(claim, 'summary', [dict(status='concept', excerpts=['Возможна версия Б.'])])
+
+
+def test_subject_before_timetable(tmp_path):
+    (tmp_path/'lima.md').write_text('# Лима\nОбратный вылет из Лимы 14 марта.')
+    for i in range(5):
+        (tmp_path/f'other{i}.md').write_text(f'# Перелёты {i}\nОбратный вылет из Осло 15 марта, 17:20.')
+    pages = dialog_search(tmp_path, 'Когда обратный вылет из Лимы?')['retrieved_pages']
+    assert 'Лимы' in pages[0]['content']
