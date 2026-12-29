@@ -283,7 +283,7 @@ class VaultRetrieval:
             by_path[path]=(max(record[0],score),*record[1:])
         from .quality import expansion
         extra, pattern = expansion(question) if refine else ('', '')
-        years = set(re.findall(r'\b(?:19|20)\d{2}\b(?=\s*(?:год|г\.|[?!]|$))', question, re.I)) if refine else set()
+        years = set(re.findall(r'\b(?:в|на|за)\s+((?:19|20)\d{2})\b(?=\s*(?:год|г\.|[?!]|$))', question, re.I)) if refine else set()
         if years:
             by_path = {p: row for p, row in by_path.items()
                        if years.intersection(re.findall(r'\b(?:19|20)\d{2}\b', row[3]+' '+row[4]))}

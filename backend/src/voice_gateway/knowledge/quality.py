@@ -50,12 +50,15 @@ def check_statement(text, kind, sources):
     if not related(sources):
         return False
     positive = r'(?i)\b(?:подтвержд[её]н\w*|забронирован\w*|утвержд[её]н\w*|оплачен\w*)\b'
-    if kind in ('confirmed', 'decision') or re.search(positive, re.sub(r'(?i)не подтвержд\w+', '', text)):
+    negative = r'(?i)\bне\s+(?:(?:был[аио]?|были|будет|быть|ещё|еще)\s+)*(?:подтвержд|заброни|оплачен|утвержд|оформлен|принят|выбра|найден)\w*'
+    if kind in ('confirmed', 'decision') or re.search(positive, re.sub(negative, '', text)):
+        if re.search(negative, text):
+            return False
         trusted = [r for r in sources if r.get('status') in ('confirmed', 'primary', 'decision')]
         core = {t for t in terms(text) if len(t) >= 3 and not re.match(
             'подтвержд|заброни|оплачен|утвержд|решени|принят|январ|феврал|март|апрел|мая|июн|июл|август|сентябр|октябр|ноябр|декабр', t)}
         if not any(related([row]) and core.intersection(terms(row['excerpts'][0]))
-                   and not re.search(r'(?i)не подтвержд|пока не|не выбра|не найден', row['excerpts'][0])
+                   and not re.search(negative + r'|пока не', row['excerpts'][0])
                    and (row.get('status') in ('confirmed', 'decision')
                         or re.match(r'(?i)^(подтвержд[её]нные|утвержд[её]нный|принятое решение)\b',
                                     row.get('heading', ''))

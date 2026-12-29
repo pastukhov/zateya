@@ -123,3 +123,17 @@ def test_card_shortlist_is_bounded(monkeypatch):
     lines = desk.cards({'p': note}, {}, {'p': 'source'})
     assert len(seen) == 96
     assert sum(line.startswith('## ') for line in lines) == 24
+
+
+@pytest.mark.parametrize('claim', ['Гостиница забронирована.', 'Рейс оплачен.', 'План утверждён.'])
+def test_negated_confirmation(claim):
+    from .quality import check_statement
+    for negation in (' не ', ' не была '):
+        source = dict(status='primary', excerpts=[claim.replace(' ', negation)])
+        assert not check_statement(claim, 'confirmed', [source])
+
+
+@pytest.mark.parametrize('boundary', ['до 2031 года', 'после 2029 года', 'с 2028 года'])
+def test_boundary_does_not_require_literal_year(tmp_path, boundary):
+    (tmp_path/'project.md').write_text('# Орион\nВ 2030 году решили использовать плату Орион версии Б.')
+    assert dialog_search(tmp_path, f'Что решили по проекту Орион {boundary}?')['retrieved_pages']
