@@ -127,6 +127,11 @@ services:
     restart: unless-stopped
 
   knowledge-semantic:
+    networks:
+      default: {}
+      lan_macvlan:
+        ipv4_address: "192.168.11.6"
+        mac_address: "02:42:c0:a8:0b:06"
     image: ghcr.io/pastukhov/zateya/backend@sha256:${BACKEND_DIGEST:?missing digest}
     user: "1000:1000"
     init: true
@@ -148,7 +153,7 @@ services:
       ZATEYA_INDEX_NAME: ${ZATEYA_INDEX_NAME:-obsidian}
     cpus: 0.5
     mem_limit: 512m
-    command: ["python", "-m", "backend.src.voice_gateway.knowledge.live_review"]
+    command: ["python", "-m", "backend.src.voice_gateway.knowledge.live_review", "--lan-ip", "192.168.11.6"]
     volumes:
       - type: bind
         source: /opt/zateya/data/obsidian
@@ -160,7 +165,7 @@ services:
       - review-exchange:/data/review
       - pg-socket:/pg/socket:ro
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',8091),timeout=2).close()"]
+      test: ["CMD", "python", "-c", "import socket; from backend.src.voice_gateway.knowledge.lan import internal_address; socket.create_connection((internal_address('192.168.11.6'),8091),timeout=2).close()"]
       interval: 5s
       timeout: 4s
       retries: 4
@@ -218,6 +223,10 @@ services:
       timeout: 6s
       retries: 12
     restart: unless-stopped
+
+networks:
+  lan_macvlan:
+    external: true
 
 volumes:
   knowledge-index:
