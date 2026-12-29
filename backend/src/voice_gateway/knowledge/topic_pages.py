@@ -82,7 +82,7 @@ def excerpt(note, spans, tag):
     return '«' + _text(best) + '»', matches(best)
 
 
-def page(path, tag, members, notes, spans, decisions):
+def page(path, tag, members, notes, spans, decisions, article=()):
     from .maintenance import _link
     links = {p: _link(p, notes[p], path) for p in members}
     dates = {p: created(notes[p]['meta']) for p in members}
@@ -91,6 +91,8 @@ def page(path, tag, members, notes, spans, decisions):
     lines = [HEADER + '# ' + _text(tag), '',
              'Записи связаны по смыслу и общей метке или упоминанию в заголовке. '
              'В кавычках — выдержки из источников.']
+    if article:
+        lines.extend(['', '## Синтез по источникам', '', '\n\n'.join(article)])
     comparable = [p for p in ordered if dates[p] and quotes[p][1]]
     highlighted = set()
     if comparable:
@@ -140,9 +142,23 @@ def page(path, tag, members, notes, spans, decisions):
     return '\n'.join(lines) + '\n'
 
 
-def updates(store, previous, notes, pairs, spans, decisions):
-    active = {ROOT + tag + '.md': (tag, paths) for tag, paths in discover(notes, pairs, spans).items()}
+def updates(store, previous, notes, pairs, spans, decisions, reports):
+    from .desk import build
+    groups = discover(notes, pairs, spans)
+    articles, pages = build(notes, groups, spans, reports, decisions)
+    active = {ROOT + tag + '.md': (tag, paths) for tag, paths in groups.items()}
     changes, index = [], []
+    for title, lines in pages.items():
+        path = 'Обзор/' + title + '.md'
+        before = previous.get(path)
+        if store._read(path) != (before.encode() if before is not None else None):
+            continue
+        if not lines and before is None:
+            continue
+        after = HEADER + '# ' + title + '\n\n' + '\n'.join(lines or ['Пока нет записей.']) + '\n'
+        if after != before:
+            changes.append(dict(path=path, before=before, after=after))
+        index.append(f'[{title}]({quote(title)}.md)')
     for path in sorted(active.keys() | {p for p in previous if p.startswith(ROOT)}):
         raw = store._read(path)
         before = previous.get(path)
@@ -150,7 +166,7 @@ def updates(store, previous, notes, pairs, spans, decisions):
             continue  # Never take ownership of an existing, edited or deleted file.
         if path in active:
             tag, paths = active[path]
-            after = page(path, tag, paths, notes, spans, decisions)
+            after = page(path, tag, paths, notes, spans, decisions, articles.get(tag))
             index.append(f'[{_text(tag)}]({quote(path.removeprefix("Обзор/"))}) · {len(paths)}')
         else:
             after = HEADER + 'Подборка больше не актуальна.\n'

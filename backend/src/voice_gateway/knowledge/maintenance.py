@@ -66,9 +66,30 @@ def _replace(path, raw, start, block, previous):
     return dict(path=path, before=text if raw is not None else None, after=after)
 
 
-def _load(store):
+def parse_note(path, raw):
     from .live_compare import _clean
     from .retrieval import terms
+    text = raw.decode()
+    if ai_excluded(text):
+        return None
+    meta = {}
+    if text.startswith('---\n') and '\n---\n' in text[:8192]:
+        header = text[4:].split('\n---\n', 1)[0]
+        header = header.replace('<!-- site-private:start -->','').replace('<!-- site-private:end -->','')
+        meta = yaml.safe_load(header) or {}
+    if not isinstance(meta, dict):
+        return None
+    title = str(meta.get('title') or Path(path).stem)[:100]
+    body = _clean(path, text)
+    prose = [line.strip() for line in body.splitlines() if line.strip()
+             and not line.startswith(('#','>','[[')) and '[[' not in line and '://' not in line]
+    plain = ' '.join(' '.join(prose).casefold().split())
+    return dict(raw=raw, meta=meta, title=title, plain=plain, plain_raw=" ".join(prose),
+                       preview=prose[0][:140] if prose else '',
+                       words=set(terms(title + ' ' + plain)) - {'зате', 'провер', 'иде'})
+
+
+def _load(store):
     notes = {}
     total = 0
     for folder in ('ideas', 'wiki/concepts', 'Материалы'):
@@ -83,24 +104,9 @@ def _load(store):
             total += len(raw)
             if total > 16000000 or len(notes) >= 500:
                 raise KnowledgeConflict('wiki scan incomplete')
-            text = raw.decode()
-            if ai_excluded(text):
-                continue
-            meta = {}
-            if text.startswith('---\n') and '\n---\n' in text[:8192]:
-                header = text[4:].split('\n---\n', 1)[0]
-                header = header.replace('<!-- site-private:start -->','').replace('<!-- site-private:end -->','')
-                meta = yaml.safe_load(header) or {}
-            if not isinstance(meta, dict):
-                continue
-            title = str(meta.get('title') or file.stem)[:100]
-            body = _clean(path, text)
-            prose = [line.strip() for line in body.splitlines() if line.strip()
-                     and not line.startswith(('#','>','[[')) and '[[' not in line and '://' not in line]
-            plain = ' '.join(' '.join(prose).casefold().split())
-            notes[path] = dict(raw=raw, meta=meta, title=title, plain=plain, plain_raw=" ".join(prose),
-                               preview=prose[0][:140] if prose else '',
-                               words=set(terms(title + ' ' + plain)) - {'зате', 'провер', 'иде'})
+            note = parse_note(path, raw)
+            if note is not None:
+                notes[path] = note
     return notes
 
 
@@ -165,7 +171,7 @@ def _summary(notes, ideas, topics, members, today):
     return '\n'.join(lines)
 
 
-def maintain(store, today, *, nightly=True, pairs=(), decisions=(), spans=None):
+def maintain(store, today, *, nightly=True, pairs=(), decisions=(), spans=None, reports=None):
     with store._locked() as db:
         store._recover(db)
         previous = {}
@@ -196,7 +202,7 @@ def maintain(store, today, *, nightly=True, pairs=(), decisions=(), spans=None):
         changed = sum(bool(c) for c in changes)
         existing = store._read(ATLAS)
         if existing is None or ATLAS in previous:
-            pages, index = updates(store, previous, notes, pairs, spans or {}, decisions)
+            pages, index = updates(store, previous, notes, pairs, spans or {}, decisions, reports or {})
             changes.extend(pages)
             changes.append(_replace(ATLAS, existing, START, render(notes, today, pairs, decisions, index), previous))
         if nightly:
@@ -228,7 +234,9 @@ def scheduled(store, now=None):
     pairs = json.loads(payload)
     offsets = _root() / "topic-spans.json"
     spans = json.loads(offsets.read_bytes()) if offsets.is_file() else {}
-    result = maintain(store, today, nightly=nightly, pairs=pairs, decisions=decisions, spans=spans)
+    briefs = _root() / "briefs.json"
+    reports = json.loads(briefs.read_bytes()) if briefs.is_file() else {}
+    result = maintain(store, today, nightly=nightly, pairs=pairs, decisions=decisions, spans=spans, reports=reports)
     if nightly:
         marker.write_text(stamp)
     return result
