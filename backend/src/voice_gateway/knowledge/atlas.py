@@ -38,6 +38,7 @@ def render(notes, today, pairs, decisions):
     revisions = {p: digest(n['raw']) for p, n in notes.items()}
     dates = {p: created(n['meta']) for p, n in notes.items()}
     entities = defaultdict(set)
+    groups = defaultdict(lambda: defaultdict(dict))
     edges, sources, history = [], [], []
     calendar = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     for p, n in sorted(notes.items()):
@@ -47,6 +48,9 @@ def render(notes, today, pairs, decisions):
             for value in values(meta, field):
                 target = value.removeprefix('Затея/').removesuffix('.md') + '.md'
                 if target in links and target != p:
+                    if field in ('category', 'topics', 'concepts') and target.startswith('wiki/concepts/'):
+                        groups[target][p][label] = None
+                        continue
                     if field == 'supersedes':
                         replaces.append(links[target])
                     edges.append(f'{links[p]} → {label} → {links[target]}')
@@ -105,7 +109,15 @@ def render(notes, today, pairs, decisions):
     for p in sorted(neighbors):
         if p.startswith('Материалы/'):
             lines.append('- ' + links[p] + ' · сравнить с ' + ', '.join(neighbors[p][:3]))
-    section('Явные связи', edges)
+    if groups:
+        lines.extend(['', '## По темам'])
+        for topic, members in sorted(groups.items(), key=lambda item: (-len(item[1]), item[0])):
+            lines.extend(['', f'> [!abstract]- {links[topic]} · {len(members)}'])
+            for path in sorted(members, key=lambda p: (dates[p] or date.min, p), reverse=True):
+                labels = ', '.join(members[path])
+                lines.append(f'> - {links[path]} · {labels}')
+    if edges or not groups:
+        section('Явные связи', edges)
     section('Похожи по смыслу · проверить', suggestions[:40])
     for label in [*ENTITIES.values(), 'Категории', 'Повторные упоминания']:
         rows = []
@@ -140,4 +152,6 @@ def render(notes, today, pairs, decisions):
                 lines.append(f'\n- **{week}** · ' + summary(paths))
                 for p in sorted(paths, key=dates.get, reverse=True):
                     lines.append(f'  - {dates[p]} · {links[p]} — ' + _text(notes[p]['preview']))
+    contents = ' · '.join(f'[[#{line[3:]}]]' for line in lines if line.startswith('## '))
+    lines[2:2] = ['', contents]
     return '\n'.join([*lines, END])
