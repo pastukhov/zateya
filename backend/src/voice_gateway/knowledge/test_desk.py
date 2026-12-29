@@ -107,3 +107,20 @@ def test_synthesis_drops_changed_sources_and_excludes_opt_out(tmp_path):
     synthesis.run(client, tmp_path, texts, pairs, spans)
     assert key not in json.loads((tmp_path / 'briefs.json').read_text())
     assert 'secret' not in str(client.call.call_args_list)
+
+
+def test_topic_uses_current_concept_and_distinguishes_drafts(tmp_path):
+    store, _, spans, _ = sample(tmp_path)
+    notes = _load(store)
+    paths = sorted(notes)
+    for n in notes.values():
+        n['meta'].update(category='[[Затея/wiki/concepts/orion]]', status='draft')
+    old, _, _ = synthesis.inputs('проект', paths, notes, spans)
+    concept = 'wiki/concepts/orion.md'
+    store._write(concept, 'Утверждена версия Б.\npassword: hidden'.encode())
+    notes[concept] = _load(store)[concept]
+    new, data, refs = synthesis.inputs('проект', paths, notes, spans)
+    assert old != new and refs[-1] == concept
+    assert data['sources'][0]['status'] == 'draft'
+    assert 'версия Б' in str(data) and 'hidden' not in str(data)
+    assert concept not in synthesis.inputs('', paths, notes, spans)[2]
