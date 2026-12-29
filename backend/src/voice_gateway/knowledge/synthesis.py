@@ -94,6 +94,12 @@ REVIEW = """
 
 
 def instructions(payload):
+    if payload.get('series'):
+        return PROMPT + """
+Это обзор однотипных материалов. Для summary и answer сопоставь по существу
+как минимум два разных source, по возможности больше. Укажи различия и примеры
+из самих выдержек. Не составляй личный план. Справочные варианты из черновиков
+помечай как option, избегай слова «подтверждено». Не выдумывай общий выбор."""
     return PROMPT + (PRIMARY if any(r.get('status') == 'primary' for r in payload['sources']) else '')
 
 
@@ -101,6 +107,8 @@ def inputs(tag, paths, notes, spans):
     from .full_audit import _SECRET
     rows, sources = [], []
     subject = set(terms(tag))
+    series = bool(tag and len(paths) > 15 and all(
+        re.search(r'\b' + re.escape(tag) + r'\b', notes[p]['title'], re.I) for p in paths))
     for p in sorted(paths):
         n = notes[p]
         raw = n['raw'].decode()
@@ -125,13 +133,16 @@ def inputs(tag, paths, notes, spans):
                 status = 'decision'
             if status in ('draft', 'active', 'archived', 'confirmed', 'obsolete', 'decision'):
                 row['status'] = status
-            parents.update(sorted(set(_targets(meta, concepts))))
+            if not series:
+                parents.update(sorted(set(_targets(meta, concepts))))
         for parent, count in parents.most_common(3):
             status, context = concept_context(parent, notes[parent])
             if count >= 2 and context and not _SECRET.search(context):
                 sources.append(parent)
                 rows.append(dict(id=len(sources), status=status, excerpts=[context]))
     payload = dict(question=question(tag), sources=rows)
+    if series:
+        payload["series"] = True
     key = digest(json.dumps([instructions(payload), REVIEW, payload], sort_keys=True, ensure_ascii=False).encode())
     return key, payload, sources
 
@@ -215,6 +226,13 @@ FILL = """
 При проверке сохрани эти ограничения. Не добавляй полей вне схемы."""
 
 
+def topic_field(field, item, payload):
+    value = supported(item, payload['sources'])
+    if payload.get('series') and field in ('answer', 'summary') and len(set(value['refs'])) < 2:
+        return dict(text='', refs=[])
+    return value
+
+
 def run(client, directory, texts, pairs, spans):
     from .full_audit import _write, _SECRET
     from .maintenance import parse_note
@@ -267,7 +285,7 @@ def run(client, directory, texts, pairs, spans):
             except ValueError:
                 return
             if topic:
-                result = {k: supported(v, payload['sources']) for k, v in result.items()}
+                result = {k: topic_field(k, v, payload) for k, v in result.items()}
             if missing:
                 for item in result.values():
                     item['supplemented'] = True
