@@ -32,7 +32,7 @@ def created(meta):
             continue
 
 
-def render(notes, today, pairs, decisions):
+def render(notes, today, pairs, decisions, collections=()):
     from .maintenance import _link
     links = {p: _link(p, n, ATLAS) for p, n in notes.items()}
     revisions = {p: digest(n['raw']) for p, n in notes.items()}
@@ -103,6 +103,8 @@ def render(notes, today, pairs, decisions):
     def section(title, rows):
         lines.extend(['', '## ' + title, ''])
         lines.extend('- ' + item for item in (rows or ['Пока нет записей.']))
+    if collections:
+        section("Тематические страницы", collections)
     section('Вернуться к идеям', revisit[:3])
     section('Решения', [f'{d} · {item}' for d, item in sorted(history, reverse=True)])
     section('Внешние материалы', sources)
