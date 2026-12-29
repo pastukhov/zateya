@@ -185,3 +185,29 @@ def test_author_choice_is_not_a_booking():
     assert check_statement(claim, 'decision', [source])
     assert not check_statement('Плата Орион оплачена.', 'confirmed', [source])
     assert not check_statement(claim, 'decision', [dict(source, excerpts=['Не решили использовать плату Орион.'])])
+
+
+def test_url_is_not_a_year(tmp_path):
+    query = 'Какая бронь есть на 2048 год?'
+    path = tmp_path/'hotel.md'
+    path.write_text('# Бронь\nБронь [отеля](https://example.org/Road%2048) без даты.')
+    assert not dialog_search(tmp_path, query)['retrieved_pages']
+    path.write_text('# Бронь\nБронь [отеля на 2048 год](https://example.org/Road%2048).')
+    assert dialog_search(tmp_path, query)['retrieved_pages']
+
+
+def test_partial_answer_preserves_kind_and_citation():
+    from .desk import answer_text
+    empty = dict(text='', refs=[])
+    report = dict(answer=empty, summary=empty, state=empty, details=dict(
+        text='Есть вариант.', proof=['Вариант А'], kind='option', refs=[1]))
+    result = answer_text(report, ['source'])
+    assert 'Вариант А' in result and '**Вариант**' in result and 'source' in result
+    assert 'Недостаточно данных' in answer_text(dict(report, details=empty), ['source'])
+
+
+def test_overnight_paraphrase_keeps_itinerary():
+    from .quality import gap_key
+    base = gap_key('Что ставить на ночь 3–4 марта в основном маршруте?')
+    assert base == gap_key('Что запланировано на ночи 3–4 марта в основном маршруте?')
+    assert base != gap_key('Что запланировано на ночи 3–4 марта в запасном маршруте?')

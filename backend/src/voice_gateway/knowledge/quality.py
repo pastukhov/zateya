@@ -36,7 +36,7 @@ def gap_key(text):
     span = re.search(r'\b(\d{1,2})(?:\s*[-–—]\s*|\s+на\s+)(\d{1,2})\s+([а-я]+)', lower)
     if span and re.search('ноч|размещен', lower):
         context = re.findall(r'\w+', lower[:span.start()] + ' ' + lower[span.end():])
-        generic = r'где|с|на|не|еще|пока|ночь|ночевк\w*|размещени\w*|подтвержден\w*'
+        generic = r'что|ставить|запланировано|где|с|на|не|еще|пока|ночь|ночи|ночевк\w*|размещени\w*|подтвержден\w*'
         return ('night', *span.groups(), tuple(w for w in context if not re.fullmatch(generic, w)))
     return ('text', ' '.join(lower.split()).strip('.?'))
 
