@@ -13,6 +13,7 @@ import uuid
 import yaml
 
 from .atlas import ATLAS, START, END, render
+from .topic_pages import updates
 from .eligibility import ai_excluded
 from .review_page import PAGE, _text
 from .store import KnowledgeConflict, digest
@@ -164,7 +165,7 @@ def _summary(notes, ideas, topics, members, today):
     return '\n'.join(lines)
 
 
-def maintain(store, today, *, nightly=True, pairs=(), decisions=()):
+def maintain(store, today, *, nightly=True, pairs=(), decisions=(), spans=None):
     with store._locked() as db:
         store._recover(db)
         previous = {}
@@ -195,7 +196,9 @@ def maintain(store, today, *, nightly=True, pairs=(), decisions=()):
         changed = sum(bool(c) for c in changes)
         existing = store._read(ATLAS)
         if existing is None or ATLAS in previous:
-            changes.append(_replace(ATLAS, existing, START, render(notes, today, pairs, decisions), previous))
+            pages, index = updates(store, previous, notes, pairs, spans or {}, decisions)
+            changes.extend(pages)
+            changes.append(_replace(ATLAS, existing, START, render(notes, today, pairs, decisions, index), previous))
         if nightly:
             block = _summary(notes, ideas, topics, members, today)
             changes.append(_replace(PAGE, store._read(PAGE), NIGHT, block, previous))
@@ -223,7 +226,9 @@ def scheduled(store, now=None):
     stamp = str(today)
     nightly = not marker.exists() or marker.read_text() != stamp
     pairs = json.loads(payload)
-    result = maintain(store, today, nightly=nightly, pairs=pairs, decisions=decisions)
+    offsets = _root() / "topic-spans.json"
+    spans = json.loads(offsets.read_bytes()) if offsets.is_file() else {}
+    result = maintain(store, today, nightly=nightly, pairs=pairs, decisions=decisions, spans=spans)
     if nightly:
         marker.write_text(stamp)
     return result

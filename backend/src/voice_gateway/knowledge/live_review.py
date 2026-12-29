@@ -140,6 +140,8 @@ def cycle(vault, state, key, *, transport=None, retry=False):
             break
         questions = list(_questions(db, texts, aliases))
         exchange.offer(questions)
+        from .topic_pages import evidence
+        _write(exchange.path.parent / "topic-spans.json", evidence(_prior(db, texts, aliases), texts))
         seen = dict(db.execute('SELECT path,status FROM live_seen'))
         counts = Counter(seen.values())
         return dict(documents=len(texts), seen=dict(counts), questions=len(questions),

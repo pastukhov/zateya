@@ -1,0 +1,159 @@
+"""Private reading lists from existing vectors and exact audit excerpts."""
+from collections import defaultdict
+from datetime import date
+import re
+from urllib.parse import quote
+
+from .atlas import created, values
+from .retrieval import terms
+from .review_page import LABELS, _text
+from .store import digest
+
+ROOT = 'Обзор/Темы/'
+HEADER = '---\nprivate: true\npublish: false\nai_review: false\n---\n\n[[Затея/Обзор/Карта знаний]]\n\n'
+
+
+def evidence(claims, texts):
+    """Pass offsets, never copies of the original prose, across the exchange."""
+    hashes = {p: digest(t.encode()) for p, t in texts.items() if p.startswith('Затея/ideas/')}
+    result = defaultdict(set)
+    for item in claims:
+        path, excerpt = item['path'], item['quote']
+        if path not in hashes or hashes[path] != item['sha256'] or not 8 <= len(excerpt) <= 300:
+            continue
+        start = texts[path].find(excerpt)
+        if start >= 0:
+            entity = item.get('entity', '')
+            offset = excerpt.find(entity) if isinstance(entity, str) and entity else -1
+            result[hashes[path]].add((start, len(excerpt), offset, len(entity) if offset >= 0 else 0))
+    return {h: sorted(rows) for h, rows in result.items()}
+
+
+def discover(notes, pairs, spans):
+    hashes = {p: digest(n['raw']) for p, n in notes.items() if p.startswith('ideas/')}
+    tags = {p: {t.casefold() for t in values(notes[p]['meta'], 'tags')
+                if re.fullmatch(r'[\w-]{2,48}', t) and not t.isdecimal()} for p in hashes}
+    for p, sha in hashes.items():
+        note = notes[p]
+        raw = note['raw'].decode()
+        for start, size, offset, length in spans.get(sha, ()):
+            if offset < 0:
+                continue
+            text = raw[start:start+size]
+            name = text[offset:offset+length].casefold()
+            if (re.fullmatch(r'[^\W\d_][\w-]{2,40}', name) and text in note['plain_raw']
+                    and re.search(r'\b' + re.escape(name) + r'\b', note['title'].casefold())):
+                tags[p].add(name)
+    groups = defaultdict(set)
+    for a, va, b, vb, score in pairs:
+        if a not in hashes or b not in hashes or hashes[a] != va or hashes[b] != vb or score < .56:
+            continue
+        for tag in tags[a] & tags[b]:
+            groups[tag].update((a, b))
+    selected = {}
+    for tag in sorted(groups, key=lambda t: (-len(groups[t]), t)):
+        paths = groups[tag]
+        if not 3 <= len(paths) <= max(15, len(hashes) // 3):
+            continue
+        if any(len(paths & other) >= .8 * len(paths | other) for other in selected.values()):
+            continue
+        selected[tag] = paths
+        if len(selected) == 12:
+            break
+    return selected
+
+
+def excerpt(note, spans, tag):
+    raw = note['raw'].decode()
+    candidates = []
+    for pos, size, _, _ in spans.get(digest(note['raw']), ()):
+        text = raw[pos:pos+size]
+        if text and text in note['plain_raw']:
+            candidates.append(text)
+    if not candidates:
+        return _text(note['preview']), False
+    subject = re.compile(r'\b' + re.escape(tag.replace('-', ' ')) + r'\b', re.I)
+    stems = terms(tag)
+
+    def matches(s):
+        return bool(subject.search(s) or (len(stems) == 1 and len(stems[0]) >= 4 and stems[0] in terms(s)))
+
+    best = min(candidates, key=lambda s: (not matches(s), abs(len(s)-110), s))
+    return '«' + _text(best) + '»', matches(best)
+
+
+def page(path, tag, members, notes, spans, decisions):
+    from .maintenance import _link
+    links = {p: _link(p, notes[p], path) for p in members}
+    dates = {p: created(notes[p]['meta']) for p in members}
+    ordered = sorted(members, key=lambda p: (dates[p] or date.max, p))
+    quotes = {p: excerpt(notes[p], spans, tag) for p in ordered}
+    lines = [HEADER + '# ' + _text(tag), '',
+             'Записи связаны по смыслу и общей метке или упоминанию в заголовке. '
+             'В кавычках — выдержки из источников.']
+    comparable = [p for p in ordered if dates[p] and quotes[p][1]]
+    highlighted = set()
+    if comparable:
+        first = comparable[0]
+        for last in reversed(comparable):
+            if dates[last] != dates[first] and quotes[last] != quotes[first]:
+                lines.extend(['', '## Сопоставить записи', '',
+                              'Разные даты сами по себе не означают смену решения.', ''])
+                for p in (first, last):
+                    lines.append(f'- **{dates[p]}** · {links[p]} — {quotes[p][0]}')
+                    highlighted.add(p)
+                break
+    lines.extend(['', '## История записей'])
+    events = []
+    previous_date = None
+    for p in ordered:
+        when = str(dates[p] or 'Без даты')
+        if when != previous_date:
+            lines.extend(['', '### ' + when, ''])
+            previous_date = when
+        lines.append('- ' + links[p])
+        text = quotes[p][0]
+        if text and p not in highlighted:
+            lines.append('  - ' + text)
+        meta = notes[p]['meta']
+        if meta.get('type') == 'decision':
+            events.append((when, links[p] + ' · ' + text))
+        for ref in values(meta, 'supersedes'):
+            target = ref.split('#')[0].removeprefix('Затея/').removesuffix('.md') + '.md'
+            if target != p and target in notes:
+                events.append((when, links[p] + ' заменяет ' + _link(target, notes[target], path)))
+    for row in decisions:
+        if row['status'] not in LABELS:
+            continue
+        refs = {c['path'].removeprefix('Затея/') for c in row['citations']}
+        if not refs & members or not refs <= notes.keys():
+            continue
+        if not all(c.get('quote') and c['quote'] in notes[c['path'].removeprefix('Затея/')]['plain_raw']
+                   for c in row['citations']):
+            continue
+        sources = ', '.join(_link(p, notes[p], path) for p in sorted(refs))
+        events.append((row['decided_at'][:10], LABELS[row['status']] + ' · ' + _text(row['question'])
+                       + ' — ' + _text(row.get('reason') or '') + ' · ' + sources))
+    if events:
+        lines.extend(['', '## Решения и замены', ''])
+        lines.extend(f'- {when} · {event}' for when, event in sorted(events))
+    return '\n'.join(lines) + '\n'
+
+
+def updates(store, previous, notes, pairs, spans, decisions):
+    active = {ROOT + tag + '.md': (tag, paths) for tag, paths in discover(notes, pairs, spans).items()}
+    changes, index = [], []
+    for path in sorted(active.keys() | {p for p in previous if p.startswith(ROOT)}):
+        raw = store._read(path)
+        before = previous.get(path)
+        if raw != (before.encode() if before is not None else None):
+            continue  # Never take ownership of an existing, edited or deleted file.
+        if path in active:
+            tag, paths = active[path]
+            after = page(path, tag, paths, notes, spans, decisions)
+            index.append(f'[{_text(tag)}]({quote(path.removeprefix("Обзор/"))}) · {len(paths)}')
+        else:
+            after = HEADER + 'Подборка больше не актуальна.\n'
+        if before != after:
+            changes.append(dict(path=path, before=before, after=after))
+    return changes, index
