@@ -23,6 +23,11 @@ SUFFIXES = sorted(('иями','ями','ами','ого','его','ому','ем
 EXCLUDED = {'attachments','attachment','assets','вложения'}
 
 
+def evidence_years(text):
+    visible = re.sub(r'(?i)\]\([^\n)]*\)|https?://[^\s<>]+', ' ', text)
+    return set(re.findall(r'(?<!%)\b(?:19|20)\d{2}\b', visible))
+
+
 def terms(text):
     result=[]
     for word in re.findall(r'[^\W_]+',unicodedata.normalize('NFC',text).casefold().replace('ё','е')):
@@ -286,7 +291,7 @@ class VaultRetrieval:
         years = set(re.findall(r'\b(?:в|на|за)\s+((?:19|20)\d{2})\b(?=\s*(?:год|г\.|[?!]|$))', question, re.I)) if refine else set()
         if years:
             by_path = {p: row for p, row in by_path.items()
-                       if years.intersection(re.findall(r'\b(?:19|20)\d{2}\b', row[3]+' '+row[4]))}
+                       if years.intersection(evidence_years(row[3]+' '+row[4]))}
         # Retry weak factual matches on the same permitted snapshot. Expanded
         # words never qualify a new document without the original anchors.
         if pattern:

@@ -26,6 +26,15 @@ def cited(report, key, links):
     return '\n'.join(lines)
 
 
+def answer_text(report, refs):
+    if report['answer']['text']:
+        return cited(report, 'answer', refs)
+    for field in ('summary', 'details', 'state'):
+        if report[field]['text'] and report[field].get('proof'):
+            return 'Частичный ответ.\n\n' + cited(report, field, refs)
+    return 'Недостаточно данных.'
+
+
 def cards(notes, spans, links):
     names = defaultdict(dict)
     explicit = set()
@@ -179,7 +188,7 @@ def build(notes, groups, spans, reports, decisions):
             refs = [_link(p, notes[p], ATLAS) for p in paths]
             nested = [_link(p, notes[p], ROOT + tag + '.md') for p in paths]
             articles[tag] = [cited(report, k, nested) for k in ('summary', 'details') if report[k]['text']]
-            questions.append(cited(report, 'answer', refs) or 'Недостаточно данных.')
+            questions.append(answer_text(report, refs))
             dates = sorted(d for p in paths if (d := created(notes[p]['meta'])))
             if dates:
                 questions.extend(['', f'По записям до {dates[-1]}.'])
