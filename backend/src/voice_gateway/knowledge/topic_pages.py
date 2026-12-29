@@ -142,10 +142,14 @@ def page(path, tag, members, notes, spans, decisions, article=()):
     return '\n'.join(lines) + '\n'
 
 
-def updates(store, previous, notes, pairs, spans, decisions, reports):
+def updates(store, previous, notes, pairs, spans, decisions, reports, today):
+    from . import trails
     from .desk import build
     groups = discover(notes, pairs, spans)
     articles, pages = build(notes, groups, spans, reports, decisions)
+    extra, branches = trails.build(store, notes, pairs, spans, decisions, today)
+    pages.update(extra)
+    topics = []
     active = {ROOT + tag + '.md': (tag, paths) for tag, paths in groups.items()}
     changes, index = [], []
     for title, lines in pages.items():
@@ -167,9 +171,22 @@ def updates(store, previous, notes, pairs, spans, decisions, reports):
         if path in active:
             tag, paths = active[path]
             after = page(path, tag, paths, notes, spans, decisions, articles.get(tag))
+            ordered = sorted(paths, key=lambda p: (created(notes[p]['meta']) or date.min, p))
+            topics.append((path, [ordered[0], ordered[-1]]))
             index.append(f'[{_text(tag)}]({quote(path.removeprefix("Обзор/"))}) · {len(paths)}')
         else:
             after = HEADER + 'Подборка больше не актуальна.\n'
         if before != after:
             changes.append(dict(path=path, before=before, after=after))
+    for path, groups in zip(trails.MAPS, (topics, branches), strict=True):
+        before = previous.get(path)
+        if store._read(path) != (before.encode() if before is not None else None):
+            continue
+        if not groups and before is None:
+            continue
+        title = path.removeprefix('Обзор/').removesuffix('.canvas')
+        after = trails.canvas(title, groups)
+        if after != before:
+            changes.append(dict(path=path, before=before, after=after))
+        index.append(f'[{title} · Canvas]({quote(title)}.canvas)')
     return changes, index

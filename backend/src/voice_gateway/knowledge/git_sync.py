@@ -63,6 +63,8 @@ class GitSync:
         return result
 
     def _sync(self):
+        from .trails import MAPS
+        canvases = {'Затея/' + path for path in MAPS}
         tasks = []
         for path in self.queue.glob('*.json'):
             if path.is_symlink():
@@ -80,7 +82,7 @@ class GitSync:
         for relative, expected in files.items():
             parts = Path(relative).parts
             if (len(parts) < 2 or parts[0] != 'Затея' or '..' in parts or
-                    '.sync' in parts or not relative.endswith('.md')):
+                    '.sync' in parts or (not relative.endswith('.md') and relative not in canvases)):
                 raise ValueError('unmanaged path')
             path = self.vault
             for part in parts:

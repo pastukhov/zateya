@@ -177,7 +177,7 @@ def maintain(store, today, *, nightly=True, pairs=(), decisions=(), spans=None, 
         previous = {}
         for payload, in db.execute("SELECT payload FROM commits WHERE device=? AND status='done' ORDER BY rowid DESC", (DEVICE,)):
             for change in json.loads(payload):
-                if change['path'].endswith('.md'):
+                if change['path'].endswith(('.md', '.canvas')):
                     previous.setdefault(change['path'], change['after'])
         notes = _load(store)
         topics = {p for p in notes if p.startswith('wiki/concepts/')}
@@ -202,7 +202,7 @@ def maintain(store, today, *, nightly=True, pairs=(), decisions=(), spans=None, 
         changed = sum(bool(c) for c in changes)
         existing = store._read(ATLAS)
         if existing is None or ATLAS in previous:
-            pages, index = updates(store, previous, notes, pairs, spans or {}, decisions, reports or {})
+            pages, index = updates(store, previous, notes, pairs, spans or {}, decisions, reports or {}, today)
             changes.extend(pages)
             changes.append(_replace(ATLAS, existing, START, render(notes, today, pairs, decisions, index), previous))
         if nightly:

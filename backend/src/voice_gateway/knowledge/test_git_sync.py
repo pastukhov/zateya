@@ -161,3 +161,18 @@ def test_refresh_keeps_conflicting_local_and_remote_edits(repo, tmp_path):
     assert git(root, 'rev-parse', 'HEAD') == before
     assert (root / 'initial.md').read_text() == 'local'
     assert not git(root, 'ls-files', '-u')
+
+
+def test_only_managed_canvas(repo):
+    from backend.src.voice_gateway.knowledge.trails import MAPS
+    root, remote = repo
+    for name in [*MAPS, 'Обзор/Чужая.canvas']:
+        relative = 'Затея/' + name
+        page = root / relative
+        page.parent.mkdir(exist_ok=True, parents=True)
+        page.write_text('{"nodes":[],"edges":[]}')
+        queue = root/'Затея/.sync'
+        queue.mkdir(exist_ok=True)
+        (queue/'map.json').write_text(json.dumps(dict(created_ns=1, files={
+            relative: hashlib.sha256(page.read_bytes()).hexdigest()})))
+        assert GitSync(root).run_once()['status'] == ('synced' if name in MAPS else 'conflict')
