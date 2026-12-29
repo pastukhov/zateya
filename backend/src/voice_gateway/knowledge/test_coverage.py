@@ -86,3 +86,35 @@ def test_outside_index_preserves_manual_changes(tmp_path):
     store._write(path, b'mine')
     maintain(store, date.today(), pairs=[], spans=spans)
     assert store._read(path) == b'mine'
+
+
+def test_named_series_does_not_inherit_parent_plan():
+    notes = {'wiki/concepts/star.md': parse_note('star', b'# Star\nChosen plan')}
+    spans = {}
+    paths = []
+    for i in range(16):
+        path = f'ideas/{i}.md'
+        quote = f'Обзор острова Орион {i}.'
+        raw = f'---\ntitle: Каталог {i}\ntags: [каталог]\ncategory: wiki/concepts/star\n---\n{quote}'
+        notes[path] = parse_note(path, raw.encode())
+        spans[digest(raw.encode())] = [(raw.index(quote), len(quote), -1, 0)]
+        paths.append(path)
+    _, payload, refs = synthesis.inputs('каталог', paths, notes, spans)
+    assert set(refs) == set(paths) and payload['series']
+    data = dict(payload, sources=synthesis.quote_rows(payload))
+    data['sources'][1]['source'] = 1
+    item = dict(kind='summary', text='Обзор острова Орион.', refs=[1, 2])
+    assert not synthesis.topic_field('answer', item, data)['text']
+    assert synthesis.topic_field('summary', dict(item, refs=[1, 3]), data)['text']
+
+
+def test_semantic_window_keeps_lexical_passage(tmp_path):
+    from ..dialog_search import dialog_search
+    body = '# Орион\nНа прогулку стоит выделить три ночи. Помимо площади интересен канал.\n' + 'Лес. ' * 500
+    offset = len(body)
+    (tmp_path/'guide.md').write_text(body + 'Подпись к фото площади Орион.')
+    def semantic(query, samples):
+        return {p: (.81, offset) for p in samples}
+    pages = dialog_search(tmp_path, 'Сколько ночей стоит выделить на Орион и что помимо площади?',
+                          semantic=semantic)['retrieved_pages']
+    assert any('три ночи' in q['quote'] for q in pages[0]['quotes'])

@@ -343,7 +343,14 @@ class VaultRetrieval:
             sim, offset = similarities.get(path, (0, 0))
             if sim >= .42:
                 excerpt = text[offset:offset+1600]
-                windows.append((relevance(excerpt)+4, offset, excerpt))
+                vector_score = relevance(excerpt)+4
+                # A vector match can point at a caption. Keep the strongest
+                # lexical passage eligible alongside it within the same budget.
+                if refine:
+                    lexical_best = max(windows, key=lambda w: w[0], default=None)
+                    if lexical_best and 3 <= lexical_best[0] < vector_score:
+                        windows.append((vector_score, *lexical_best[1:]))
+                windows.append((vector_score, offset, excerpt))
             ranked=sorted(windows,key=lambda item:(-item[0],item[1]))
             best=ranked[0][0]
             chosen=[]
