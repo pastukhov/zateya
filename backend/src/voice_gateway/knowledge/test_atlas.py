@@ -22,7 +22,7 @@ def test_atlas(tmp_path):
     text = render(notes, today, pairs, [])
     assert '88%' in text and 'CoreS3' in text and 'example' in text
     assert '2025-W01' in text and '2026-12' in text and 'secret' not in text
-    assert 'old.md' in text.split('Вернуться')[1].split('##')[0]
+    assert 'old.md' in text.split('## Вернуться к идеям')[1].split('##')[0]
     pairs[0][1] = 'stale'
     assert '88%' not in render(notes, today, pairs, [])
     maintain(store, today)
@@ -64,3 +64,23 @@ def test_mentions_are_bounded():
     page = render(notes, date.today(), [], [])
     assert page.count('### Device') == 12
     assert page.count('](../ideas/') == 36
+
+
+def test_topic_navigation():
+    def note(title, **meta):
+        return dict(title=title, meta=meta, raw=b'a', plain_raw='', preview='')
+    topic = 'wiki/concepts/t.md'
+    notes = {topic: note('Тема'),
+             'ideas/a.md': note('Раньше', category=topic, created='2025-01-01'),
+             'ideas/b.md': note('Позже', topics=[topic, topic], category=topic,
+                                created='2026-01-01', supports='ideas/a.md')}
+    page = render(notes, date.today(), [], [])
+    assert '[[#По темам]]' in page and '[[#Дневник]]' in page
+    assert '[[#Люди]]' not in page
+    group = page.split('## По темам\n')[1].split('## ')[0]
+    assert '> [!abstract]- [Тема](../wiki/concepts/t.md) · 2' in group
+    assert group.index('Позже') < group.index('Раньше')
+    assert group.count('Позже') == 1 and 'тема, категория' in group
+    assert '→ подтверждает →' in page
+    del notes[topic]
+    assert 'По темам' not in render(notes, date.today(), [], [])
