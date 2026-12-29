@@ -22,8 +22,11 @@ def dump():
         return
     temporary = BACKUPS / ".partial"
     with admin() as db:
-        if not db.execute("SELECT pg_try_advisory_lock(92081)").fetchone()[0]:
-            raise RuntimeError("Backup already running")
+        db.execute("SET lock_timeout = '60s'")
+        db.execute("SELECT pg_advisory_lock(92081)")
+        db.execute("RESET lock_timeout")
+        if dest.exists():
+            return
         subprocess.run(["pg_dump", "-h", SOCKET, "-Fc", "-f", temporary, "zateya"], check=True)
         db.execute("DROP DATABASE IF EXISTS restore_check")
         db.execute("CREATE DATABASE restore_check TEMPLATE template0")
@@ -38,11 +41,11 @@ def dump():
                 restored.execute("SELECT '[1,2]'::vector <=> '[1,2]'::vector")
         finally:
             db.execute("DROP DATABASE restore_check")
-    with temporary.open("rb") as stream:
-        os.fsync(stream.fileno())
-    temporary.replace(dest)
-    for old in sorted(BACKUPS.glob("????-??-??.dump"))[:-7]:
-        old.unlink()
+        with temporary.open("rb") as stream:
+            os.fsync(stream.fileno())
+        temporary.replace(dest)
+        for old in sorted(BACKUPS.glob("????-??-??.dump"))[:-7]:
+            old.unlink()
     print("Restore verified", today, flush=True)
 
 
