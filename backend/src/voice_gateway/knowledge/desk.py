@@ -161,6 +161,30 @@ def merge_gaps(items):
     return lines
 
 
+def outside_topics(notes, groups, links, spans):
+    from .maintenance import _link, _targets
+    from .topic_pages import excerpt
+    concepts = {p for p in notes if p.startswith('wiki/concepts/')}
+    remaining = set(links).difference(*groups.values())
+    buckets = defaultdict(list)
+    for path in sorted(remaining):
+        note = notes[path]
+        if noise(note):
+            continue
+        parents = sorted(set(_targets(note['meta'], concepts)))
+        for parent in parents or ['']:
+            buckets[parent].append(path)
+    lines = []
+    for parent in sorted(buckets, key=lambda p: (not p, p)):
+        heading = _link(parent, notes[parent], ATLAS) if parent else 'Самостоятельные записи'
+        lines.extend(['', '## ' + heading, ''])
+        for path in buckets[parent]:
+            note = notes[path]
+            quote, _ = excerpt(note, spans, note['title'])
+            lines.extend(['- ' + links[path], '  ' + quote])
+    return lines
+
+
 def build(notes, groups, spans, reports, decisions):
     from .maintenance import _link
     from .topic_pages import ROOT
@@ -172,6 +196,7 @@ def build(notes, groups, spans, reports, decisions):
         pages['Постоянные вопросы'].append('Ответы обновляются при изменении выдержек. Даты — по исходным записям.')
         pages['Пробелы'].append('Вопросы для проверки по доступным материалам. Не каждый пробел требует действия.')
         pages['На чём остановились'].append('Предложения автоматически составлены по записям. Решения отмечены отдельно.')
+    pages['За пределами тем'] = outside_topics(notes, groups, links, spans)
     pages['Сущности'] = cards(notes, spans, links)
     pages['Итоги'] = diary(notes, links, spans, reports)
     for tag, members in sorted(groups.items()):

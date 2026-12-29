@@ -69,6 +69,18 @@ def discover(notes, pairs, spans):
         selected[tag] = paths
         if len(selected) == 16:
             break
+    # Keep recurring named series without admitting broad category tags.
+    for tag in ranking:
+        if len(groups[tag]) <= max(15, len(hashes) // 3):
+            break
+        title = re.compile(r'\b' + re.escape(tag) + r'\b', re.I)
+        series = {p for p in groups[tag] if title.search(notes[p]['title'])
+                  and tag in {t.casefold() for t in values(notes[p]['meta'], 'tags')}}
+        if (len(series) == len(groups[tag]) and len(series) <= 48
+                and not any(len(series & other) >= .8 * len(series | other) for other in selected.values())):
+            selected[tag] = series
+            if len(selected) >= 20:
+                break
     return selected
 
 

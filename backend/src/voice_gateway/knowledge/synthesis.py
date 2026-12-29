@@ -204,6 +204,17 @@ def periods(notes, spans, reports):
         level = parents
 
 
+FILL = """
+Дополняй только перечисленные в схеме поля. Предыдущий текст не прошёл проверку.
+Составь короткий ответ по цитатам с общим предметом. Не описывай статус самого
+замысла как подтверждение. Для идей и черновиков используй kind option, для
+старых вариантов archive. Назови предмет, назначение или различия вариантов
+словами источников. Не добавляй даты и числа без необходимости. Не приписывай
+предложениям статус решения. Если материала мало, оставь поле пустым.
+Для каждого тезиса выбери точные id, по возможности из двух разных source.
+При проверке сохрани эти ограничения. Не добавляй полей вне схемы."""
+
+
 def run(client, directory, texts, pairs, spans):
     from .full_audit import _write, _SECRET
     from .maintenance import parse_note
@@ -222,31 +233,48 @@ def run(client, directory, texts, pairs, spans):
     requests = 0
     def generate(key, payload, prompt, schema):
         nonlocal requests
+        topic = schema is SCHEMA
+        attempt = key
+        missing = []
+        if key in previous:
+            cached = reports[key] = previous[key]
+            if not topic:
+                return
+            missing = [k for k in ('answer', 'summary')
+                       if not cached[k]['text'] and not cached[k].get('supplemented')]
+            if not missing:
+                return
+            prompt += FILL
+            schema = dict(SCHEMA, required=missing, properties={k: CLAIM for k in missing})
+            attempt = digest((key + FILL + ','.join(missing)).encode())
+
         def check(value):
             validate(value, len(payload['sources']), schema['required'])
-            if schema is SCHEMA and any(item.get('kind') not in LABELS for item in value.values()):
+            if topic and any(item.get('kind') not in LABELS for item in value.values()):
                 raise ValueError('invalid status')
 
-        if key in previous:
-            reports[key] = previous[key]
-        elif key not in held and requests < 3 and not client.stop:
-            held.add(key)
+        if attempt not in held and requests < 3 and not client.stop:
+            held.add(attempt)
             _write(ledger, sorted(held))
             requests += 1
             try:
                 result = client.call('topic', 'gpt-5.4-mini', prompt, payload, schema, check)
                 check(result)
-                if schema is SCHEMA:
+                if topic:
                     result = client.call('verify-topic', 'gpt-5.4-mini', prompt + REVIEW,
                                          dict(payload, draft=result), schema, check)
                     check(result)
             except ValueError:
                 return
-            if schema is SCHEMA:
+            if topic:
                 result = {k: supported(v, payload['sources']) for k, v in result.items()}
+            if missing:
+                for item in result.values():
+                    item['supplemented'] = True
+                result = {**cached, **result}
             reports[key] = result
             _write(output, {**previous, **reports})
-            held.remove(key)
+            held.remove(attempt)
             _write(ledger, sorted(held))
 
     for tag, paths in discover(notes, pairs, spans).items():
