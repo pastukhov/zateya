@@ -234,6 +234,7 @@ def topic_field(field, item, payload):
 
 
 def run(client, directory, texts, pairs, spans):
+    from . import cross_topics
     from .full_audit import _write, _SECRET
     from .maintenance import parse_note
     notes = {}
@@ -251,6 +252,7 @@ def run(client, directory, texts, pairs, spans):
     requests = 0
     def generate(key, payload, prompt, schema):
         nonlocal requests
+        cross = schema is cross_topics.SCHEMA
         topic = schema is SCHEMA
         attempt = key
         missing = []
@@ -267,6 +269,8 @@ def run(client, directory, texts, pairs, spans):
             attempt = digest((key + FILL + ','.join(missing)).encode())
 
         def check(value):
+            if cross:
+                return cross_topics.validate(value)
             validate(value, len(payload['sources']), schema['required'])
             if topic and any(item.get('kind') not in LABELS for item in value.values()):
                 raise ValueError('invalid status')
@@ -278,8 +282,9 @@ def run(client, directory, texts, pairs, spans):
             try:
                 result = client.call('topic', 'gpt-5.4-mini', prompt, payload, schema, check)
                 check(result)
-                if topic:
-                    result = client.call('verify-topic', 'gpt-5.4-mini', prompt + REVIEW,
+                if topic or cross:
+                    review = cross_topics.REVIEW if cross else REVIEW
+                    result = client.call('verify-topic', 'gpt-5.4-mini', prompt + review,
                                          dict(payload, draft=result), schema, check)
                     check(result)
             except ValueError:
@@ -301,6 +306,9 @@ def run(client, directory, texts, pairs, spans):
             generate(key, dict(payload, sources=quote_rows(payload)), instructions(payload), SCHEMA)
     for _, key, payload, _ in periods(notes, spans, reports):
         generate(key, payload, PERIOD_PROMPT, PERIOD_SCHEMA)
+    key, payload, _ = cross_topics.inputs(notes, spans)
+    if key:
+        generate(key, payload, cross_topics.PROMPT, cross_topics.SCHEMA)
     if reports != previous:
         _write(output, reports)
     return len(reports)

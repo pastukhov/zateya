@@ -196,6 +196,8 @@ def build(notes, groups, spans, reports, decisions):
         pages['Постоянные вопросы'].append('Ответы обновляются при изменении выдержек. Даты — по исходным записям.')
         pages['Пробелы'].append('Вопросы для проверки по доступным материалам. Не каждый пробел требует действия.')
         pages['На чём остановились'].append('Предложения автоматически составлены по записям. Решения отмечены отдельно.')
+    from . import cross_topics
+    pages[cross_topics.TITLE] = cross_topics.render(notes, spans, reports)
     pages['За пределами тем'] = outside_topics(notes, groups, links, spans)
     pages['Сущности'] = cards(notes, spans, links)
     pages['Итоги'] = diary(notes, links, spans, reports)
