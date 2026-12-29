@@ -104,7 +104,7 @@ def test_worker_compose_is_isolated(tmp_path):
             assert (env.get(key) == password) == (env.get("ZATEYA_PG_ROLE") == role)
     assert not semantic.get("profiles")
     assert semantic["restart"] == "unless-stopped"
-    assert semantic["command"][2].endswith(".live_review")
+    assert semantic["command"][-1].endswith(".live_review")
     for service in (semantic, backend):
         assert any(v["target"] == "/data/review" and v["source"] == "review-exchange"
                    for v in service["volumes"])

@@ -168,7 +168,6 @@ def review_loop(key, stop, retry_failed=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lan-ip", help="Exclude this LAN address from the voice listener")
     parser.add_argument('--retry-failed', action='store_true', help='retry one interrupted document')
     args = parser.parse_args()
     key = os.environ.pop('ZATEYA_AUDIT_OPENAI_KEY', None)
@@ -176,12 +175,11 @@ def main():
         return review_loop(key, threading.Event(), True)
 
     import uvicorn
-    from .lan import internal_address
     from ..realtime_service import create_app
     from contextlib import nullcontext
     from ..tts.marin_socket import serve_speech
     with serve_speech(key) if key else nullcontext():
-        uvicorn.run(create_app(key, review_loop, live=True), host=internal_address(args.lan_ip), port=8091,
+        uvicorn.run(create_app(key, review_loop, live=True), host='0.0.0.0', port=8091,
                 access_log=False, proxy_headers=False, ws='websockets-sansio',
                 ws_max_size=4096, ws_per_message_deflate=False,
                 timeout_graceful_shutdown=5)
