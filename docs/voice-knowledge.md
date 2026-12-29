@@ -542,7 +542,7 @@ publish: false
 ```
 
 Указывайте существующие пути. Распознаются people, places, devices, projects,
-organizations и technologies. Повторяющиеся названия латиницей выводятся
+organizations и technologies. До 12 повторяющихся названий латиницей выводятся
 отдельно без предположений об их типе. Для связей используйте part_of,
 depends_on, extends, supersedes, supports и contradicts. В заметке решения
 укажите type со значением decision, дату, основание в первом абзаце и при

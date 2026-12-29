@@ -47,7 +47,7 @@ def refresh(vault, embed):
             "SELECT digest FROM search.embeddings WHERE model=%s", (VERSION,))}
     missing = [k for k in texts if k not in known]
     # Keep provider latency outside database transactions. One bounded batch per scan.
-    keys = missing[:96]
+    keys = missing[:16]
     if keys:
         vectors = embed([texts[k] for k in keys])
         with db.session() as conn:
@@ -61,11 +61,13 @@ def index_loop(vault, embed, stop):
     while not stop.is_set():
         try:
             pending = refresh(vault, embed)
-            if not pending:
-                share_neighbors()
         except Exception as error:
             log.warning("Passage indexing unavailable cause=%s", type(error).__name__)
             pending = 0
+        try:
+            share_neighbors()
+        except Exception as error:
+            log.warning("Atlas neighbors unavailable cause=%s", type(error).__name__)
         stop.wait(3 if pending else 60)
 
 
