@@ -141,7 +141,12 @@ def cycle(vault, state, key, *, transport=None, retry=False):
         questions = list(_questions(db, texts, aliases))
         exchange.offer(questions)
         from .topic_pages import evidence
-        _write(exchange.path.parent / "topic-spans.json", evidence(_prior(db, texts, aliases), texts))
+        spans = evidence(_prior(db, texts, aliases), texts)
+        _write(exchange.path.parent / "topic-spans.json", spans)
+        neighbors = exchange.path.parent / "neighbors.json"
+        if neighbors.is_file() and not retry and not changed:
+            from .synthesis import run
+            run(client, exchange.path.parent, texts, json.loads(neighbors.read_bytes()), spans)
         seen = dict(db.execute('SELECT path,status FROM live_seen'))
         counts = Counter(seen.values())
         return dict(documents=len(texts), seen=dict(counts), questions=len(questions),
