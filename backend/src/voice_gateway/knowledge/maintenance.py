@@ -12,13 +12,14 @@ import uuid
 
 import yaml
 
+from .atlas import ATLAS, START, END, render
 from .eligibility import ai_excluded
 from .review_page import PAGE, _text
 from .store import KnowledgeConflict, digest
 
 TOPIC = '<!-- site-private:start -->\n<!-- zateya:topic:start -->'
 NIGHT = '<!-- zateya:night:start -->'
-ENDS = {TOPIC: '<!-- zateya:topic:end -->\n<!-- site-private:end -->',
+ENDS = {START: END, TOPIC: '<!-- zateya:topic:end -->\n<!-- site-private:end -->',
         NIGHT: '<!-- zateya:night:end -->'}
 DEVICE = 'system:wiki-care'
 LOCAL = timezone(timedelta(hours=3))
@@ -58,6 +59,8 @@ def _replace(path, raw, start, block, previous):
         after = text.replace(old, block, 1)
     else:
         prefix = text if raw is not None else '---\nprivate: true\npublish: false\n---\n\n# Актуальные вопросы'
+        if start == START:
+            prefix = '---\nprivate: true\npublish: false\nai_review: false\n---\n\n# Карта знаний'
         after = prefix + '\n\n' + block + '\n'
     return dict(path=path, before=text if raw is not None else None, after=after)
 
@@ -67,7 +70,7 @@ def _load(store):
     from .retrieval import terms
     notes = {}
     total = 0
-    for folder in ('ideas', 'wiki/concepts'):
+    for folder in ('ideas', 'wiki/concepts', 'Материалы'):
         for file in sorted(store._path(folder).glob('*.md')):
             if file.name.startswith('.'):
                 continue
@@ -94,7 +97,7 @@ def _load(store):
             prose = [line.strip() for line in body.splitlines() if line.strip()
                      and not line.startswith(('#','>','[[')) and '[[' not in line and '://' not in line]
             plain = ' '.join(' '.join(prose).casefold().split())
-            notes[path] = dict(raw=raw, meta=meta, title=title, plain=plain,
+            notes[path] = dict(raw=raw, meta=meta, title=title, plain=plain, plain_raw=" ".join(prose),
                                preview=prose[0][:140] if prose else '',
                                words=set(terms(title + ' ' + plain)) - {'зате', 'провер', 'иде'})
     return notes
@@ -151,7 +154,7 @@ def _summary(notes, ideas, topics, members, today):
             common = words & notes[topic]['words']
             if len(common) >= 5 and len(common) / len(words) >= .45:
                 groups['Возможные связи'].append(_link(path, notes[path]) + ' → ' + _link(topic, notes[topic]))
-    lines = [NIGHT, '## Проверка базы знаний', '', f'Сводка за {today}. Срок проверки не означает, что сведения неверны.']
+    lines = [NIGHT, '## Проверка базы знаний', '[[Затея/Обзор/Карта знаний]]', '', f'Сводка за {today}. Срок проверки не означает, что сведения неверны.']
     if not groups:
         lines.extend(['', 'Дополнительных вопросов нет.'])
     for title, items in groups.items():
@@ -161,7 +164,7 @@ def _summary(notes, ideas, topics, members, today):
     return '\n'.join(lines)
 
 
-def maintain(store, today, *, nightly=True):
+def maintain(store, today, *, nightly=True, pairs=(), decisions=()):
     with store._locked() as db:
         store._recover(db)
         previous = {}
@@ -171,7 +174,7 @@ def maintain(store, today, *, nightly=True):
                     previous.setdefault(change['path'], change['after'])
         notes = _load(store)
         topics = {p for p in notes if p.startswith('wiki/concepts/')}
-        ideas = notes.keys() - topics
+        ideas = {p for p in notes if p.startswith('ideas/')}
         members = defaultdict(list)
         for path in sorted(ideas):
             for topic in set(_targets(notes[path]['meta'], topics)):
@@ -190,6 +193,9 @@ def maintain(store, today, *, nightly=True):
             block = topic_block(lines or ['Связанных идей пока нет.'])
             changes.append(_replace(path, raw, TOPIC, block, previous))
         changed = sum(bool(c) for c in changes)
+        existing = store._read(ATLAS)
+        if existing is None or ATLAS in previous:
+            changes.append(_replace(ATLAS, existing, START, render(notes, today, pairs, decisions), previous))
         if nightly:
             block = _summary(notes, ideas, topics, members, today)
             changes.append(_replace(PAGE, store._read(PAGE), NIGHT, block, previous))
@@ -208,9 +214,16 @@ def maintain(store, today, *, nightly=True):
 
 def scheduled(store, now=None):
     today = ((now or datetime.now(LOCAL)) - timedelta(hours=3)).date()
-    marker = store.state / 'wiki-night'
-    nightly = not marker.exists() or marker.read_text() != str(today)
-    result = maintain(store, today, nightly=nightly)
+    from .review_exchange import _root, Exchange
+    neighbors = _root() / 'neighbors.json'
+    ready = neighbors.is_file()
+    marker = store.state / 'atlas-night'
+    payload = neighbors.read_bytes() if ready else b'[]'
+    decisions = Exchange().rows() if Exchange.available() else []
+    stamp = str(today)
+    nightly = not marker.exists() or marker.read_text() != stamp
+    pairs = json.loads(payload)
+    result = maintain(store, today, nightly=nightly, pairs=pairs, decisions=decisions)
     if nightly:
-        marker.write_text(str(today))
+        marker.write_text(stamp)
     return result
