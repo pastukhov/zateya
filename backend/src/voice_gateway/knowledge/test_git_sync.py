@@ -30,13 +30,13 @@ def repo(tmp_path):
     return root, remote
 
 
-def enqueue(root, ident='1', content='idea', order=1):
-    page = root / 'Затея/ideas/idea.md';page.parent.mkdir(parents=True, exist_ok=True)
+def enqueue(root, ident='1', content='idea', order=1, relative='Затея/ideas/idea.md'):
+    page = root / relative;page.parent.mkdir(parents=True, exist_ok=True)
     page.write_text(content)
     queue = root/'Затея/.sync';queue.mkdir(exist_ok=True)
     task = queue/f'{ident}.json'
     task.write_text(json.dumps(dict(id=ident, created_ns=order, files={
-        'Затея/ideas/idea.md': hashlib.sha256(content.encode()).hexdigest()})))
+        relative: hashlib.sha256(content.encode()).hexdigest()})))
     return task
 
 
@@ -342,3 +342,93 @@ def test_pr_mode_restarts_after_delivery_ack_before_refresh(repo, tmp_path, monk
     assert not task.exists()  # delivery was already proven by main ancestry
     assert GitSync(root, pr_mode=True).run_once()['status'] == 'updated'
     assert not (root / 'Затея/ideas/idea.md').exists()
+
+
+@pytest.mark.parametrize('pr_mode', [False, True])
+def test_sync_refuses_unrelated_commit_even_if_reverted(repo, pr_mode):
+    root, remote = repo
+    main = git(remote, 'rev-parse', 'main')
+    (root / 'personal.md').write_text('private draft')
+    git(root, 'add', '--', 'personal.md')
+    git(root, 'commit', '-m', 'private draft')
+    git(root, 'revert', '--no-edit', 'HEAD')
+    assert not git(root, 'diff', '--name-only', main, 'HEAD')
+    task = enqueue(root)
+
+    assert GitSync(root, pr_mode=pr_mode).run_once()['status'] == 'conflict'
+    assert task.exists()
+    assert git(remote, 'rev-parse', 'main') == main
+    assert not git(remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/sync')
+
+
+def test_pr_mode_refuses_unpublished_same_page_history_when_new_task_matches_tip(repo):
+    root, remote = repo
+    first = enqueue(root)
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'pending'
+    proposal = git(remote, 'rev-parse', 'sync/zateya')
+    (root / 'Затея/ideas/idea.md').write_text('unpublished draft')
+    git(root, 'add', '--', 'Затея/ideas/idea.md')
+    git(root, 'commit', '-m', 'private draft')
+    second = enqueue(root, 'second', 'new publication', 2)
+
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'conflict'
+    assert first.exists()
+    assert second.exists()
+    assert git(remote, 'rev-parse', 'sync/zateya') == proposal
+
+
+def test_pr_mode_refuses_merge_that_hides_a_private_branch(repo):
+    root, remote = repo
+    git(root, 'checkout', '-b', 'private')
+    (root / 'personal.md').write_text('private draft')
+    git(root, 'add', '--', 'personal.md')
+    git(root, 'commit', '-m', 'private draft')
+    git(root, 'checkout', 'main')
+    git(root, 'merge', '--no-ff', '-s', 'ours', 'private')
+    task = enqueue(root)
+    assert not git(root, 'diff', '--name-only', 'origin/main', 'HEAD')
+
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'conflict'
+    assert task.exists()
+    assert not git(remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/sync')
+
+
+def test_pr_mode_selects_literal_path_and_keeps_multiple_pending_tasks(repo):
+    root, remote = repo
+    literal = 'Затея/ideas/draft[1].md'
+    matching = 'Затея/ideas/draft1.md'
+    (root / 'Затея/ideas').mkdir(parents=True)
+    (root / matching).write_text('private draft')
+    git(root, 'add', '--', matching)
+    first = enqueue(root, relative=literal)
+    sync = GitSync(root, pr_mode=True)
+    original = sync.run_once()
+    assert original['status'] == 'pending'
+    assert git(root, 'diff', '--cached', '--name-only') == matching
+    assert git(remote, '-c', 'core.quotepath=false', 'diff', '--name-only',
+               'main', 'sync/zateya') == literal
+    second = enqueue(root, 'second', 'updated publication', 2, relative=literal)
+    third = enqueue(root, 'third', 'another publication', 3)
+
+    result = GitSync(root, pr_mode=True).run_once()
+
+    assert result['status'] == 'pending'
+    assert result['updates'] == 3
+    assert all(task.exists() for task in (first, second, third))
+    assert git(root, 'diff', '--cached', '--name-only') == matching
+    assert git(remote, 'show', f'sync/zateya:{literal}') == 'updated publication'
+    changed = git(remote, '-c', 'core.quotepath=false', 'diff', '--name-only',
+                  'main', 'sync/zateya')
+    assert set(changed.splitlines()) == {
+        literal, 'Затея/ideas/idea.md',
+    }
+    main = git(remote, 'rev-parse', 'main')
+    git(remote, 'update-ref', 'refs/heads/main', original['commit'], main)
+    result = GitSync(root, pr_mode=True).run_once()
+    assert result['status'] == 'pending'
+    assert result['updates'] == 2
+    assert not first.exists()
+    assert second.exists() and third.exists()
+    git(remote, 'update-ref', 'refs/heads/main', result['commit'], original['commit'])
+    assert GitSync(root, pr_mode=True).run_once()['status'] == 'synced'
+    assert not second.exists() and not third.exists()

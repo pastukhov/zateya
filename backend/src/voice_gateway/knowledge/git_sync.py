@@ -36,7 +36,8 @@ class GitSync:
             'GIT_SSH_COMMAND': os.environ.get('GIT_SSH_COMMAND') or
                 'ssh -o BatchMode=yes -o ConnectTimeout=10',
         })
-        return subprocess.run(['git', '-C', str(self.vault), *args], env=env,
+        return subprocess.run(['git', '--literal-pathspecs', '--no-replace-objects',
+                               '-C', str(self.vault), *args], env=env,
                               text=text, capture_output=True, timeout=30, check=check)
 
     def run_once(self):
@@ -99,8 +100,44 @@ class GitSync:
             Path(temporary).unlink(missing_ok=True)
 
     def _main_revision(self):
-        self._git('fetch', 'origin', 'refs/heads/main')
+        return self._remote_revision('main')
+
+    def _remote_revision(self, branch):
+        self._git('fetch', 'origin', f'refs/heads/{branch}')
         return self._git('rev-parse', 'FETCH_HEAD').stdout.strip()
+
+    def _validate_publication_history(self, head, remote, digests):
+        # A tip diff would miss private content committed and later reverted.
+        revisions = self._git('rev-list', '--parents', head, f'^{remote}').stdout
+        for line in revisions.splitlines():
+            commit, *parents = line.split()
+            if len(parents) == 2:
+                # Remote history may add arbitrary pages. A local merge may
+                # only incorporate a trusted remote revision without edits.
+                if self._git('merge-base', '--is-ancestor', parents[1], remote,
+                             check=False).returncode != 0:
+                    raise ValueError('unexpected merge parent')
+                merged = self._git('merge-tree', '--write-tree', *parents, check=False)
+                tree = self._git('rev-parse', f'{commit}^{{tree}}').stdout.strip()
+                if merged.returncode != 0 or merged.stdout.strip() != tree:
+                    raise ValueError('unexpected merge contents')
+                continue
+            if len(parents) != 1:
+                raise ValueError('unexpected local root or merge')
+            diff = self._git('diff-tree', '--no-commit-id', '--no-renames', '--no-abbrev',
+                             '--ignore-submodules=none', '--raw', '-r', '-z', parents[0], commit,
+                             text=False).stdout
+            if not diff:
+                raise ValueError('unexpected empty local commit')
+            fields = iter(diff[:-1].split(b'\0'))
+            for metadata, raw_path in zip(fields, fields, strict=True):
+                relative = os.fsdecode(raw_path)
+                _, mode, _, blob, _ = metadata.split()
+                if mode != b'100644' or relative not in digests:
+                    raise ValueError('unpublished path in local history')
+                content = self._git('cat-file', 'blob', blob.decode(), text=False).stdout
+                if hashlib.sha256(content).hexdigest() not in digests[relative]:
+                    raise ValueError('unpublished page in local history')
 
     def _ack_delivered(self, tasks, receipts):
         # A receipt is written before pushing its exact proposal. Main history,
@@ -150,21 +187,24 @@ class GitSync:
         # Later publications supersede earlier hashes of the same page.
         files = {}
         identities = {}
+        digests = {}
         for created, task_path, task in sorted(tasks):
-            files.update(task['files'])
             for relative, digest in task['files'].items():
+                parts = Path(relative).parts
+                if (relative != Path(relative).as_posix() or '\0' in relative or
+                        len(parts) < 2 or parts[0] != 'Затея' or '..' in parts or
+                        '.sync' in parts or not relative.endswith('.md')):
+                    raise ValueError('unmanaged path')
+                files[relative] = digest
                 identities[relative] = [task_path.name, created, digest]
+                digests.setdefault(relative, set()).add(digest)
         proposal = state['paths']
         materialized = {}
         if not files:
             raise ValueError('empty publication')
         for relative, expected in files.items():
-            parts = Path(relative).parts
-            if (len(parts) < 2 or parts[0] != 'Затея' or '..' in parts or
-                    '.sync' in parts or not relative.endswith('.md')):
-                raise ValueError('unmanaged path')
             path = self.vault
-            for part in parts:
+            for part in Path(relative).parts:
                 path = path / part
                 if path.is_symlink():
                     raise ValueError('symlink page')
@@ -188,9 +228,16 @@ class GitSync:
             # --only commits these working-tree paths while retaining other staged files.
             self._git('add', '--', *paths)
             self._git('commit', '--only', '-m', f'voice: publish {len(tasks)} Obsidian update(s)', '--', *paths)
+        base = self._git('rev-parse', 'HEAD').stdout.strip()
+        if remote is None:
+            remote = self._remote_revision(branch)
+        self._validate_publication_history(base, remote, digests)
+        for relative, actual in materialized.items():
+            content = self._git('show', f'{base}:{relative}', text=False, check=False)
+            if content.returncode != 0 or hashlib.sha256(content.stdout).hexdigest() != actual:
+                raise ValueError('queued page differs from commit')
         before_merge = None
         if self.pr_mode:
-            base = self._git('rev-parse', 'HEAD').stdout.strip()
             records = {relative: {'task': identities[relative], 'base': base,
                                   'digests': [materialized[relative]]}
                        for relative in paths}
@@ -216,6 +263,8 @@ class GitSync:
 
         self._refresh(before_merge=before_merge, remote=remote)
         revision = self._git('rev-parse', 'HEAD').stdout.strip()
+        if revision != base:
+            self._validate_publication_history(revision, remote, digests)
         if self.pr_mode:
             # Keep existing exact delivery receipts for unacknowledged tasks;
             # record newer identities before pushing, even if the push fails.
@@ -224,13 +273,12 @@ class GitSync:
             self._save_proposal_state(state)
             # Keep the outbox until the checked PR is merged into main.
             # The merge must preserve ancestry; do not squash this branch.
-            remote = self._git('rev-parse', 'FETCH_HEAD').stdout.strip()
             if self._git('merge-base', '--is-ancestor', revision, remote,
                          check=False).returncode != 0:
-                self._git('push', 'origin', 'HEAD:refs/heads/sync/zateya')
+                self._git('push', '--no-follow-tags', 'origin', f'{revision}:refs/heads/sync/zateya')
                 return {'status': 'pending', 'commit': revision, 'updates': len(tasks)}
         else:
-            self._git('push', 'origin', f'HEAD:refs/heads/{branch}')
+            self._git('push', '--no-follow-tags', 'origin', f'{revision}:refs/heads/{branch}')
         for _, path, _ in sorted(tasks):
             path.unlink()
         if self.pr_mode:
@@ -244,8 +292,7 @@ class GitSync:
         if self._git('ls-files', '-u').stdout:
             raise ValueError('unmerged index')
         if remote is None:
-            self._git('fetch', 'origin', f'refs/heads/{branch}')
-            remote = self._git('rev-parse', 'FETCH_HEAD').stdout.strip()
+            remote = self._remote_revision(branch)
         head = self._git('rev-parse', 'HEAD').stdout.strip()
         if remote == head or self._git('merge-base', '--is-ancestor', remote, head, check=False).returncode == 0:
             return {'status': 'idle'}
