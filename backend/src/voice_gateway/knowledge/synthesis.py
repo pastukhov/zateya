@@ -284,9 +284,12 @@ def run(client, directory, texts, pairs, spans):
                 check(result)
                 if topic or cross:
                     review = cross_topics.REVIEW if cross else REVIEW
+                    draft = result
                     result = client.call('verify-topic', 'gpt-5.4-mini', prompt + review,
-                                         dict(payload, draft=result), schema, check)
+                                         dict(payload, draft=draft), cross_topics.VERIFIED if cross else schema, check)
                     check(result)
+                    if cross:
+                        result = cross_topics.reviewed(draft, result)
             except ValueError:
                 return
             if topic:
