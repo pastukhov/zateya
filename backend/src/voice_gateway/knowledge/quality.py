@@ -60,7 +60,7 @@ def check_statement(text, kind, sources):
     if not related(sources):
         return False
     positive = r'(?i)\b(?:подтвержд[её]н\w*|забронирован\w*|утвержд[её]н\w*|оплачен\w*)\b'
-    negative = r'(?i)\bне\s+(?:(?:был[аио]?|были|будет|быть|ещё|еще)\s+)*(?:подтвержд|заброни|оплачен|утвержд|оформлен|принят|выбра|найден)\w*'
+    negative = r'(?i)\bне\s+(?:(?:был[аио]?|были|будет|быть|ещё|еще)\s+)*(?:подтвержд|заброни|оплачен|утвержд|оформлен|принят|решил|решен|решён|выбра|найден)\w*'
     assertion = re.sub(negative, '', text)
     if kind == 'question' and text.rstrip().endswith('?'):
         assertion = re.sub(positive + r'\s+ли\b', '', assertion)
@@ -70,13 +70,22 @@ def check_statement(text, kind, sources):
         trusted = [r for r in sources if r.get('status') in ('confirmed', 'primary', 'decision', 'concept')]
         core = {t for t in terms(text) if len(t) >= 3 and not re.match(
             'подтвержд|заброни|оплачен|утвержд|решени|принят|январ|феврал|март|апрел|мая|июн|июл|август|сентябр|октябр|ноябр|декабр', t)}
-        evidence = [row for row in trusted if core.intersection(terms(row['excerpts'][0]))
-                   and not re.search(negative + r'|пока не', row['excerpts'][0])
-                   and (row.get('status') in ('confirmed', 'decision')
-                        or re.match(r'(?i)^(подтвержд[её]нные|утвержд[её]нный|принятое решение)\b',
-                                    row.get('heading', ''))
-                        or re.search(positive + r'|принято решение|оформлен|по .*подтверждениям', row['excerpts'][0]))
-                   ]
+
+        def supports(row):
+            quote = row['excerpts'][0]
+            if not core.intersection(terms(quote)) or re.search(negative + r'|пока не', quote):
+                return False
+            heading = row.get('heading', '')
+            if kind == 'decision' and not re.search(positive, assertion):
+                if (row.get('status') == 'decision'
+                        or re.match(r'(?i)^(принятое|актуальное) решение\b', heading)
+                        or re.search(r'(?i)\b(решил[аи]?|решено|выбрал[аи]?|принято решение|принял[аи]? решение)\b', quote)):
+                    return True
+            return (row.get('status') == 'confirmed'
+                    or re.match(r'(?i)^(подтвержд[её]нные|утвержд[её]нный)\b', heading)
+                    or re.search(positive + r'|оформлен|по .*подтверждениям', quote))
+
+        evidence = [row for row in trusted if supports(row)]
         if not related(evidence):
             return False
     if kind in ('confirmed', 'decision') and any(

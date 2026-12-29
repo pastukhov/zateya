@@ -176,3 +176,12 @@ def test_subject_before_timetable(tmp_path):
         (tmp_path/f'other{i}.md').write_text(f'# Перелёты {i}\nОбратный вылет из Осло 15 марта, 17:20.')
     pages = dialog_search(tmp_path, 'Когда обратный вылет из Лимы?')['retrieved_pages']
     assert 'Лимы' in pages[0]['content']
+
+
+def test_author_choice_is_not_a_booking():
+    from .quality import check_statement
+    claim = 'Решили использовать плату Орион версии Б.'
+    source = dict(status='primary', heading='Основной вариант', excerpts=[claim])
+    assert check_statement(claim, 'decision', [source])
+    assert not check_statement('Плата Орион оплачена.', 'confirmed', [source])
+    assert not check_statement(claim, 'decision', [dict(source, excerpts=['Не решили использовать плату Орион.'])])
