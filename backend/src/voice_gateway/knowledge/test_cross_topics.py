@@ -23,7 +23,7 @@ def sample(tmp_path):
 
 
 def item(a, b):
-    return dict(left=a, right=b, idea='Перенести сигнал таймера между устройствами.',
+    return dict(left=a, right=b, against='Сигнал не слышен.', idea='Перенести сигнал таймера между устройствами.',
                 limit='Устройства различаются.', trial='Сравнить сигнал на стенде.')
 
 
@@ -49,6 +49,7 @@ def test_cache_and_ownership(tmp_path):
     path = 'Обзор/Между темами.md'
     maintain(store, date.today(), pairs=[], spans=spans, reports=reports)
     assert 'Сравнить' in store._read(path).decode()
+    assert 'Сигнал не слышен' in store._read(path).decode()
     store._write(path, b'mine')
     maintain(store, date.today(), pairs=[], spans=spans, reports={})
     assert store._read(path) == b'mine'
@@ -84,3 +85,11 @@ def test_quotes_have_opaque_source_ids(tmp_path):
     assert len(ids) == 4 and len(set(ids)) == 3
     assert len({i for i, p in zip(ids, paths) if p == path}) == 1
     assert all(type(i) is int for i in ids)
+
+
+def test_review_requires_a_counterexample_and_original_pair():
+    draft = dict(links=[item(1, 2)])
+    good = dict(item(1, 2), against='Критерий одинаков для обоих вариантов.')
+    reviewed = dict(links=[good, dict(good, against=''), dict(good, left=3),
+                           dict(good, trial='Найти 30 повторов.')])
+    assert cross.reviewed(draft, reviewed)['links'] == [good]

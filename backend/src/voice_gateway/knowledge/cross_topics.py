@@ -2,6 +2,7 @@
 from collections import defaultdict
 from itertools import zip_longest
 import json
+import re
 
 from .quality import noise
 from .review_page import _text
@@ -21,12 +22,38 @@ idea — одна конкретная гипотеза, понятная без
 REVIEW = """
 Проверь draft по исходным цитатам. Сохрани только пары, где обе цитаты прямо
 поддерживают сопоставление и опыт проверяет именно предложенную гипотезу.
-Убери натянутые аналогии, повторы, предположения о пользователе и опасные действия."""
+Убери натянутые аналогии, повторы, предположения о пользователе и опасные действия.
+Отредактируй каждую пригодную пару, оставь её id. Не объявляй пожелание доказанным
+фактом. Сформулируй idea как проверяемое предположение «Если …, то …».
+В trial предложи сравнить два способа на одном примере, меняя лишь один фактор.
+Только мысленный или локальный опыт на имеющемся материале, без покупок и изменений
+рабочих систем. Не вводи цифр, произвольных порогов и сроков. В поле against укажи
+конкретное наблюдение, при котором от гипотезы стоит отказаться. Пиши естественно
+по-русски, без вводных меток, до 320 символов на поле."""
 LINK = dict(type='object', additionalProperties=False, required=['left', 'right', *FIELDS],
             properties=dict(left=dict(type='integer'), right=dict(type='integer'),
                             **{f: dict(type='string') for f in FIELDS}))
 SCHEMA = dict(type='object', additionalProperties=False, required=['links'],
               properties=dict(links=dict(type='array', items=LINK)))
+
+
+VERIFIED_LINK = dict(LINK, required=[*LINK['required'], 'against'],
+                     properties=dict(LINK['properties'], against=dict(type='string')))
+VERIFIED = dict(SCHEMA, properties=dict(links=dict(type='array', items=VERIFIED_LINK)))
+
+
+def reviewed(draft, result):
+    from .full_audit import _SECRET
+    pairs = {frozenset((l['left'], l['right'])) for l in draft['links']}
+    links = []
+    for link in result['links']:
+        against = link.get('against')
+        if (frozenset((link['left'], link['right'])) in pairs
+                and isinstance(against, str) and against.strip() and len(against) <= 320
+                and not _SECRET.search(against)
+                and not re.search(r'\b\d+\b', link['trial'] + ' ' + against)):
+            links.append(link)
+    return dict(links=links)
 
 
 def inputs(notes, spans):
@@ -108,7 +135,8 @@ def render(notes, spans, reports):
         for i in (a, b):
             lines.append('- ' + _link(paths[i], notes[paths[i]], ATLAS) + ' · «' + _text(rows[i]['quote']) + '»')
         lines.extend(['', '**Ограничение** · ' + _text(link['limit']),
-                      '', '**Как проверить** · ' + _text(link['trial'])])
+                      '', '**Как проверить** · ' + _text(link['trial']),
+                      '', '**Что опровергнет гипотезу** · ' + _text(link['against'])])
         if len(pairs) == 5:
             break
     return lines
