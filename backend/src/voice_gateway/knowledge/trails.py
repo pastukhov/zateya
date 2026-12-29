@@ -6,6 +6,7 @@ import re
 from .atlas import created, values
 from .eligibility import ai_excluded
 from .review_page import _text
+from .quality import noise
 from .store import digest
 
 MAPS = ('Обзор/Связи тем.canvas', 'Обзор/Общие источники.canvas')
@@ -23,7 +24,7 @@ def verified_paths(row, notes):
 
 def revisit(notes, links, pairs, today, decisions):
     dates = {p: created(n['meta']) for p, n in notes.items()}
-    old = sorted(p for p, d in dates.items() if p.startswith('ideas/') and d
+    old = sorted(p for p, d in dates.items() if not noise(notes[p]) and p.startswith('ideas/') and d
                  and (today-d).days >= 60 and notes[p]['meta'].get('status') not in ('done', 'archived'))
     fresh = {}
     for a, va, b, vb, score in pairs:
@@ -31,7 +32,7 @@ def revisit(notes, links, pairs, today, decisions):
                 or digest(notes[b]['raw']) != vb):
             continue
         for p, q in ((a, b), (b, a)):
-            if p in old and dates[q] and 0 <= (today-dates[q]).days <= 30:
+            if p in old and not noise(notes[q]) and dates[q] and 0 <= (today-dates[q]).days <= 30:
                 fresh[p] = max(fresh.get(p, (0, '')), (score, q))
     ranked = sorted(fresh, key=lambda p: fresh[p], reverse=True)[:3]
     pending = {}

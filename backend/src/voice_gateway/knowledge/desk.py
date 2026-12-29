@@ -5,6 +5,7 @@ import re
 
 from .atlas import ATLAS, created, values, ENTITIES
 from .review_page import _text, LABELS
+from .quality import LABELS as KINDS, gap_key, noise, period_supported
 from .store import digest
 from .synthesis import inputs, periods, question, validate
 
@@ -16,15 +17,35 @@ def cited(report, key, links):
     if not item['text']:
         return ''
     refs = ' · '.join(links[i-1] for i in dict.fromkeys(item['refs']))
-    return _text(item['text']) + ' — ' + refs
+    if not item.get('proof'):
+        return _text(item['text']) + ' — ' + refs
+    label = KINDS[item['kind']]
+    lines = [f"**{label}** · " + _text(item['text']), '', '> [!quote]- Основания']
+    for i, excerpt_text in zip(item['refs'], item['proof'], strict=True):
+        lines.append('> - ' + links[i-1] + ' · «' + _text(excerpt_text) + '»')
+    return '\n'.join(lines)
 
 
 def cards(notes, spans, links):
     names = defaultdict(dict)
+    explicit = set()
     for p in sorted(links):
         n = notes[p]
+        if noise(n):
+            continue
+        for name in re.findall(r'\b[A-Z][A-Za-z0-9]{2,30}\b', n['title'] + ' ' + n['plain_raw'][:12000]):
+            if name in ('URL', 'PDF', 'HTML', 'EPUB', 'USD', 'EUR'):
+                continue
+            if (name in n['title'] or name.isupper() or any(c.isdigit() for c in name)
+                    or any(c.isupper() for c in name[1:]) or name.casefold() in values(n['meta'], 'tags')):
+                if name in n['title'] or name.isupper() or name.casefold() in values(n['meta'], 'tags'):
+                    explicit.add(name)
+                pos = n['plain_raw'].find(name)
+                sample = n['plain_raw'][max(0, pos-65):pos+95] if pos >= 0 else n['preview']
+                names[name].setdefault(p, sample)
         for field in ENTITIES:
             for name in values(n['meta'], field):
+                explicit.add(name)
                 names[name][p] = n['preview']
         raw = n['raw'].decode()
         for start, size, offset, length in spans.get(digest(n['raw']), ()):
@@ -38,11 +59,15 @@ def cards(notes, spans, links):
             names[name].setdefault(p, text)
     lines = []
     uncovered = set(links)
-    pending = {name for name, entries in names.items() if len(entries) >= 2}
-    for _ in range(min(24, len(pending))):
+    pending = {name for name, entries in names.items() if len(entries) >= 2 or name in explicit}
+    ranking = []
+    while pending and len(ranking) < 96:
         name = min(pending, key=lambda x: (-len(uncovered.intersection(names[x])), -len(names[x]), x))
         pending.remove(name)
         uncovered.difference_update(names[name])
+        ranking.append(name)
+    from .quality import balanced
+    for name in balanced(ranking, names, notes)[:24]:
         entries = names[name]
         ordered = sorted(entries, key=lambda p: (created(notes[p]['meta']) or date.min, p), reverse=True)
         lines.extend(['', f'## {_text(name)} · {len(entries)}', ''])
@@ -56,14 +81,16 @@ def cards(notes, spans, links):
 def diary(notes, links, spans, reports):
     from .topic_pages import excerpt
     summaries = {}
-    for period, key, _, refs in periods(notes, spans, reports):
+    for period, key, payload, refs in periods(notes, spans, reports):
         if key in reports:
+            if len(period) == 1 and not period_supported(reports[key]['summary']['text'], payload['coverage']):
+                continue
             sources = [', '.join(links[p] for p in paths) for paths in refs]
             summaries[period] = cited(reports[key], 'summary', sources)
     calendar = defaultdict(list)
     for p in sorted(links):
         day = created(notes[p]['meta'])
-        if day:
+        if day and not noise(notes[p]):
             calendar[(str(day.year), day.strftime('%Y-%m'), day.strftime('%G-W%V'))].append(p)
 
     def highlights(paths, limit):
@@ -99,7 +126,8 @@ def diary(notes, links, spans, reports):
              'Итог месяца выбран из недель, года — из месяцев.']
     for year in sorted(years, reverse=True):
         selected = highlights(years[year], 3)
-        lines.extend(['', '## ' + year, '', summaries.get((year,)) or '\n'.join(map(line, selected))])
+        days = [created(notes[p]['meta']) for k, paths in calendar.items() if k[0] == year for p in paths]
+        lines.extend(['', '## ' + year, '', f'Охват записей · {min(days)} — {max(days)}', '', summaries.get((year,)) or '\n'.join(map(line, selected))])
         for k in sorted(months, reverse=True):
             if k[0] == year:
                 lines.extend(['', *months[k]])
@@ -109,11 +137,27 @@ def diary(notes, links, spans, reports):
     return lines
 
 
+def merge_gaps(items):
+    groups = {}
+    for tag, text, refs in items:
+        key = gap_key(text)
+        topics, sources, wording = groups.setdefault(key, ([], [], text))
+        if tag not in topics:
+            topics.append(tag)
+        sources.extend(link for link in refs if link not in sources)
+    lines = []
+    for topics, sources, text in groups.values():
+        lines.extend(['', '## ' + ' · '.join(map(_text, topics)), '',
+                      _text(text) + ' — ' + ' · '.join(sources)])
+    return lines
+
+
 def build(notes, groups, spans, reports, decisions):
     from .maintenance import _link
     from .topic_pages import ROOT
     links = {p: _link(p, n, ATLAS) for p, n in notes.items() if p.startswith('ideas/')}
     articles = {}
+    gaps = []
     pages = {name: [] for name in TITLES}
     if groups:
         pages['Постоянные вопросы'].append('Ответы обновляются при изменении выдержек. Даты — по исходным записям.')
@@ -141,7 +185,8 @@ def build(notes, groups, spans, reports, decisions):
                 questions.extend(['', f'По записям до {dates[-1]}.'])
             if report['gap']['text']:
                 resume.extend(['**Уточнить** · ' + cited(report, 'gap', refs), ''])
-                pages['Пробелы'].extend([*heading, cited(report, 'gap', refs)])
+                item = report['gap']
+                gaps.append((tag, item['text'], [refs[i-1] for i in item['refs']]))
             for label, field in [('Состояние', 'state'), ('Предложение', 'next_step')]:
                 if report[field]['text']:
                     resume.extend([f'**{label}** · ' + cited(report, field, refs), ''])
@@ -152,7 +197,7 @@ def build(notes, groups, spans, reports, decisions):
             if meta.get('type') == 'decision':
                 resume.append('- Решение · ' + links[p])
                 if not meta.get('reason') and not meta.get('sources'):
-                    pages['Пробелы'].extend([*heading, 'Проверить основание решения · ' + links[p]])
+                    gaps.append((tag, 'Проверить основание решения ' + notes[p]['title'], [links[p]]))
         for row in decisions:
             citations = row['citations']
             related = [c['path'].removeprefix('Затея/') for c in citations]
@@ -162,8 +207,9 @@ def build(notes, groups, spans, reports, decisions):
                 continue
             evidence = ' · '.join(links[p] for p in related)
             if row['status'] == 'open':
-                pages['Пробелы'].extend([*heading, _text(row['question']) + ' · ' + evidence])
+                gaps.append((tag, row['question'], [links[p] for p in related]))
             elif row['status'] in LABELS:
                 resume.append('- ' + LABELS[row['status']] + ' · ' + _text(row.get('reason') or row['question'])
                               + ' · ' + evidence)
+    pages['Пробелы'].extend(merge_gaps(gaps))
     return articles, pages

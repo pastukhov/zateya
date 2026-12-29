@@ -281,6 +281,37 @@ class VaultRetrieval:
             ):
                 score += min(votes[path], 4) * 3
             by_path[path]=(max(record[0],score),*record[1:])
+        from .quality import expansion
+        extra, pattern = expansion(question) if refine else ('', '')
+        years = set(re.findall(r'\b(?:в|на|за)\s+((?:19|20)\d{2})\b(?=\s*(?:год|г\.|[?!]|$))', question, re.I)) if refine else set()
+        if years:
+            by_path = {p: row for p, row in by_path.items()
+                       if years.intersection(re.findall(r'\b(?:19|20)\d{2}\b', row[3]+' '+row[4]))}
+        # Retry weak factual matches on the same permitted snapshot. Expanded
+        # words never qualify a new document without the original anchors.
+        if pattern:
+            intent = re.compile(pattern)
+            extra_terms = set(terms(extra))
+            leader = max(by_path, key=lambda p: by_path[p][0], default=None)
+            retry = (not leader or not intent.search(by_path[leader][4])
+                     or not extra_terms.intersection(headlines[leader]))
+            if retry:
+                wanted.update(extra_terms)
+            subjects = set()
+            if 'перелеты' in extra:
+                subjects = set(terms(question)) - set(terms(
+                    'когда обратный вылет прилёт перелёт вылетаем прилетаем обратно время дата рейс во сколько'))
+                subjects = {t for t in subjects if any(t in headlines[p] or t in bodies[p] for p in by_path)}
+            for path, row in list(by_path.items()):
+                if subjects and not subjects.intersection(headlines[path] | bodies[path]):
+                    continue
+                if intent.search(row[4]):
+                    boost = 20 + 16 * len(extra_terms & headlines[path])
+                    if 'перелеты' in extra and re.search(r'(?i)перел[её]т|рейс|авиабилет', row[3]):
+                        boost += 40
+                    if statuses.get(path) == 'active':
+                        boost += 15
+                    by_path[path] = (row[0]+boost, *row[1:])
         candidates=list(by_path.values())
         pages=[];budget=self.max_context_chars;quote_budget=6000
         ranked_pages=sorted(candidates,key=lambda p:(-p[0],p[2]))
@@ -292,6 +323,10 @@ class VaultRetrieval:
                 truncated=True;break
             def relevance(passage):
                 score=len(wanted & set(terms(passage)))
+                if pattern:
+                    score += 12 * min(3, len(intent.findall(passage)))
+                    if 'перелеты' in extra and '|' in passage and intent.search(passage):
+                        score += 15
                 if boundary_terms and primary_sequence(passage):score+=45
                 if decision_question and re.search(r'(?im)^#{1,6} (?:основн|окончательн|принят|подтвержд|итог)',passage):
                     score+=45
@@ -317,6 +352,12 @@ class VaultRetrieval:
             if len(content)<len(text):truncated=True
             snippets=[]
             for section in content.split('\n…\n'):
+                if pattern:
+                    for line in section.splitlines():
+                        hit = intent.search(line)
+                        if hit:
+                            pos = max(0, hit.start()-180)
+                            snippets.append((100+relevance(line), line[pos:pos+500]))
                 for match in re.finditer(r'[^.!?\n]+(?:[.!?]|(?=\n)|$)',section):
                     sentence=match[0].strip()
                     for offset in range(0,len(sentence),500):
@@ -325,7 +366,12 @@ class VaultRetrieval:
                             preceding=section[:match.start()]
                             headings=re.findall(r'(?m)^#{1,6} ([^\n]+)',preceding)
                             authoritative=bool(headings and re.match(r'(?i)основн|окончательн|принят|подтвержд|итог',headings[-1]))
-                            snippets.append((relevance(snippet)+(20 if decision_question and authoritative else 0),snippet))
+                            weight = relevance(snippet) + (20 if decision_question and authoritative else 0)
+                            if refine and re.search(r'(?i)гипотез|предположен|пока не подтвержд', snippet):
+                                weight += 3
+                            if refine and ('[[' in snippet or snippet.startswith('#')):
+                                weight -= 2
+                            snippets.append((weight, snippet))
             candidates_quotes=[]
             for _,snippet in sorted(snippets,key=lambda item:-item[0]):
                 if len(candidates_quotes)>=4 or quote_budget<len(snippet):break

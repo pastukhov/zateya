@@ -28,7 +28,7 @@ def sample(tmp_path):
 
 
 def answer():
-    return {k: dict(text='Обзор Ориона', refs=[1, 2]) for k in synthesis.FIELDS}
+    return {k: dict(text='Обзор Ориона', refs=[1, 2], kind='summary') for k in synthesis.FIELDS}
 
 
 def test_desk(tmp_path):
@@ -41,7 +41,8 @@ def test_desk(tmp_path):
     client.call.side_effect = fake
     for _ in range(5):
         synthesis.run(client, tmp_path, texts, pairs, spans)
-    assert client.call.call_count == 9
+    assert client.call.call_count == 10
+    assert client.call.call_args_list[1].args[0] == 'verify-topic'
     reports = json.loads((tmp_path / 'briefs.json').read_text())
 
     def update():
