@@ -42,16 +42,29 @@ def gap_key(text):
 
 
 def check_statement(text, kind, sources):
+    def numbers(value):
+        months = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split()
+        value = re.sub(r'\b(\d{1,2})\s+(' + '|'.join(months) + r')\b',
+                       lambda m: f'{m[1]}.{months.index(m[2])+1}', value.lower())
+        dates = set()
+        def extract(m):
+            dates.add((int(m[1]), int(m[2])))
+            return ' '
+        value = re.sub(r'\b([0-3]?\d)\.(0?[1-9]|1[012])\b', extract, value)
+        return dates | {n.lstrip('0') or '0' for n in re.findall(r'\d+(?:[:,]\d+)?', value)}
+
     def related(rows):
         evidence = ' '.join(q for row in rows for q in row['excerpts'])
-        numbers = r'\d+(?:[:,]\d+)?'
         return (bool(set(terms(text)) & set(terms(evidence)))
-                and set(re.findall(numbers, text)) <= set(re.findall(numbers, evidence)))
+                and numbers(text) <= numbers(evidence))
     if not related(sources):
         return False
     positive = r'(?i)\b(?:подтвержд[её]н\w*|забронирован\w*|утвержд[её]н\w*|оплачен\w*)\b'
     negative = r'(?i)\bне\s+(?:(?:был[аио]?|были|будет|быть|ещё|еще)\s+)*(?:подтвержд|заброни|оплачен|утвержд|оформлен|принят|выбра|найден)\w*'
-    if kind in ('confirmed', 'decision') or re.search(positive, re.sub(negative, '', text)):
+    assertion = re.sub(negative, '', text)
+    if kind == 'question' and text.rstrip().endswith('?'):
+        assertion = re.sub(positive + r'\s+ли\b', '', assertion)
+    if kind in ('confirmed', 'decision') or re.search(positive, assertion):
         if re.search(negative, text):
             return False
         trusted = [r for r in sources if r.get('status') in ('confirmed', 'primary', 'decision')]

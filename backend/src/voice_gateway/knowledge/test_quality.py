@@ -137,3 +137,17 @@ def test_negated_confirmation(claim):
 def test_boundary_does_not_require_literal_year(tmp_path, boundary):
     (tmp_path/'project.md').write_text('# Орион\nВ 2030 году решили использовать плату Орион версии Б.')
     assert dialog_search(tmp_path, f'Что решили по проекту Орион {boundary}?')['retrieved_pages']
+
+
+def test_unresolved_confirmation_question():
+    from .quality import check_statement
+    source = dict(status='primary', excerpts=['Гостиница на озере 4 марта пока не подтверждена.'])
+    assert check_statement('Подтверждена ли гостиница на озере 4 марта?', 'question', [source])
+    assert not check_statement('Подтверждена гостиница на озере 4 марта.', 'question', [source])
+
+
+def test_date_equivalence():
+    from .quality import check_statement
+    source = dict(status='confirmed', excerpts=['Лима — Осло, 04.03.2031, 17:20.'])
+    assert check_statement('Лима — Осло 4 марта 2031, 17:20.', 'confirmed', [source])
+    assert not check_statement('Лима — Осло 4 мая 2031, 17:20.', 'confirmed', [source])
