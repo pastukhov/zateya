@@ -72,3 +72,15 @@ def test_limit_and_no_markup(tmp_path):
     link = dict(item(1, 2), idea='[[injected]]')
     assert '[[' not in str(cross.render(notes, spans, {key: dict(links=[link])}))
     assert not cross.render(notes, spans, {key: dict(links=[dict(link, trial='x'*321)])})
+
+
+def test_quotes_have_opaque_source_ids(tmp_path):
+    store, _, spans = sample(tmp_path)
+    notes = _load(store)
+    path = 'ideas/0.md'
+    spans[digest(notes[path]['raw'])].append((notes[path]['raw'].decode().index('сигнал'), 16, -1, 0))
+    _, payload, paths = cross.inputs(notes, spans)
+    ids = [row['source'] for row in payload['sources']]
+    assert len(ids) == 4 and len(set(ids)) == 3
+    assert len({i for i, p in zip(ids, paths) if p == path}) == 1
+    assert all(type(i) is int for i in ids)
