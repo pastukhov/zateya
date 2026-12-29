@@ -151,3 +151,13 @@ def test_date_equivalence():
     source = dict(status='confirmed', excerpts=['Лима — Осло, 04.03.2031, 17:20.'])
     assert check_statement('Лима — Осло 4 марта 2031, 17:20.', 'confirmed', [source])
     assert not check_statement('Лима — Осло 4 мая 2031, 17:20.', 'confirmed', [source])
+
+
+def test_two_confirmed_legs():
+    from .quality import check_statement
+    source = [dict(status='confirmed', excerpts=[line]) for line in
+              ('Обратный вылет из Лимы 14 марта, 17:20.', 'Прилёт в Осло 15 марта, 09:15.')]
+    claim = 'Вылет из Лимы 14 марта, 17:20. Прилёт в Осло 15 марта, 09:15.'
+    assert check_statement(claim, 'confirmed', source)
+    source[1]['status'] = 'active'
+    assert not check_statement(claim, 'confirmed', source)
