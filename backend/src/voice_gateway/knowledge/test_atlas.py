@@ -44,3 +44,23 @@ def test_decision_link_and_evidence():
     assert 'выбрали B' in text and 'заменяет' in text.split('## Решения')[1].split('##')[0]
     del notes['ideas/b.md']
     assert 'выбрали B' not in render(notes, today, [], [decision])
+
+
+def test_neighbors_independent_of_new_embeddings(monkeypatch):
+    from unittest.mock import Mock
+    from ..postgres import search
+    stop = Mock()
+    stop.is_set.side_effect = [False, True]
+    monkeypatch.setattr(search, 'refresh', Mock(side_effect=TimeoutError()))
+    monkeypatch.setattr(search, 'share_neighbors', Mock())
+    search.index_loop(None, None, stop)
+    search.share_neighbors.assert_called_once()
+
+
+def test_mentions_are_bounded():
+    words = ' '.join('Device' + str(i) for i in range(50))
+    notes = {f'ideas/{i}.md': dict(meta={}, title='name', raw=b'a', plain_raw=words, preview='')
+             for i in range(10)}
+    page = render(notes, date.today(), [], [])
+    assert page.count('### Device') == 12
+    assert page.count('](../ideas/') == 36

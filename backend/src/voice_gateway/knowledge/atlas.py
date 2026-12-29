@@ -109,12 +109,18 @@ def render(notes, today, pairs, decisions):
     section('Похожи по смыслу · проверить', suggestions[:40])
     for label in [*ENTITIES.values(), 'Категории', 'Повторные упоминания']:
         rows = []
-        for (kind, name), paths in sorted(entities.items()):
+        mentions = label == 'Повторные упоминания'
+        entries = sorted(entities.items(), key=lambda item: (-len(item[1]), item[0]))
+        for (kind, name), paths in entries:
+            if mentions and len(rows) == 12:
+                break
             if kind != label or (len(paths) == 1 and label == 'Повторные упоминания'):
                 continue
             ordered = sorted(paths, key=lambda p: (dates[p] or date.min, p), reverse=True)
             overview = f'### {_text(name)}\n\n' + ', '.join(links[p] for p in ordered)
-            if label != 'Категории':
+            if mentions:
+                overview = f'### {_text(name)} · {len(paths)}\n\n' + ', '.join(links[p] for p in ordered[:3])
+            elif label != 'Категории':
                 for p in ordered[:2]:
                     if notes[p]['preview']:
                         overview += '\n- ' + str(dates[p] or 'Без даты') + ' · ' + _text(notes[p]['preview'])
