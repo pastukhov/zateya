@@ -109,24 +109,35 @@ def share_neighbors():
     root = _root()
     with db.session() as conn:
         rows = conn.execute("""
-            WITH heads AS MATERIALIZED (
-                SELECT DISTINCT ON (path) path, revision, embedding
-                FROM search.passages JOIN search.embeddings USING(digest)
-                WHERE model=%s AND path ~ '^Затея/(ideas|wiki/concepts|Материалы)/[^/]+[.]md$'
+            WITH first_passages AS (
+                SELECT DISTINCT ON (path) path, revision, digest
+                FROM search.passages
+                WHERE path ~ '^Затея/(ideas|wiki/concepts|Материалы)/[^/]+[.]md$'
                 ORDER BY path, position LIMIT 500
             )
-            , ranked AS (
+            , heads AS MATERIALIZED (
+                SELECT path, revision, embedding
+                FROM first_passages p LEFT JOIN search.embeddings e
+                  ON p.digest=e.digest AND e.model=%s
+            ), incomplete AS (
+                SELECT FROM heads WHERE embedding IS NULL LIMIT 1
+            ), ranked AS (
             SELECT a.path AS src,a.revision AS rev,b.path AS dst,b.revision AS target_rev,
                    1-(a.embedding <=> b.embedding) AS score,
                    row_number() OVER (PARTITION BY a.path ORDER BY a.embedding <=> b.embedding,b.path) AS rank
             FROM heads a JOIN heads b ON a.path <> b.path
-            WHERE (a.embedding <=> b.embedding) <= 0.44
+            WHERE NOT EXISTS (SELECT FROM incomplete) AND (a.embedding <=> b.embedding) <= 0.44
             )
             SELECT src, rev, dst, target_rev, score FROM ranked r
             WHERE rank <= 3 AND (src < dst OR NOT EXISTS (
                 SELECT FROM ranked s WHERE s.src=r.dst AND s.dst=r.src AND s.rank <= 3))
+            UNION ALL
+            SELECT NULL, NULL, NULL, NULL, NULL FROM incomplete
             ORDER BY score DESC, src, dst LIMIT 1500
         """, (VERSION,)).fetchall()
+    # Missing head vector and a complete graph with no matches have different meanings.
+    if rows and rows[0][0] is None:
+        return
     pairs = [[a.removeprefix('Затея/'), va, b.removeprefix('Затея/'), vb, float(s)]
              for a, va, b, vb, s in rows]
     with NamedTemporaryFile(mode='w', dir=root, delete=False) as out:
