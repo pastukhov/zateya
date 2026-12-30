@@ -1,12 +1,16 @@
-"""Supervise runsvc and request a systemd restart for a disconnected idle runner."""
+"""Recover an idle runner on broker timeouts or a stalled GitHub deployment."""
 import argparse
 import datetime as dt
+import http.client
+import json
 import os
 from pathlib import Path
 import re
 import socket
 import subprocess
+import threading
 import time
+import urllib.request
 
 RUNNER = Path("/var/lib/zateya-runner")
 PROC = Path("/proc")
@@ -58,8 +62,8 @@ def listener_old_enough(proc):
     return start_ticks >= 0 and uptime - start_ticks / os.sysconf("SC_CLK_TCK") >= 370
 
 
-def idle_listener(supervisor_pid):
-    """Fail closed on unexpected processes, child cgroups or listener sockets."""
+def idle_listener(supervisor_pid, *, allow_socket=False):
+    """Require the exact idle process tree. Only queue evidence permits sockets."""
     if any(path.is_dir() for path in CGROUP.iterdir()):
         return None
     listener = None
@@ -76,7 +80,7 @@ def idle_listener(supervisor_pid):
         if executable == (RUNNER / "bin/Runner.Listener").resolve():
             if listener is not None:
                 return None
-            if not listener_old_enough(proc) or network_sockets(proc):
+            if not listener_old_enough(proc) or (not allow_socket and network_sockets(proc)):
                 return None
             listener = int(pid)
         elif executable.name in {"bash", "sh"} and os.fsencode(RUNNER / "runsvc.sh") in command:
@@ -91,8 +95,94 @@ def idle_listener(supervisor_pid):
     return listener if sorted(supervisors) == ["node", "shell"] else None
 
 
+API = "https://api.github.com/repos/pastukhov/zateya/actions/"
+POLL = 180
+TRIGGER = threading.Lock()
+
+
+def github(path):
+    # Fixed public endpoints only. No runner credentials, proxy or job-provided URLs.
+    request = urllib.request.Request(API + path, headers={"Cache-Control": "no-cache"})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=6) as response:
+        payload = response.read(1048577)
+    if len(payload) > 1048576:
+        raise ValueError("oversized response")
+    return json.loads(payload)
+
+
+def unassigned(job, run_id):
+    return (job["run_id"] == run_id and job["run_attempt"] == 1
+            and job["head_branch"] == "main" and job["name"] == "restart"
+            and job["status"] == "queued" and job["runner_id"] in (None, 0)
+            and job["runner_name"] in (None, "")
+            and set(job["labels"]) == {"self-hosted", "linux", "zateya-deploy"}
+            and type(job["id"]) is int and job["id"] > 0)
+
+
+def pending_job(get):
+    runs = get("workflows/deploy.yml/runs?branch=main&event=push&per_page=20")["workflow_runs"]
+    # Deployment concurrency permits only one active run. A pending successor
+    # waiting for the concurrency group has no runnable restart job.
+    active = [r for r in runs if r["status"] in ("queued", "in_progress")
+              and r["run_attempt"] == 1 and r["event"] == "push" and r["head_branch"] == "main"
+              and r["path"] == ".github/workflows/deploy.yml"
+              and (r["head_repository"] or {}).get("full_name") == "pastukhov/zateya"]
+    if len(active) != 1 or type(active[0]["id"]) is not int:
+        return None
+    run_id = active[0]["id"]
+    jobs = get(f"runs/{run_id}/jobs")["jobs"]
+    candidates = [job for job in jobs if unassigned(job, run_id)]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def cooling(now):
+    return STATE.exists() and now.timestamp() - STATE.stat().st_mtime < 1800
+
+
+def check_queue(address, previous, now, get=github):
+    if cooling(now):
+        return None
+    job = pending_job(get)
+    if job is None:
+        return None
+    identity = job["run_id"], job["id"]
+    age = (now - dt.datetime.fromisoformat(job["created_at"])).total_seconds()
+    print(f"Queued restart job={job['id']} age_s={int(age)}", flush=True)
+    if identity != previous or age < 300:
+        return identity
+    # A long-poll socket is normal even when the listener stopped taking work.
+    pid = idle_listener(os.getpid(), allow_socket=True)
+    if pid is None:
+        print("Queue recovery deferred: runner not demonstrably idle", flush=True)
+        return identity
+    fresh = get(f"jobs/{job['id']}")
+    if not unassigned(fresh, identity[0]) or fresh["id"] != identity[1]:
+        return None
+    with TRIGGER:
+        if cooling(dt.datetime.now(dt.timezone.utc)) or idle_listener(os.getpid(), allow_socket=True) != pid:
+            return None
+        STATE.touch()
+        notify_watchdog(address)
+        print(f"Requested systemd recovery for queued restart job={job['id']} listener={pid}", flush=True)
+    return None
+
+
+def watch_queue(address):
+    # Keep network delays off the five-second local watchdog loop.
+    print(f"Watching GitHub deployment queue every {POLL}s", flush=True)
+    previous = None
+    while True:
+        try:
+            previous = check_queue(address, previous, dt.datetime.now(dt.timezone.utc))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError,
+                http.client.HTTPException, OverflowError) as error:
+            previous = None
+            print(f"Queue check skipped: {type(error).__name__}", flush=True)
+        time.sleep(POLL)
+
+
 def should_recover(now):
-    if STATE.exists() and now.timestamp() - STATE.stat().st_mtime < 1800:
+    if cooling(now):
         return False
     logs = sorted((RUNNER / "_diag").glob("Runner_*.log"), key=lambda path: path.stat().st_mtime)
     if not logs:
@@ -149,10 +239,12 @@ def check_recovery(notify_address, check=False, supervisor_pid=None):
 def run():
     address = os.environ.pop("NOTIFY_SOCKET")
     with subprocess.Popen([str(RUNNER / "runsvc.sh")], cwd=RUNNER) as child:
+        threading.Thread(target=watch_queue, args=(address,), daemon=True).start()
         last_error = None
         while child.poll() is None:
             try:
-                check_recovery(address)
+                with TRIGGER:
+                    check_recovery(address)
                 last_error = None
             except (OSError, ValueError, IndexError) as error:
                 if type(error) != last_error:
@@ -170,7 +262,12 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--run", action="store_true")
-    if parser.parse_args().check:
+    mode.add_argument("--check-queue", action="store_true")
+    args = parser.parse_args()
+    if args.check_queue:
+        job = pending_job(github)
+        print(f"Unassigned restart job {job['id']}" if job else "No unambiguous queued restart")
+    elif args.check:
         check_recovery(None, check=True, supervisor_pid=read_main_pid())
     else:
         raise SystemExit(run())
