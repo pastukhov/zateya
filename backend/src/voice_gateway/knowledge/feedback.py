@@ -5,6 +5,7 @@ from .store import digest
 
 TITLE = 'Оценки гипотез'
 PATH = 'Обзор/' + TITLE + '.md'
+VOICE_PATH = 'Обзор/Голосовые оценки.md'
 EMPTY = 'без-оценки'
 POSITIVE = ('проверить', 'полезно')
 INSTRUCTIONS = """
@@ -16,15 +17,35 @@ INSTRUCTIONS = """
 LINE = re.compile(r'^- ([a-f0-9]{12}-[a-f0-9]{12}) (полезно|проверить|очевидно|ошибка|без-оценки)$')
 
 
-def read(vault):
+def _page(vault, path):
     from .audit import _directory, _read_markdown, _ReadError
     try:
         with _directory(vault, ('Затея', 'Обзор')) as parent:
-            return _read_markdown(parent, TITLE + '.md', 262144).decode()
+            return _read_markdown(parent, path.split('/')[-1], 262144).decode()
     except FileNotFoundError:
         return ''
     except (OSError, UnicodeError, _ReadError):
         return None
+
+
+def labels(text):
+    result = {}
+    for line in text.splitlines():
+        match = LINE.fullmatch(line.strip().casefold())
+        if match:
+            result[match[1]] = match[2]
+    return result
+
+
+def read(vault):
+    manual = _page(vault, PATH)
+    voice = _page(vault, VOICE_PATH)
+    if manual is None or voice is None:
+        return None
+    explicit = labels(manual)
+    additions = [f'- {code} {value}' for code, value in labels(voice).items()
+                 if explicit.get(code, EMPTY) == EMPTY]
+    return '\n'.join([manual, *additions])
 
 
 def token(row, path):

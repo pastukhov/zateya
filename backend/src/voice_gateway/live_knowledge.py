@@ -33,6 +33,10 @@ class Conversation:
 def execute(processor, root, device, session, state, text, parsed):
     kind, body = parsed
     pending, state.pending = state.pending, None
+    key = ("live", session, device)
+    if kind in ("hypothesis", "rate", "vote", "cancel_vote"):
+        return processor.voice_ratings.handle(processor.knowledge, key, parsed)
+    processor.voice_ratings.sessions.pop(key, None)
     if kind == "cancel":
         return "Отменено."
     if kind == "confirm":
@@ -91,6 +95,7 @@ def install_commands(app, processor, tokens, root):
             previous = conversations.get(device)
             if previous is None or previous[0] != item.session:
                 if previous:
+                    processor.voice_ratings.sessions.pop(("live", previous[0], device), None)
                     processor.review_voice.prompts.pop(("live", previous[0], device), None)
                 conversations[device] = (item.session, Conversation())
             state = conversations[device][1]

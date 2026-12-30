@@ -112,7 +112,8 @@ class VoiceReview:
 
 def parse_command(text):
     text = text.strip()
-    review = command(text)
+    from . import voice_ratings
+    review = voice_ratings.command(text) or command(text)
     if review:
         return review
     if re.fullmatch(r"подтверждаю запись[.!]?", text, re.I):

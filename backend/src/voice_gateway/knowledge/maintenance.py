@@ -212,14 +212,7 @@ def maintain(store, today, *, nightly=True, pairs=(), decisions=(), spans=None, 
             changes.append(_replace(PAGE, store._read(PAGE), NIGHT, block, previous))
         changes = [c for c in changes if c]
         if changes:
-            publication = uuid.uuid4().hex
-            task = dict(id=publication, created_ns=time.time_ns(),
-                        files={'Затея/'+c['path']: digest(c['after'].encode()) for c in changes})
-            changes.append(dict(path=f'.sync/{publication}.json', before=None, after=json.dumps(task)))
-            db.execute("INSERT INTO commits VALUES (?, ?, NULL, 'pending', ?, ?)",
-                       (publication, DEVICE, json.dumps(changes, ensure_ascii=False), '{}'))
-            store._apply(changes)
-            db.execute("UPDATE commits SET status='done' WHERE id=?", (publication,))
+            publish_locked(store, db, changes, DEVICE)
         return dict(topics=changed, written=bool(changes), ideas=len(ideas))
 
 
@@ -242,3 +235,14 @@ def scheduled(store, now=None):
     if nightly:
         marker.write_text(stamp)
     return result
+
+
+def publish_locked(store, db, changes, device):
+    publication = uuid.uuid4().hex
+    task = dict(id=publication, created_ns=time.time_ns(),
+                files={'Затея/'+c['path']: digest(c['after'].encode()) for c in changes})
+    changes.append(dict(path=f'.sync/{publication}.json', before=None, after=json.dumps(task)))
+    db.execute("INSERT INTO commits VALUES (?, ?, NULL, 'pending', ?, ?)",
+               (publication, device, json.dumps(changes, ensure_ascii=False), '{}'))
+    store._apply(changes)
+    db.execute("UPDATE commits SET status='done' WHERE id=?", (publication,))
