@@ -185,7 +185,7 @@ def outside_topics(notes, groups, links, spans):
     return lines
 
 
-def build(notes, groups, spans, reports, decisions):
+def build(notes, groups, spans, reports, decisions, feedback_cards=None):
     from .maintenance import _link
     from .topic_pages import ROOT
     links = {p: _link(p, n, ATLAS) for p, n in notes.items() if p.startswith('ideas/')}
@@ -197,7 +197,7 @@ def build(notes, groups, spans, reports, decisions):
         pages['Пробелы'].append('Вопросы для проверки по доступным материалам. Не каждый пробел требует действия.')
         pages['На чём остановились'].append('Предложения автоматически составлены по записям. Решения отмечены отдельно.')
     from . import cross_topics
-    pages[cross_topics.TITLE] = cross_topics.render(notes, spans, reports)
+    pages[cross_topics.TITLE] = cross_topics.render(notes, spans, reports, feedback_cards)
     pages['За пределами тем'] = outside_topics(notes, groups, links, spans)
     pages['Сущности'] = cards(notes, spans, links)
     pages['Итоги'] = diary(notes, links, spans, reports)

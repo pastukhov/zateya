@@ -121,7 +121,8 @@ def validate(value):
             raise ValueError('invalid comparison')
 
 
-def render(notes, spans, reports):
+def render(notes, spans, reports, cards=None):
+    from . import feedback
     from .atlas import ATLAS
     from .full_audit import _SECRET
     from .maintenance import _link
@@ -129,6 +130,7 @@ def render(notes, spans, reports):
     if not key or key not in reports:
         return []
     rows = payload['sources']
+    labels = {(v['left'], v['right']): v['rating'] for v in reports[key].get('feedback', [])}
     seen, pairs, lines = set(), set(), []
     for link in reports[key]['links']:
         a, b = link['left'] - 1, link['right'] - 1
@@ -148,6 +150,17 @@ def render(notes, spans, reports):
         lines.extend(['', '**Ограничение** · ' + _text(link['limit']),
                       '', '**Как проверить** · ' + _text(link['trial']),
                       '', '**Что опровергнет гипотезу** · ' + _text(link['against'])])
+        label = labels.get(tuple(sorted((a+1, b+1))), feedback.EMPTY)
+        code = feedback.code(payload, paths, a+1, b+1)
+        entry = f'- {code} {label}'
+        if cards is not None:
+            cards.append(_text(link['idea']) + '\n\n' + entry)
+        lines.extend(['', f'`{entry}`'])
         if len(pairs) == 5:
             break
+    if lines or labels:
+        from urllib.parse import quote
+        target = quote(feedback.TITLE + '.md')
+        lines[:0] = [f'[{feedback.TITLE}]({target}) · Измените оценку там. Для новой пары скопируйте строку с кодом.',
+                     '', f'Учтено оценок для текущих цитат — {len(labels)}.']
     return lines

@@ -233,8 +233,8 @@ def topic_field(field, item, payload):
     return value
 
 
-def run(client, directory, texts, pairs, spans):
-    from . import cross_topics
+def run(client, directory, texts, pairs, spans, *, feedback_text=''):
+    from . import cross_topics, feedback
     from .full_audit import _write, _SECRET
     from .maintenance import parse_note
     notes = {}
@@ -250,7 +250,7 @@ def run(client, directory, texts, pairs, spans):
     held = set(json.loads(ledger.read_bytes())) if ledger.exists() else set()
     reports = {}
     requests = 0
-    def generate(key, payload, prompt, schema):
+    def generate(key, payload, prompt, schema, *, quote_paths=None):
         nonlocal requests
         cross = schema is cross_topics.SCHEMA
         topic = schema is SCHEMA
@@ -258,8 +258,14 @@ def run(client, directory, texts, pairs, spans):
         missing = []
         if key in previous:
             cached = reports[key] = previous[key]
-            if not topic:
+            if cross:
+                if not cached.get('pending') and cached.get('feedback', []) == payload.get('feedback', []):
+                    return
+            elif not topic:
                 return
+        if cross:
+            attempt = digest((key + json.dumps(payload['feedback'])).encode()) if 'feedback' in payload else key
+        elif key in previous:
             missing = [k for k in ('answer', 'summary')
                        if not cached[k]['text'] and not cached[k].get('supplemented')]
             if not missing:
@@ -290,6 +296,7 @@ def run(client, directory, texts, pairs, spans):
                     check(result)
                     if cross:
                         result = cross_topics.reviewed(draft, result)
+                        result = feedback.apply(result, previous, key, payload, quote_paths)
             except ValueError:
                 return
             if topic:
@@ -309,9 +316,19 @@ def run(client, directory, texts, pairs, spans):
             generate(key, dict(payload, sources=quote_rows(payload)), instructions(payload), SCHEMA)
     for _, key, payload, _ in periods(notes, spans, reports):
         generate(key, payload, PERIOD_PROMPT, PERIOD_SCHEMA)
-    key, payload, _ = cross_topics.inputs(notes, spans)
+    key, payload, paths = cross_topics.inputs(notes, spans)
+    if key and feedback_text is None:
+        if key in previous:
+            reports[key] = previous[key]
+    elif key:
+        votes = feedback.votes(feedback_text, payload, paths)
+        prompt = cross_topics.PROMPT
+        if votes:
+            payload['feedback'] = votes
+            prompt += feedback.INSTRUCTIONS
+        generate(key, payload, prompt, cross_topics.SCHEMA, quote_paths=paths)
     if key:
-        generate(key, payload, cross_topics.PROMPT, cross_topics.SCHEMA)
+        feedback.remember(reports, previous, key, payload, paths)
     if reports != previous:
         _write(output, reports)
     return len(reports)
