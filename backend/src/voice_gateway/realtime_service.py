@@ -49,12 +49,12 @@ def live_submitter(device, authorization):
     session = uuid.uuid4().hex
     port = int(os.environ.get("VOICE_BIND_PORT", "8080"))
 
-    async def submit(sequence, text):
+    async def submit(sequence, text, idea=""):
         async with httpx.AsyncClient(trust_env=False, timeout=12) as client:
             response = await client.post(
                 f"http://backend:{port}/api/voice/live/command",
                 headers={"Authorization": authorization, "X-Device-Id": device},
-                json={"session": session, "sequence": sequence, "text": text},
+                json={"session": session, "sequence": sequence, "text": text, "idea": idea},
             )
             response.raise_for_status()
             return response.json()["reply"]

@@ -88,3 +88,50 @@ def test_live_dispatches_only_input(tmp_path):
         await p.input.put({"type": "session.closed", "usage": {"seconds": 1}})
         await task
     asyncio.run(asyncio.wait_for(scenario(), 3))
+
+
+def test_only_heard_topic_can_supply_idea():
+    from .live import Transcript
+    t = Transcript()
+    t.append('input', 'Есть гипотезы про ИИ-камеру?', 10, 100)
+    t.append('output', 'Гипотеза: камера увидит дверь.', 110, 200)
+    t.append('input', 'Полезная гипотеза', 210, 300)
+    assert not t.discussion(set())
+    assert t.discussion({10}) == 'камера увидит дверь.'
+    t.append('input', 'Есть гипотезы про спорт?', 5310, 5400)
+    assert not t.discussion({10})
+
+
+def test_topic_without_notes_does_not_read_cards():
+    from .knowledge.voice_ratings import dialog
+    assert not dialog("Какие гипотезы про камеру без моих заметок?")
+
+
+def test_live_discussion_fallback(tmp_path, monkeypatch):
+    from . import live
+    from .test_realtime_bridge import Device, Provider, Ledger
+
+    async def lookup(*args):
+        return "Есть данные о камере."
+
+    async def submit(sequence, text):
+        assert sequence == 500 and text == "Какие гипотезы про камеру?"
+        return live.voice_ratings.DISCUSS
+
+    async def scenario():
+        d, p = Device(), Provider()
+        task = asyncio.create_task(live.live_bridge(d, p, Ledger(), tmp_path, key="fake", submit=submit))
+        await p.output.get()
+        await p.input.put({"type": "session.started"})
+        await p.input.put({"type": "session.input_transcript.delta", "delta": "Какие гипотезы про камеру?",
+                           "start_ms": 1, "end_ms": 500})
+        await p.input.put({"type": "session.delegation.created", "delegation": {"id": "d"}})
+        content = (await p.output.get())["content"]
+        assert "данные о камере" in content and "Гипотеза:" in content
+        await d.input.put({"text": "done"})
+        await p.output.get()
+        await p.input.put({"type": "session.closed", "usage": {"seconds": 1}})
+        await task
+
+    monkeypatch.setattr(live, "delegate", lookup)
+    asyncio.run(asyncio.wait_for(scenario(), 3))

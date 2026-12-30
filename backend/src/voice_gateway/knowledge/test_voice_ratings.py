@@ -76,9 +76,9 @@ def test_live_device_session_and_duplicate(scenario, tmp_path):
     install_commands(app, processor, {'mic': 'test'}, tmp_path)
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            async def send(n, text, session='a'):
+            async def send(n, text, session='a', idea=''):
                 return await client.post('/api/voice/live/command',
-                                         json=dict(session=session*32, sequence=n, text=text))
+                                         json=dict(session=session*32, sequence=n, text=text, idea=idea))
             assert (await send(1, 'Какие есть гипотезы?')).status_code == 401
             client.headers.update({'Authorization': 'Bearer test', 'X-Device-Id': 'mic'})
             assert 'таймера' in (await send(1, 'Прочитай гипотезу')).json()['reply']
@@ -96,6 +96,11 @@ def test_live_device_session_and_duplicate(scenario, tmp_path):
             assert 'сохранена' in res['reply']
             assert (await send(11, 'Подтверждаю оценку')).json() == res
             assert (await send(9, 'Прочитай гипотезу')).status_code == 409
+            assert (await send(12, 'Какие гипотезы есть про камеру?')).json()['reply'] == voice_ratings.DISCUSS
+            idea = 'Камера определит движение.'
+            assert idea in (await send(13, 'Полезная гипотеза', idea=idea)).json()['reply']
+            assert 'сохранена' in (await send(14, 'Подтверждаю оценку')).json()['reply']
+            assert 'Камера' in store._read(feedback.VOICE_PATH).decode()
     asyncio.run(run())
     assert feedback.votes(feedback.read(store.vault), payload, paths)[0]['rating'] == 'полезно'
 
@@ -142,3 +147,46 @@ def test_explicit_manual_reset_overrides_voice(scenario):
         assert 'ручная' in await speak(6, 'Подтверждаю оценку')
         assert store._read(feedback.PATH).decode() == raw
     asyncio.run(run())
+
+
+def test_dialog_topic_and_new_idea(scenario):
+    store, _, payload, paths = scenario
+    ratings = voice_ratings.VoiceRatings()
+
+    def say(text, idea=''):
+        return ratings.handle(store, 'session', voice_ratings.dialog(text), idea)
+
+    assert 'таймера' in say('Какие есть гипотезы насчёт таймера?')
+    assert 'полезно' in say('Полезная гипотеза!')
+    assert say('А какие гипотезы про ИИ-камеру?') == voice_ratings.DISCUSS
+    assert 'Нет' in say('Подтверждаю оценку')
+    say('Есть гипотезы на счёт ИИ камеры?')
+    idea = 'Если камера у двери, то она увидит вход.'
+    reply = say('Нет, это ошибочное предположение.', idea)
+    assert idea in reply and 'ошибка' in reply
+    assert not store._read(feedback.VOICE_PATH)
+    assert 'сохранена' in say('Подтверждаю оценку')
+    assert idea in store._read(feedback.VOICE_PATH).decode().replace(chr(92), '')
+    assert not feedback.votes(feedback.read(store.vault), payload, paths)
+    say('Прочитай гипотезу')
+    say('Полезная гипотеза')
+    say('Подтверждаю оценку')
+    assert idea in store._read(feedback.VOICE_PATH).decode().replace(chr(92), '')
+    assert feedback.votes(feedback.read(store.vault), payload, paths)
+
+
+def test_ambiguous_topic_and_missing_transcript(scenario, monkeypatch):
+    store, *_ = scenario
+    ratings = voice_ratings.VoiceRatings()
+    monkeypatch.setattr(voice_ratings, 'cards', lambda _: [('a', 'Датчик камеры'), ('b', 'Камера дома')])
+    def say(text):
+        return ratings.handle(store, 'session', voice_ratings.dialog(text))
+    say('Прочитай гипотезу')
+    assert '1, 2' in say('Какие гипотезы про камеру?')
+    assert say('Полезная гипотеза') == voice_ratings.START
+    say('Какие гипотезы про таймер?')
+    assert 'Не удалось' in say('Полезная гипотеза')
+    assert say('Подтверждаю оценку') == voice_ratings.NO_PENDING
+    assert not store._read(feedback.VOICE_PATH)
+    for phrase in ('Не полезная гипотеза', 'Полезная гипотеза?', 'Он сказал полезная гипотеза'):
+        assert not voice_ratings.dialog(phrase)

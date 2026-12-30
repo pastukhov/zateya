@@ -16,6 +16,41 @@ START = 'Сначала скажите «Прочитай гипотезу».'
 NO_PENDING = 'Нет оценки для подтверждения.'
 
 
+DISCUSS = 'В карточках синтеза такой темы нет.'
+SECTION = '\n## Из разговоров\n\n'
+
+
+def dialog(text):
+    """Live only. A conversational reaction can propose, never confirm, a rating."""
+    t = ' '.join(text.lower().replace('ё', 'е').split()).rstrip('.!?')
+    t = re.sub(r'^затея[, ]+', '', t)
+    topic = re.fullmatch(
+        r'(?:а )?(?:(?:какие|что|расскажи|покажи|прочитай|обсудим|давай обсудим|есть|ли|у нас|у тебя|расскажи мне) ){0,8}'
+        r'гипотез[аыу]? (?:(?:есть|у нас|у тебя) ){0,2}(?:про|по теме|на тему|на ?счет|о|об|по) (.+)', t)
+    if topic:
+        from ..dialog_search import skip_notes
+        if skip_notes(text):
+            return None
+        return 'topic', topic[1]
+    if text.strip().endswith('?'):
+        return command(text)
+    t = re.sub(r'^(?:(?:да|нет)[, ]+)?(?:это |эта )?', '', t)
+    for label, adj in [('полезно', 'полезн'), ('ошибка', 'ошибочн'), ('очевидно', 'очевидн')]:
+        if t in (adj+'ая гипотеза', adj+'ое предположение', 'гипотеза '+adj+'ая'):
+            return 'rate', label
+    if t in ('гипотезу надо проверить', 'гипотезу стоит проверить', 'давай проверим эту гипотезу'):
+        return 'rate', 'проверить'
+    return command(text)
+
+
+def matches(topic, items):
+    def terms(text):
+        words = re.findall(r'[а-яa-z0-9]+', text.lower().replace('ё', 'е'))
+        return {re.sub(r'(ами|ями|ой|ом|ах|ях|[ауыеяи])$', '', w) if len(w) > 4 else w for w in words}
+    wanted = terms(topic)
+    return [i for i, (_, idea) in enumerate(items) if wanted and wanted <= terms(idea)]
+
+
 def command(text):
     t = ' '.join(text.lower().replace('ё', 'е').split()).rstrip('.!?')
     t = re.sub(r'^затея[, ]+', '', t)
@@ -53,7 +88,7 @@ def cards(store):
     return items
 
 
-def save(store, db, code, label):
+def save(store, db, code, label, idea=''):
     from .maintenance import publish_locked
     manual = feedback._page(store.vault, feedback.PATH)
     if manual is None:
@@ -67,9 +102,18 @@ def save(store, db, code, label):
     if store._read(path) != (before.encode() if before is not None else None):
         return 'Страница голосовых оценок изменена вручную. Оценку не сохранила.'
     ratings = feedback.labels(before or '')
-    ratings[code] = label
+    _, _, discussions = (before or '').partition(SECTION)
+    if code:
+        ratings[code] = label
+    else:
+        from .review_page import _text
+        subject = _text(idea)
+        entries = [line for line in discussions.splitlines() if line.partition(' — ')[2] != subject]
+        discussions = ''.join(line+'\n' for line in entries) + f'- {label} — {subject}\n'
     after = HEADER + '# Голосовые оценки\n\nРучные оценки имеют приоритет. [[Затея/Обзор/Оценки гипотез]]\n\n'
     after += ''.join(f'- {k} {v}\n' for k, v in sorted(ratings.items()))
+    if discussions:
+        after += SECTION + discussions
     if len(after.encode()) > 262144:
         return 'Страница оценок заполнена.'
     if after != before:
@@ -88,7 +132,7 @@ class VoiceRatings:
     def __init__(self):
         self.sessions = {}
 
-    def handle(self, store, key, parsed):
+    def handle(self, store, key, parsed, idea=''):
         kind, value = parsed
         selected = self.sessions.pop(key, None)
         if kind == 'cancel_vote':
@@ -97,12 +141,29 @@ class VoiceRatings:
             selected = None
         if kind == 'vote' and not (selected and selected.label):
             return NO_PENDING
-        if not selected and (kind == 'rate' or value == 'next'):
+        if not selected and (kind == 'rate' or (kind == 'hypothesis' and value == 'next')):
             return START
         try:
             with store._locked() as db:
                 store._recover(db)
+                if selected and not selected.card[0] and kind in ('vote', 'rate'):
+                    if kind == 'vote':
+                        return save(store, db, '', selected.label, selected.card[1])
+                    subject = selected.card[1] or ' '.join(idea.split())
+                    if not subject or len(subject) > 400:
+                        return 'Не удалось выделить одну гипотезу. Спросите о ней ещё раз.'
+                    self.sessions[key] = Selection(('', subject), time.monotonic()+60, value)
+                    return (f'Из разговора: «{subject}». Оценка «{value}». '
+                            'Скажите «Подтверждаю оценку» или «Отмена».')
                 items = cards(store)
+                if kind == 'topic':
+                    indices = matches(value, items)
+                    if not indices:
+                        self.sessions[key] = Selection(('', ''), time.monotonic()+300)
+                        return DISCUSS
+                    if len(indices) > 1:
+                        return 'Уточните номер гипотезы: ' + ', '.join(str(i+1) for i in indices)
+                    kind, value = 'hypothesis', str(indices[0]+1)
                 if kind == 'hypothesis' and value != 'next':
                     index = int(value) - 1
                 else:
@@ -113,7 +174,7 @@ class VoiceRatings:
                         return save(store, db, selected.card[0], selected.label)
                     if kind == 'rate':
                         self.sessions[key] = Selection(selected.card, time.monotonic()+60, value)
-                        return f'Гипотеза номер {index+1}. Оценка «{value}». Скажите «Подтверждаю оценку» или «Отмена».'
+                        return f'Гипотеза номер {index+1}. {selected.card[1]} Оценка «{value}». Скажите «Подтверждаю оценку» или «Отмена».'
                     index += 1
                 if index >= len(items):
                     return 'Такой гипотезы сейчас нет.'
