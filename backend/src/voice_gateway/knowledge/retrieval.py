@@ -379,8 +379,8 @@ class VaultRetrieval:
                         windows.append((vector_score, *lexical_best[1:]))
                 windows.append((vector_score, offset, excerpt))
             if path in passages:
-                passage = passages[path]
-                windows.append((max(w[0] for w in windows)+1, text.index(passage), passage))
+                priority = max(w[0] for w in windows)+1
+                windows.extend((priority, text.index(part), part) for part in passages[path])
             ranked=sorted(windows,key=lambda item:(-item[0],item[1]))
             best=ranked[0][0]
             chosen=[]

@@ -117,4 +117,12 @@ def prioritize(question, rows, documents, statuses, resolve, prior_paths, matche
             if linked and focus & anchors(linked[0]) and target not in passages:
                 passages[target] = linked[1]
             rows[target] = (max(row[0], rows[source][0]-1), *row[1:])
+    # Fill the second window only with evidence for a distinct requested subject.
+    for path, first in list(passages.items()):
+        remaining = focus - anchors(first.splitlines()[0])
+        extra = [(len(remaining & anchors(title)), section)
+                 for title, section in sections(rows[path][4])
+                 if section not in first and first not in section]
+        score, second = max(extra, key=lambda pair: pair[0], default=(0, None))
+        passages[path] = [first, second] if score else [first]
     return labels, passages

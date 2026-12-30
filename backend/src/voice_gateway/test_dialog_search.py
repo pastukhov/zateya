@@ -276,3 +276,11 @@ def test_comparison_shares_month(tmp_path):
         write(tmp_path, f"{year}.md", f"# Маршрут на январь {year}\nПорт")
     result = dialog_search(tmp_path, "Сравни маршруты на январь 2027 и 2026 годов")
     assert len(result["retrieved_pages"]) == 2
+
+
+def test_multiple_current_sections(tmp_path):
+    write(tmp_path, "trip.md", "# План поездки\n## Основной маршрут\nПорт → Риф\n"
+          "## Подтверждённые отели\nГостиница Маяк\n## Альтернативный вариант\nЛагуна")
+    page = dialog_search(tmp_path, "Какой маршрут поездки и какие отели забронированы?")["retrieved_pages"][0]
+    assert "Риф" in page["content"] and "Маяк" in page["content"]
+    assert "Лагуна" not in page["content"]
