@@ -16,7 +16,7 @@
 1. При первом старте подключитесь телефоном или компьютером к `Zateya-Setup-XX`. `XX` — последний байт Wi-Fi MAC в нижнем регистре hex.
 2. Подтвердите предложение открыть сеть/портал. Если оно не появилось, откройте `http://192.168.4.1/`.
 3. Выберите домашний SSID из списка или введите его вручную; задайте пароль и endpoint шлюза.
-4. Укажите базовый URL вида `https://zateya.atitlan.keenetic.link` и token устройства. Выбор протокола больше не требуется.
+4. Укажите базовый URL вида `https://zateya.nayg.ru` и token устройства. Выбор протокола больше не требуется.
 5. Нажмите **Save & Restart**. После перезапуска устройство подключится к сохранённой сети.
 
 Пароль или token можно оставить пустым, чтобы сохранить текущее значение. Gateway должен содержать соответствующий device ID → token mapping в `VOICE_DEVICE_TOKENS`; MAC — идентификатор, не секрет. Страница настройки открыта без пароля, и доступна из setup subnet и подсети подключённого Wi-Fi — по IP или `http://zateya-<MAC>.local/`.
@@ -48,7 +48,7 @@ docker compose --env-file /home/artem/.hermes/.env --env-file .env up --build -d
 cd firmware
 export ZATEYA_WIFI_SSID='your-network'
 export ZATEYA_WIFI_PASSWORD='your-password'
-export ZATEYA_GATEWAY_URL='https://zateya.atitlan.keenetic.link'
+export ZATEYA_GATEWAY_URL='https://zateya.nayg.ru'
 pio run -e sticks3
 ```
 
