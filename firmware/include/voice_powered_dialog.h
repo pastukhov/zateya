@@ -10,7 +10,25 @@ typedef struct {
   bool suppressed;
   bool enabled;
   uint32_t retry_at;
+  bool losing_usb;
+  uint32_t lost_at, usb_glitches;
 } voice_powered_dialog_t;
+
+/* The PMIC is polled once a second. Only an ongoing automatic session
+ * can bridge a single missing VBUS sample. Never start on battery. */
+static inline bool voice_dialog_power(voice_powered_dialog_t *p, bool usb,
+                                      bool automatic_active, uint32_t now) {
+  if (usb || !automatic_active) {
+    if (usb && p->losing_usb && automatic_active) ++p->usb_glitches;
+    p->losing_usb = false;
+    return usb;
+  }
+  if (!p->losing_usb) {
+    p->lost_at = now;
+    p->losing_usb = true;
+  }
+  return (uint32_t)(now - p->lost_at) < 1500U;
+}
 
 static inline void voice_powered_dialog_update(voice_powered_dialog_t *policy,
     bool powered, bool touched, bool enabled, uint32_t now) {

@@ -1559,7 +1559,11 @@ static bool realtime_tick(void) {
   uint32_t now = hw_clock_ms();
   const bool enabled = voice_settings_wake_enabled();
   const bool stop_tap = board_ui_realtime_stop_tap();
-  voice_powered_dialog_update(&powered_dialog, board_usb_powered(),
+  uint32_t glitches = powered_dialog.usb_glitches;
+  bool powered = voice_dialog_power(&powered_dialog, board_usb_powered(),
+                                    realtime_active && realtime_automatic, now);
+  if (glitches != powered_dialog.usb_glitches) voice_realtime_usb_glitch();
+  voice_powered_dialog_update(&powered_dialog, powered,
                               realtime_active && realtime_automatic && stop_tap,
                               enabled, now);
   const bool idle = app_state() == STATE_IDLE && !wake_active &&
@@ -1575,7 +1579,7 @@ static bool realtime_tick(void) {
   // Keep the OTA gate while switching away from the standby socket.
   if (standby && (sound || manual)) {
     realtime_audio_stop();
-    voice_realtime_stop();
+    voice_realtime_stop(sound ? "switch_test" : "switch_manual");
     realtime_active = realtime_automatic = false;
     switching_to_manual = manual;
     testing = sound;
@@ -1654,7 +1658,11 @@ static bool realtime_tick(void) {
     }
     if (stop) {
       realtime_audio_stop();
-      voice_realtime_stop();
+      voice_realtime_stop(failed ? "failure" : stop_tap ? "touch" :
+                          status == VOICE_REALTIME_DONE ? "done" :
+                          status == VOICE_REALTIME_IDLE ? "idle" :
+                          !enabled ? "wake_disabled" :
+                          !powered_dialog.powered ? "usb_lost" : "suppressed");
       realtime_active = false;
       voice_ota_voice_end();
       if (realtime_automatic)

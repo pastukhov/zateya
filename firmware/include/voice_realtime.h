@@ -22,7 +22,20 @@ bool voice_realtime_test_start(const voice_settings_t *settings);
 void voice_realtime_test_end(void);
 voice_test_link_stats_t voice_realtime_test_stats(void);
 bool voice_realtime_running(void);
-void voice_realtime_stop(void);
+typedef struct {
+  const char *reason;
+  uint32_t at_ms, duration_ms, received, played, rebuffers;
+} voice_stop_t;
+
+typedef struct {
+  voice_stop_t session, dialog;
+  uint32_t usb_glitches;
+} voice_stop_history_t;
+
+voice_stop_history_t voice_realtime_stops(void);
+void voice_realtime_usb_glitch(void);
+/* Reason must be a static literal. */
+void voice_realtime_stop(const char *reason);
 voice_realtime_state_t voice_realtime_state(void);
 /* Nonblocking 20 ms frames, PCM16 mono at 16 kHz in standby or 24 kHz in dialogue. */
 bool voice_realtime_send(const int16_t *pcm, size_t samples);
