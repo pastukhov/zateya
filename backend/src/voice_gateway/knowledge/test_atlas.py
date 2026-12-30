@@ -103,3 +103,32 @@ def test_incomplete_heads_keep_last_complete_exchange(monkeypatch, tmp_path):
     assert path.read_text() == '[]'
     search.share_neighbors()
     assert 'ideas/b.md' in path.read_text()
+
+
+def test_index_rejects_partial_scan_before_database_changes(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    import pytest
+    from ..postgres import search
+    from .retrieval import VaultRetrieval
+    (tmp_path / 'a.md').write_text('alpha')
+    (tmp_path / 'b.md').write_text('beta')
+    reader = VaultRetrieval(tmp_path, max_files=1)
+    assert len(reader.scan()) == 1
+    monkeypatch.setattr(search, 'VaultRetrieval', lambda *args, **kwargs: reader)
+    session = Mock(side_effect=AssertionError('partial scan reached DB'))
+    monkeypatch.setattr(search.db, 'session', session)
+    with pytest.raises(TimeoutError):
+        search.refresh(tmp_path, None)
+    session.assert_not_called()
+
+
+def test_index_scan_deadline_and_exclusions(tmp_path):
+    import pytest
+    from .retrieval import VaultRetrieval
+    (tmp_path / 'a.md').write_text('alpha')
+    (tmp_path / 'b.md').write_text('---\nai_review: false\n---\nbeta')
+    reader = VaultRetrieval(tmp_path, respect_ai_review=True)
+    assert list(reader.scan(require_complete=True)) == ['a.md']
+    reader.max_scan_seconds = 0
+    with pytest.raises(TimeoutError):
+        reader.scan(require_complete=True)

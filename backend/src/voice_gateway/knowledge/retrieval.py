@@ -56,29 +56,39 @@ class VaultRetrieval:
         self.max_results,self.max_context_chars=max_results,max_context_chars
         self.max_scan_seconds=max_scan_seconds
 
-    def _walk(self):
+    def _walk(self, strict=False):
+        def on_error(error):
+            if strict:
+                raise error
+
         if self.prioritize_zateya:
             # fwalk itself checks the top directory and refuses symlink roots
             # with follow_symlinks=False, so this does not bypass the safe scan.
             try:
-                yield from os.fwalk(self.vault / "Затея", follow_symlinks=False)
+                yield from os.fwalk(self.vault / "Затея", follow_symlinks=False, onerror=on_error)
+            except FileNotFoundError:
+                if strict and (self.vault / "Затея").exists():
+                    raise
             except OSError:
-                pass
-        for folder, dirs, files, descriptor in os.fwalk(self.vault, follow_symlinks=False):
+                if strict:
+                    raise
+        for folder, dirs, files, descriptor in os.fwalk(self.vault, follow_symlinks=False, onerror=on_error):
             if self.prioritize_zateya and Path(folder) == self.vault:
                 dirs[:] = [name for name in dirs if name != "Затея"]
             yield folder, dirs, files, descriptor
 
-    def scan(self):
-        return self._scan(time.monotonic(), set())[0]
+    def scan(self, *, require_complete=False):
+        return self._scan(time.monotonic(), set(), require_complete)[0]
 
-    def _scan(self, start, prior_paths):
+    def _scan(self, start, prior_paths, require_complete=False):
         statuses = {}
         by_name = {}
         scanned=0;total=0;entries=0;truncated=False;skipped=0;documents={};headlines={};bodies={};categories={}
-        for folder,dirs,files,descriptor in self._walk():
+        for folder,dirs,files,descriptor in self._walk(require_complete):
             entries+=len(dirs)
             if entries>20000 or time.monotonic()-start>self.max_scan_seconds:
+                if require_complete:
+                    raise TimeoutError('incomplete vault scan')
                 truncated=True;break
             dirs[:]=sorted(d for d in dirs if not d.startswith('.') and d.casefold() not in EXCLUDED)
             relative_folder = (Path(folder).relative_to(self.vault)).as_posix()
@@ -93,6 +103,8 @@ class VaultRetrieval:
             ) if self.prioritize_zateya else name):
                 entries+=1
                 if scanned>=self.max_files or entries>20000 or total>=self.max_total_bytes or time.monotonic()-start>self.max_scan_seconds:
+                    if require_complete:
+                        raise TimeoutError('incomplete vault scan')
                     truncated=True;break
                 if name.startswith('.') or not name.lower().endswith('.md'):
                     continue
@@ -106,13 +118,21 @@ class VaultRetrieval:
                         if not stat.S_ISREG(info.st_mode):continue
                         scanned+=1
                         cap=min(self.max_file_bytes,self.max_total_bytes-total)
+                        if require_complete and cap < info.st_size <= self.max_file_bytes:
+                            raise TimeoutError('vault scan byte limit')
                         if info.st_size>cap:
                             truncated=True;skipped+=1;continue
                         raw=stream.read(cap+1)
                         total+=len(raw)
+                        if require_complete and len(raw) != info.st_size:
+                            raise OSError("file changed during vault scan")
                         if len(raw)>cap:truncated=True;continue
                     text=raw.decode('utf-8')
-                except (OSError,UnicodeDecodeError):
+                except OSError:
+                    if require_complete and not stat.S_ISLNK(os.stat(name, dir_fd=descriptor, follow_symlinks=False).st_mode):
+                        raise
+                    skipped+=1;continue
+                except UnicodeDecodeError:
                     skipped+=1;continue
                 if self.respect_ai_review:
                     from .eligibility import ai_excluded
@@ -147,7 +167,7 @@ class VaultRetrieval:
                 by_name.setdefault(name, []).append(relative)
                 documents[relative]=record
                 headlines[relative]=headline; bodies[relative]=body
-            if truncated and (scanned>=self.max_files or entries>20000 or total>=self.max_total_bytes or time.monotonic()-start>self.max_scan_seconds):break
+            if not require_complete and truncated and (scanned>=self.max_files or entries>20000 or total>=self.max_total_bytes or time.monotonic()-start>self.max_scan_seconds):break
         return documents, headlines, bodies, statuses, by_name, categories, scanned, skipped, truncated
 
     def search(self,question,prior=None,*,expanded=False,refine=None,semantic=None):
