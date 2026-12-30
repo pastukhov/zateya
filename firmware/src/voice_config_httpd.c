@@ -630,6 +630,22 @@ static esp_err_t h_config_get(httpd_req_t *req) {
       (unsigned)last.rx_rebuffers, (unsigned)last.blocked_ms);
   if (failure < 0 || (size_t)failure >= sizeof(body) - used) return ESP_FAIL;
   used += (size_t)failure;
+  voice_stop_history_t stops = voice_realtime_stops();
+  for (int i = 0; i < 2; ++i) {
+    voice_stop_t stop = i ? stops.dialog : stops.session;
+    int n = snprintf(body + used, sizeof(body) - used,
+        ",\"last_%s_stop\":{\"reason\":\"%s\",\"at_ms\":%u,\"duration_ms\":%u,"
+        "\"rx_frames\":%u,\"played_frames\":%u,\"rx_rebuffers\":%u}",
+        i ? "dialog" : "session", stop.reason ? stop.reason : "none",
+        (unsigned)stop.at_ms, (unsigned)stop.duration_ms, (unsigned)stop.received,
+        (unsigned)stop.played, (unsigned)stop.rebuffers);
+    if (n < 0 || (size_t)n >= sizeof(body) - used) return ESP_FAIL;
+    used += (size_t)n;
+  }
+  int glitches = snprintf(body + used, sizeof(body) - used, ",\"usb_glitches\":%u",
+                          (unsigned)stops.usb_glitches);
+  if (glitches < 0 || (size_t)glitches >= sizeof(body) - used) return ESP_FAIL;
+  used += (size_t)glitches;
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"brightness_level\":%u",
                           (unsigned)board_brightness_saved());
 #endif

@@ -435,6 +435,18 @@ static void stick_waking_key2_released_before_debounce_keeps_next_shortcut(void)
   TEST_ASSERT_EQUAL(RECORDER_UI_BRIGHTNESS_SAVE, key(&ui, false, false, 215).kind);
 }
 
+static void automatic_live_filters_brief_usb_loss(void) {
+  voice_powered_dialog_t p = {0};
+  TEST_ASSERT_TRUE(voice_dialog_power(&p, true, true, 0));
+  TEST_ASSERT_TRUE(voice_dialog_power(&p, false, true, 60000));
+  TEST_ASSERT_TRUE(voice_dialog_power(&p, true, true, 61000));
+  TEST_ASSERT_EQUAL(1, p.usb_glitches);
+  TEST_ASSERT_TRUE(voice_dialog_power(&p, false, true, UINT32_MAX-999));
+  TEST_ASSERT_TRUE(voice_dialog_power(&p, false, true, 499));
+  TEST_ASSERT_FALSE(voice_dialog_power(&p, false, true, 500));
+  TEST_ASSERT_FALSE(voice_dialog_power(&p, false, false, 501));
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(core_first_tap_survives_cue_and_second_tap_finishes_recording);
@@ -445,6 +457,7 @@ int main(void) {
   RUN_TEST(realtime_stop_requires_complete_tap_inside_button);
   RUN_TEST(powered_standby_keeps_listening_and_shade_actions_are_explicit);
   RUN_TEST(audio_test_is_available_without_network);
+  RUN_TEST(automatic_live_filters_brief_usb_loss);
   RUN_TEST(powered_dialog_touch_latches_until_power_changes);
   RUN_TEST(powered_dialog_completion_and_failure_release_service_window);
   RUN_TEST(core_slider_previews_then_saves_one_level);

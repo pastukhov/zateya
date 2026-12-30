@@ -142,7 +142,7 @@ def _sequence_hints(question, pages):
     return (primary_hints or hints)[:4]
 
 
-def dialog_search(vault, question, prior_search=None, *, semantic=None):
+def dialog_search(vault, question, prior_search=None, *, semantic=None, rerank=True):
     """Use only the current permitted vault corpus, including contextual queries.
 
     History is a hint, not evidence: previous paths and names are resolved
@@ -181,7 +181,7 @@ def dialog_search(vault, question, prior_search=None, *, semantic=None):
     result = reader.search(question, prior_search, refine=refine, semantic=semantic)
     pages = result["retrieved_pages"]
     choose = getattr(semantic, "choose", None)
-    if len(pages) > 1 and callable(choose):
+    if rerank and len(pages) > 1 and callable(choose):
         selected = choose(question, prior_question if use_prior else "", pages)
         if type(selected) is int and 1 < selected <= len(pages):
             pages.insert(0, pages.pop(selected - 1))

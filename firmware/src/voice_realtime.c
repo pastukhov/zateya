@@ -96,11 +96,51 @@ const char *voice_realtime_error_name(voice_realtime_error_t error) {
   return "unknown";
 }
 
+static voice_stop_history_t stops;
+static voice_stop_t baseline;
+static int64_t dialog_start_us;
+static bool session_ended;
+
+voice_stop_history_t voice_realtime_stops(void) {
+  portENTER_CRITICAL(&diag_lock);
+  voice_stop_history_t snapshot = stops;
+  portEXIT_CRITICAL(&diag_lock);
+  return snapshot;
+}
+
+void voice_realtime_usb_glitch(void) {
+  portENTER_CRITICAL(&diag_lock);
+  ++stops.usb_glitches;
+  portEXIT_CRITICAL(&diag_lock);
+}
+
+/* Caller holds diag_lock. Preserve the first cause through task teardown.
+ * Standby reconnects must not replace the last actual conversation. */
+static void record_stop(const char *reason, bool end_session) {
+  if (session_ended) return;
+  int64_t now = esp_timer_get_time();
+  voice_stop_t stop = {reason, (uint32_t)(now / 1000),
+      (uint32_t)((now - diag_start_us) / 1000), diag.rx_frames, diag.played_frames, diag.rx_rebuffers};
+  if (end_session) {
+    stops.session = stop;
+    session_ended = true;
+  }
+  if (dialog_start_us) {
+    stop.duration_ms = (now - dialog_start_us) / 1000;
+    stop.received -= baseline.received;
+    stop.played -= baseline.played;
+    stop.rebuffers -= baseline.rebuffers;
+    stops.dialog = stop;
+    dialog_start_us = 0;
+  }
+}
+
 void voice_realtime_note_error(voice_realtime_error_t error, int detail) {
   portENTER_CRITICAL(&diag_lock);
   if (diag.error == VOICE_REALTIME_ERR_NONE) {
     diag.error = error;
     diag.detail = detail;
+    record_stop(voice_realtime_error_name(error), true);
     // Keep an active conversation failure through failed reconnect attempts.
     if (diag.ready || !last_failure.ready) {
       last_failure = diag;
@@ -267,6 +307,11 @@ static bool command(char *message, size_t length, int64_t ready_start_us) {
     portENTER_CRITICAL(&diag_lock);
     if (!atomic_load(&test_session)) diag.overlap_frames = diag.overlap_signal_frames = 0;
     if (!diag.ready) {
+      if (!atomic_load(&test_session) && !session_ended) {
+        dialog_start_us = esp_timer_get_time();
+        baseline = (voice_stop_t){.received = diag.rx_frames, .played = diag.played_frames,
+                                  .rebuffers = diag.rx_rebuffers};
+      }
       diag.ready = true;
       diag.ready_ms = (esp_timer_get_time() - ready_start_us) / 1000;
     }
@@ -291,6 +336,9 @@ static bool command(char *message, size_t length, int64_t ready_start_us) {
     diag.clears++;
     portEXIT_CRITICAL(&diag_lock);
   } else if (!strcmp(message, "done")) {
+    portENTER_CRITICAL(&diag_lock);
+    record_stop("server_done", true);
+    portEXIT_CRITICAL(&diag_lock);
     atomic_store(&state, VOICE_REALTIME_DONE);
   } else if (!strcmp(message, "error")) {
     return failed(VOICE_REALTIME_ERR_SERVER, 0);
@@ -346,6 +394,9 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
   while (!atomic_load(&cancelled)) {
     if (voice_realtime_state() == VOICE_REALTIME_DONE) return true;
     if (voice_realtime_state() == VOICE_REALTIME_STANDBY && voice_ota_waiting()) {
+      portENTER_CRITICAL(&diag_lock);
+      record_stop("ota", true);
+      portEXIT_CRITICAL(&diag_lock);
       atomic_store(&state, VOICE_REALTIME_DONE);
       return true;
     }
@@ -403,6 +454,7 @@ static bool dialogue(esp_transport_handle_t ws, esp_transport_handle_t tls,
           next_report = 0;
           atomic_store(&last_tx_ms, (uint32_t)(resume_us / 1000));
           portENTER_CRITICAL(&diag_lock);
+          record_stop("server_resume", false);
           diag.ready = false;
           diag.ready_ms = 0;
           diag.resumes++;
@@ -653,6 +705,8 @@ static bool start_session(const voice_settings_t *settings, bool automatic, bool
     .overlap_signal_frames = diag.overlap_signal_frames,
   };
   if (testing) test_link_snapshot = (voice_test_link_stats_t){0};
+  session_ended = false;
+  dialog_start_us = 0;
   diag_start_us = esp_timer_get_time();
   diag_finished = false;
   portEXIT_CRITICAL(&diag_lock);
@@ -741,7 +795,10 @@ void voice_realtime_test_end(void) {
     atomic_store(&test_end_requested, true);
 }
 
-void voice_realtime_stop(void) {
+void voice_realtime_stop(const char *reason) {
+  portENTER_CRITICAL(&diag_lock);
+  record_stop(reason, true);
+  portEXIT_CRITICAL(&diag_lock);
   atomic_store(&cancelled, true);
   atomic_store(&state, VOICE_REALTIME_IDLE);
   clear_audio();

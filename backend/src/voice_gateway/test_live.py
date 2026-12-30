@@ -459,3 +459,43 @@ def test_quiet_nonzero_pcm_survives_deep_queue():
     for frame in [b'\x00\x10'*480]*40 + [b'\x01\x00'*480]*20:
         queue.offer(frame, 0, 20)
     assert queue.qsize() == 60
+
+
+def test_live_uses_one_answer_request_for_multiple_sources(tmp_path, monkeypatch):
+    import httpx
+    import json
+    from .live import delegate
+
+    for name in ('one', 'two', 'hidden'):
+        prefix = '---\nai_review: false\n---\n' if name == 'hidden' else ''
+        (tmp_path / (name+'.md')).write_text(prefix + 'Камера у окна видит двор. ' + name)
+
+    class Ranker:
+        indexed = True
+        ranked = False
+
+        def rank(self, query, docs):
+            self.ranked = True
+            return {}, {}
+
+        def choose(self, *args):
+            pytest.fail("Live must not issue a second Responses request for source selection")
+
+    payloads = []
+
+    async def post(self, url, **kwargs):
+        payloads.append(kwargs['json'])
+        return httpx.Response(200, request=httpx.Request('POST', url), json=dict(
+            status='completed', usage={}, output=[dict(type='message', content=[
+                dict(type='output_text', text='Двор.')])]))
+
+    monkeypatch.setattr(httpx.AsyncClient, 'post', post)
+    paths = []
+    ranker = Ranker()
+    reply = asyncio.run(delegate('fake', Ledger(), tmp_path, 'Что видит камера у окна?',
+                                 [], ranker, paths=paths))
+    assert ranker.ranked and reply == 'Двор.'
+    payload, = payloads
+    pages = json.loads(payload['input'])['evidence']['retrieved_pages']
+    assert set(paths) == {p['path'] for p in pages} == {'one.md', 'two.md'}
+    assert 'первоисточник' in payload['instructions']

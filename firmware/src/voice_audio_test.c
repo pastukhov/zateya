@@ -220,7 +220,7 @@ static audio_test_phase_t finish(const char *result, audio_test_phase_t phase, u
     stats.rebuffers = diag.rx_rebuffers;
     stats.link_error = voice_realtime_error_name(diag.error);
     portEXIT_CRITICAL(&stats_lock);
-    voice_realtime_stop();
+    voice_realtime_stop("test_end");
     network_started = false;
   }
   if (audio_open) audio_realtime_stop();
