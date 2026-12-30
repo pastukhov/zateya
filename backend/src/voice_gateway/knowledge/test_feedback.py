@@ -47,7 +47,8 @@ def test_synthesis_and_page(tmp_path, rating):
     assert 'feedback' not in client.call.call_args_list[-1].args[3]
 
 
-def test_change_rejection_to_pin_after_renumbering(tmp_path):
+@pytest.mark.parametrize('reject_first', [True, False])
+def test_change_rejection_to_pin_after_renumbering(tmp_path, reject_first):
     store, texts, spans = sample(tmp_path)
     notes = _load(store)
     client = Mock(state=tmp_path, stop=None)
@@ -56,7 +57,8 @@ def test_change_rejection_to_pin_after_renumbering(tmp_path):
     _, data, paths = cross.inputs(notes, spans)
     code = feedback.code(data, paths, 1, 2)
     client.call.return_value = dict(links=[])
-    synthesis.run(client, tmp_path, texts, [], spans, feedback_text=f'- {code} ошибка')
+    if reject_first:
+        synthesis.run(client, tmp_path, texts, [], spans, feedback_text=f'- {code} ошибка')
     from .store import digest
     raw = '---\ncategory: wiki/concepts/lamp\n---\nНовая выдержка из лампы.'
     store._write('ideas/00.md', raw.encode())

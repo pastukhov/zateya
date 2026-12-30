@@ -76,13 +76,7 @@ def apply(result, previous, key, payload, paths):
     """Rebind saved cards to current quote IDs, never to a display position."""
     votes = payload.get('feedback', [])
     labels = {(v['left'], v['right']): v['rating'] for v in votes}
-    history = {}
-    for report in previous.values():
-        history.update(report.get('rated_cards', {}))
-    for link in previous.get(key, {}).get('links', []):
-        a, b = link['left'], link['right']
-        if 1 <= a <= len(paths) and 1 <= b <= len(paths):
-            history[code(payload, paths, a, b)] = link
+    history = active_history(previous, payload, paths)
     pins, saved = [], {}
     for (a, b), rating in sorted(labels.items(), key=lambda entry: entry[1] != 'проверить'):
         identity = code(payload, paths, a, b)
@@ -92,3 +86,26 @@ def apply(result, previous, key, payload, paths):
                 pins.append(saved[identity])
     fresh = [l for l in result['links'] if tuple(sorted((l['left'], l['right']))) not in labels]
     return dict(links=pins + fresh, feedback=votes, rated_cards=saved)
+
+def active_history(previous, payload, paths):
+    ids = {token(row, p) for row, p in zip(payload['sources'], paths, strict=True)}
+    return {code: link for report in previous.values()
+            for code, link in report.get('rated_cards', {}).items()
+            if all(part in ids for part in code.split('-'))}
+
+
+def remember(reports, previous, key, payload, paths):
+    """Index the displayed generation even before its first rating."""
+    if key not in reports:
+        # A cycle can exhaust its three jobs before reaching this report.
+        history = active_history(previous, payload, paths)
+        if history:
+            reports[key] = dict(links=[], rated_cards=history, pending=True)
+        return
+    report = reports[key]
+    cards = dict(report.get('rated_cards', {}))
+    for link in report['links']:
+        a, b = link['left'], link['right']
+        if 1 <= a <= len(paths) and 1 <= b <= len(paths):
+            cards[code(payload, paths, a, b)] = link
+    reports[key] = dict(report, rated_cards=cards)

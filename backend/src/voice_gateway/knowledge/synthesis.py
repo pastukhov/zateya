@@ -259,7 +259,7 @@ def run(client, directory, texts, pairs, spans, *, feedback_text=''):
         if key in previous:
             cached = reports[key] = previous[key]
             if cross:
-                if cached.get('feedback', []) == payload.get('feedback', []):
+                if not cached.get('pending') and cached.get('feedback', []) == payload.get('feedback', []):
                     return
             elif not topic:
                 return
@@ -327,6 +327,8 @@ def run(client, directory, texts, pairs, spans, *, feedback_text=''):
             payload['feedback'] = votes
             prompt += feedback.INSTRUCTIONS
         generate(key, payload, prompt, cross_topics.SCHEMA, quote_paths=paths)
+    if key:
+        feedback.remember(reports, previous, key, payload, paths)
     if reports != previous:
         _write(output, reports)
     return len(reports)
