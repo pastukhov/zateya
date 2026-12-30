@@ -25,6 +25,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from weakref import WeakValueDictionary
 
 from backend.src.voice_gateway.agents.base import AgentClient, AgentRequest
 from backend.src.voice_gateway.archive import atomic_write_bytes, atomic_write_json
@@ -78,6 +79,8 @@ class TextTurnRequest:
     created_at: str
     archive_dir: Path
     answer_to: str | None = None
+    recording: tuple[str, str] | None = None
+    mobile_request_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +94,7 @@ class TextTurnResult:
     model: str | None
     clarification: dict | None = None
     answer: dict | None = None
+    resolution: dict | None = None
 
 
 class TextTurnProcessor:
@@ -132,7 +136,7 @@ class TextTurnProcessor:
         self.usage_recorder = usage_recorder
         self.metrics = metrics
         self.deadline_seconds = deadline_seconds
-        self._context_locks: dict[str, asyncio.Lock] = {}
+        self._context_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def _lock_for(self, context_id: str) -> asyncio.Lock:
         lock = self._context_locks.get(context_id)
@@ -193,7 +197,7 @@ class TextTurnProcessor:
 
     async def _process(self, request: TextTurnRequest, deadline: float) -> TextTurnResult:
         archive_dir = Path(request.archive_dir)
-        review = await asyncio.to_thread(self._review_command, request)
+        review = None if request.mobile_request_id else await asyncio.to_thread(self._review_command, request)
         if review is not None:
             return review
         if self.agent is None and self.hermes is None:
@@ -247,9 +251,23 @@ class TextTurnProcessor:
                                                   request.transcript,prior, expanded=False)
                 context.update(retrieved)
                 context["previous_query"]=prior
-                atomic_write_json(context_path, context)
+                if not request.recording:
+                    atomic_write_json(context_path, context)
+        if request.recording and not context_path.exists():
+            from .mobile.context import include_recording
+            sessions = getattr(self.agent, "sessions", None)
+            history = await asyncio.to_thread(sessions.history, request.context_id) if sessions else []
+            context = context or {}
+            include_recording(context, request.recording, request.transcript, history)
+        elif request.recording and context is None:
+            context = json.loads(context_path.read_text())
 
         pending = self.dialogue.pending(request.context_id) if self.dialogue else None
+        if request.mobile_request_id and receipt is None:
+            if request.answer_to and (not pending or pending["question_id"] != request.answer_to):
+                raise TextTurnError("question_expired")
+            if pending and not request.answer_to:
+                raise TextTurnError("question_pending")
         if context is not None:
             # Persist the exact model input for retries, including pending evidence.
             if "pending_clarification" not in context:
@@ -363,10 +381,16 @@ class TextTurnProcessor:
                                       "существующие правки не перезаписаны.")
             atomic_write_json(archive_dir / "knowledge-result.json", receipt)
 
-        clarification = None
+        clarification = resolution = None
         if self.dialogue and receipt and receipt.get("status") != "needs_review":
             clarification = self.dialogue.apply(request.context_id, source_id,
-                response.clarification, response.dialogue_resolution, pending)
+                response.clarification, response.dialogue_resolution, pending,
+                mobile_request_id=request.mobile_request_id)
+            if request.mobile_request_id and pending and (response.dialogue_resolution or clarification):
+                resolution = dict(question_id=pending["question_id"],
+                                  source_request_id=pending["source_request_id"],
+                                  note_saved=receipt.get("operation") in {"capture", "amend"} and
+                                  pending["question_source"] in receipt.get("evidence_sources", []))
             if clarification:
                 response.reply = clarification["question"]
 
@@ -397,7 +421,7 @@ class TextTurnProcessor:
                     request.turn_id, time.monotonic() - history_started,
                 )
 
-        if (receipt and receipt.get("operation") in {"capture", "amend"}
+        if (not request.mobile_request_id and receipt and receipt.get("operation") in {"capture", "amend"}
                 and receipt.get("status") != "needs_review" and not clarification):
             response.reply = await asyncio.to_thread(self._offer_review, request, response.reply)
         atomic_write_bytes(archive_dir / "reply.txt", response.reply.encode("utf-8"))
@@ -417,6 +441,7 @@ class TextTurnProcessor:
             model=metadata["model"],
             clarification=clarification,
             answer=answer,
+            resolution=resolution,
         )
 
     @staticmethod

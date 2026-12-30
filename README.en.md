@@ -1,10 +1,10 @@
 # Zateya · Затея
 
-Zateya is a voice assistant with two interfaces: an M5Stack StickS3 pocket recorder and the Yandex Alice skill “Моя затея” (My Zateya). It turns free-form speech into Obsidian notes and a linked LLM Wiki, then helps develop ideas into plans and draft build tasks following “Ramble your idea, then build.”
+Zateya is a voice assistant available through the [Android app](android/README.md), an M5Stack StickS3 or CoreS3 Lite pocket recorder, and the Yandex Alice skill “Моя затея” (My Zateya). It turns free-form speech into Obsidian notes and a linked LLM Wiki, then helps develop ideas into plans and draft build tasks following “Ramble your idea, then build.”
 
 Documentation: [English](docs/en/index.md) · [Русский](docs/ru/index.md).
 
-The project contains device firmware and a single server-side Voice Gateway. The gateway transcribes speech, calls a configured OpenAI-compatible Chat Completions endpoint, validates and writes Markdown to Obsidian, synthesizes a spoken reply, and publishes changes through Git in the background. It does not require Codex CLI or a Codex account. Persistent directories live in `data/` next to Compose.
+The project contains an Android client, device firmware, and a single server-side Voice Gateway. The gateway transcribes speech, calls a configured OpenAI-compatible Chat Completions endpoint, validates and writes Markdown to Obsidian, synthesizes a spoken reply, and publishes changes through Git in the background. It does not require Codex CLI or a Codex account. Persistent directories live in `data/` next to Compose.
 
 ![System components and security boundaries](docs/assets/system-overview.svg)
 

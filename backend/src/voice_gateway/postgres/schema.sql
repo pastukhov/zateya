@@ -301,4 +301,10 @@ CREATE TABLE audit.live_revisions(
     path TEXT, raw TEXT, body TEXT NOT NULL, PRIMARY KEY(path,raw));
 CREATE TABLE audit.live_attempts(
     path TEXT, body TEXT, status TEXT NOT NULL, PRIMARY KEY(path,body));
-INSERT INTO public.version VALUES(3);
+CREATE TABLE queue.mobile_turns (
+    seq BIGSERIAL PRIMARY KEY, owner TEXT NOT NULL, request_id TEXT NOT NULL,
+    context_id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
+    payload TEXT NOT NULL, UNIQUE(owner, request_id));
+CREATE INDEX mobile_context ON queue.mobile_turns(context_id, seq);
+CREATE INDEX mobile_status ON queue.mobile_turns(status, seq);
+INSERT INTO public.version VALUES(4);

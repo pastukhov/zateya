@@ -17,7 +17,7 @@ from .live import live_bridge, URL as LIVE_URL
 from .model_usage import ModelUsage
 from .realtime_bridge import bridge, ProviderLost, FRAME_BYTES
 from websockets.exceptions import ConnectionClosed, InvalidStatus
-from .dialog_memory import DialogMemory
+from .dialog_memory import DialogMemory, DialogTurn
 from .dialog_vectors import DialogVectors
 from .tts.marin_profile import MODEL
 from .server_wake import WakeDetector
@@ -43,6 +43,18 @@ async def authorize(device, authorization):
             headers={"Authorization": authorization, "X-Device-Id": device},
         )
         return response.status_code == 204
+
+
+async def mobile_history(device, authorization, conversation):
+    port = int(os.environ.get("VOICE_BIND_PORT", "8080"))
+    async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+        response = await client.get(
+            f"http://backend:{port}/api/voice/mobile/history",
+            headers={"Authorization": authorization, "X-Device-Id": device,
+                     "X-Conversation-Id": conversation},
+        )
+        response.raise_for_status()
+        return tuple(DialogTurn(**turn) for turn in response.json())
 
 
 def live_submitter(device, authorization):
@@ -365,7 +377,8 @@ def create_app(key, review_loop=None, *, live=False):
                 await asyncio.to_thread(thread.join, 4)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    session = asyncio.Lock()
+    firmware_session = asyncio.Lock()
+    mobile_session = asyncio.Lock()
 
     @app.websocket("/api/voice/audio-test")
     async def test_audio(ws: WebSocket):
@@ -392,7 +405,9 @@ def create_app(key, review_loop=None, *, live=False):
             return
         await finish(ws, "done", 1000)
 
-    async def run_turn(ws, device, authorization):
+    async def run_turn(ws, device, authorization, conversation):
+        scope = (device, conversation) if conversation else device
+        prior = await mobile_history(device, authorization, conversation) if conversation else ()
         if live:
             ws = _LiveSocket(ws)
         for attempt in range(3):
@@ -411,10 +426,12 @@ def create_app(key, review_loop=None, *, live=False):
                 ) as provider:
                     exchange = live_bridge if live else bridge
                     options = {"key": key, "submit": live_submitter(device, authorization)} if live else {}
+                    if live and conversation:
+                        options["mobile"] = True
                     closed_at = await exchange(
                         stream, provider, stats, Path("/vault"), **options,
-                        history=memory.history(device), semantic=vectors,
-                        remember=lambda turn: memory.remember(device, turn))
+                        history=prior + memory.history(scope), semantic=vectors,
+                        remember=lambda turn: memory.remember(scope, turn))
                 return closed_at
             except _Stopped:
                 break
@@ -434,6 +451,15 @@ def create_app(key, review_loop=None, *, live=False):
         device = ws.headers.get("x-device-id")
         authorization = ws.headers.get("authorization")
         automatic = ws.headers.get("x-zateya-wake") == "1"
+        conversation = ws.headers.get("x-conversation-id")
+        if conversation is not None:
+            try:
+                if (automatic or len(ws.headers.getlist("x-conversation-id")) != 1
+                        or str(uuid.UUID(conversation)) != conversation):
+                    return await ws.close(code=1008)
+            except ValueError:
+                return await ws.close(code=1008)
+        session = mobile_session if conversation else firmware_session
         persistent = live and automatic and ws.headers.getlist("x-zateya-resume") == ["1"]
         if (("x-zateya-resume" in ws.headers and not automatic)
                 or ws.headers.getlist("x-zateya-resume") not in ([], ["1"])
@@ -454,7 +480,7 @@ def create_app(key, review_loop=None, *, live=False):
                 while True:
                     if automatic and not await standby(ws, returned):
                         break
-                    closed_at = await run_turn(ws, device, authorization)
+                    closed_at = await run_turn(ws, device, authorization, conversation)
                     if not persistent or closed_at is None:
                         break
                     released = monotonic()

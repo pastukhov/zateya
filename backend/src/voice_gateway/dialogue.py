@@ -38,6 +38,12 @@ class DialogueStore:
                              (context,)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def public_question(self, question):
+        with self._db() as db:
+            expires = db.execute("SELECT expires FROM questions WHERE id=?",
+                                 (question["question_id"],)).fetchone()[0]
+        return dict(id=question["question_id"], text=question["question"], expires_at=int(expires))
+
     def reset(self, context):
         with self._db() as db:
             db.execute("UPDATE questions SET status='reset' WHERE context=? AND status='pending'", (context,))
@@ -65,7 +71,7 @@ class DialogueStore:
             row = db.execute('SELECT payload FROM questions WHERE source=?', (source,)).fetchone()
         return json.loads(row[0]) if row else None
 
-    def apply(self, context, source, clarification, resolution, pending):
+    def apply(self, context, source, clarification, resolution, pending, *, mobile_request_id=None):
         with self._db() as db:
             old = db.execute('SELECT payload FROM questions WHERE source=?', (source,)).fetchone()
             if old:
@@ -80,6 +86,13 @@ class DialogueStore:
             payload = dict(question_id=str(uuid.uuid5(uuid.NAMESPACE_URL, 'zateya-question:'+source)),
                            question=clarification.question, source_ids=clarification.source_ids,
                            depth=depth, listen=depth <= 3)
+            if mobile_request_id:
+                # Keep the new journal key unique while retaining the recording's receipt identity.
+                origin = pending or {}
+                payload["source_request_id"] = origin.get("source_request_id", mobile_request_id)
+                payload["question_source"] = origin.get("question_source", source)
+                if pending and payload["question_source"] not in payload["source_ids"]:
+                    payload["source_ids"] = [*payload["source_ids"], payload["question_source"]]
             db.execute("UPDATE questions SET status='superseded' WHERE context=? AND status='pending'", (context,))
             db.execute("INSERT INTO questions VALUES (?, ?, ?, ?, ?, 'pending')",
                        (payload['question_id'], context, source, json.dumps(payload, ensure_ascii=False),

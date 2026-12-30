@@ -29,7 +29,19 @@ def install(db):
                     path TEXT, body TEXT, status TEXT NOT NULL, PRIMARY KEY(path,body))""")
                 db.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON audit.live_attempts TO semantic")
                 db.execute("UPDATE public.version SET number=3")
-        elif version != [(3,)]:
+            version = [(3,)]
+        if version == [(3,)]:
+            with db.transaction():
+                db.execute("""CREATE TABLE queue.mobile_turns (
+                        seq BIGSERIAL PRIMARY KEY, owner TEXT NOT NULL, request_id TEXT NOT NULL,
+                        context_id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
+                        payload TEXT NOT NULL, UNIQUE(owner, request_id));
+                    CREATE INDEX mobile_context ON queue.mobile_turns(context_id, seq);
+                    CREATE INDEX mobile_status ON queue.mobile_turns(status, seq);""")
+                db.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON queue.mobile_turns TO backend")
+                db.execute("GRANT USAGE, SELECT, UPDATE ON queue.mobile_turns_seq_seq TO backend")
+                db.execute("UPDATE public.version SET number=4")
+        elif version != [(4,)]:
             raise RuntimeError("Unknown schema version")
         return
     with db.transaction():
