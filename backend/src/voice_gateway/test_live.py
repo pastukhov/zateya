@@ -499,3 +499,30 @@ def test_live_uses_one_answer_request_for_multiple_sources(tmp_path, monkeypatch
     pages = json.loads(payload['input'])['evidence']['retrieved_pages']
     assert set(paths) == {p['path'] for p in pages} == {'one.md', 'two.md'}
     assert 'первоисточник' in payload['instructions']
+
+
+def test_repository_scope_follows_dialog_and_resets(tmp_path, monkeypatch):
+    import httpx
+    import json
+    from . import live
+    evidence = []
+
+    async def post(self, url, **kwargs):
+        evidence.append(json.loads(kwargs['json']['input'])['evidence'])
+        return httpx.Response(200, request=httpx.Request('POST', url), json=dict(
+            status='completed', usage={}, output=[dict(type='message', content=[
+                dict(type='output_text', text='Ответ')])]))
+
+    monkeypatch.setattr(httpx.AsyncClient, 'post', post)
+
+    async def scenario():
+        context, previous = [], []
+        for q in ['Расскажи про наш домашний сервер', 'А какие там контейнеры?',
+                  'А что там использует PostgreSQL?', 'Какой маршрут на январь?', 'А какие там сервисы?']:
+            paths = []
+            context.append(('input', q))
+            await live.delegate('fake', Ledger(), tmp_path, q, context, None, previous, paths)
+            context.append(('output', 'Ответ'))
+            previous = paths
+    asyncio.run(scenario())
+    assert ['repository' in item for item in evidence] == [True, True, True, False, False]

@@ -113,11 +113,16 @@ class Transcript:
         return self.current()[1]
 
 
+# In-memory source identifier, never a vault path or a search term.
+_INVENTORY = "urn:zateya:deployment"
+
+
 async def delegate(key, stats, vault, question, context, semantic, previous_paths=(), paths=None):
     if not question.strip():
         return "Попроси повторить вопрос."
     questions = [text for role, text in context if role == "input"]
-    prior = {"question": questions[-2], "paths": list(previous_paths)} if len(questions) > 1 else None
+    notes = [path for path in previous_paths if path != _INVENTORY]
+    prior = {"question": questions[-2], "paths": notes} if len(questions) > 1 else None
     if skip_notes(question):
         evidence = {"retrieved_pages": [], "search": {"skipped": True}}
         context = []
@@ -127,11 +132,13 @@ async def delegate(key, stats, vault, question, context, semantic, previous_path
         started = time.monotonic()
         evidence = await asyncio.to_thread(dialog_search, vault, question[:2000], prior,
                                            semantic=semantic, rerank=False)
-        ground(evidence, question, prior["question"] if prior else None)
+        ground(evidence, question, bool(prior and _INVENTORY in previous_paths))
         logger.info("Live retrieval ms=%d pages=%d gap=%s repository=%d", round((time.monotonic()-started)*1000),
                     len(evidence["retrieved_pages"]), evidence["search"]["gap"], int("repository" in evidence))
         if paths is not None:
             paths.extend(p["path"] for p in evidence["retrieved_pages"])
+            if "repository" in evidence:
+                paths.append(_INVENTORY)
     payload = {
         "model": "gpt-6-luna", "reasoning": {"effort": "medium"},
         "store": False, "max_output_tokens": 1500,

@@ -9,7 +9,7 @@ def test_home_scope_after_trip(tmp_path):
     q = 'Расскажи про наш домашний сервер'
     result = dialog_search(tmp_path, q, {'question':'Про остров', 'paths':['trip.md']},
                            semantic=lambda *_: {'food.md':(.52,0), 'camera.md':(.55,0)})
-    ground(result, q, None)
+    ground(result, q)
     assert not result['retrieved_pages']
     assert result['search']['gap'] == 'partial'
     assert 'pgvector' in str(result['repository'])
@@ -19,7 +19,7 @@ def test_home_scope_after_trip(tmp_path):
 def test_missing_and_new_topic(tmp_path):
     for q in ['Что известно о маяке?', 'Какой процессор на сервере аренды?', 'Покажи маршрут на январь']:
         result = dialog_search(tmp_path, q)
-        ground(result, q, None)
+        ground(result, q)
         assert result['search']['gap'] == 'missing'
         assert 'repository' not in result
 
@@ -28,11 +28,11 @@ def test_real_note_and_followup(tmp_path):
     (tmp_path/'host.md').write_text('# Домашний сервер\nУстановлено 32 ГБ памяти.')
     q = 'Что работает на домашнем сервере?'
     result = dialog_search(tmp_path, q)
-    ground(result, q, None)
+    ground(result, q)
     assert result['retrieved_pages']
     assert result['repository']
     follow = dialog_search(tmp_path, 'А какие там контейнеры?', {'question':q,'paths':['host.md']})
-    ground(follow, 'А какие там контейнеры?', q)
+    ground(follow, 'А какие там контейнеры?', prior_inventory=True)
     assert follow['repository']
 
 
@@ -45,7 +45,7 @@ def test_action_alone_cannot_replace_the_target(tmp_path):
 
 def test_unrelated_project_question(tmp_path):
     result = dialog_search(tmp_path, 'Как работает Затея с гипотезами?')
-    ground(result, 'Как работает Затея с гипотезами?', None)
+    ground(result, 'Как работает Затея с гипотезами?')
     assert 'repository' not in result
 
 
@@ -66,6 +66,6 @@ def test_private_inventory_preserves_user_changes(tmp_path):
 
 def test_incomplete_scan_and_vocative():
     result = {'retrieved_pages': [], 'search': {'truncated': True}}
-    ground(result, 'Затея, какие сервисы используются в путешествии?', None)
+    ground(result, 'Затея, какие сервисы используются в путешествии?')
     assert 'repository' not in result
     assert result['search']['gap'] == 'incomplete_scan'

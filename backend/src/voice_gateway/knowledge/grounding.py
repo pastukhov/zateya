@@ -29,12 +29,12 @@ def infrastructure(question):
                                                or SERVER.search(question))))
 
 
-def ground(result, question, previous):
+def ground(result, question, prior_inventory=False):
     """Distinguish a scoped deployment description from a full machine inventory."""
     search = result.setdefault('search', {})
     pages = result['retrieved_pages']
     relevant = infrastructure(question) or bool(
-        previous and infrastructure(previous) and result.get('dialog_hints', {}).get('used_prior_search')
+        prior_inventory and result.get('dialog_hints', {}).get('used_prior_search')
         and (SERVICES.search(question) or STACK.search(question)))
     if relevant:
         result['repository'] = inventory()
