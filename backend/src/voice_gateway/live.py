@@ -95,19 +95,14 @@ class Transcript:
 
     def discussion(self, heard):
         rows = self.groups()
-        for i in reversed(range(len(rows))):
-            role, text, start, _ = rows[i]
-            if role != "input":
-                continue
-            parsed = voice_ratings.dialog(text)
-            if not parsed or parsed[0] != "topic":
-                continue
-            if start not in heard or i+1 >= len(rows) or rows[i+1][0] != "output":
-                return ""
-            reply = rows[i+1][1].strip()
-            match = re.fullmatch(r"гипотеза\s*[:—–-]\s*([^.!?]{5,399}\.?)", reply, re.I)
-            return match[1] if match else ""
-        return ""
+        # Never reach past an intervening reply, even when playback was incomplete.
+        if [row[0] for row in rows[-3:]] != ["input", "output", "input"]:
+            return ""
+        if rows[-3][2] not in heard:
+            return ""
+        reply = rows[-2][1].strip()
+        match = re.fullmatch(r"гипотеза\s*[:—–-]\s*([^.!?]{5,399}\.?)", reply, re.I)
+        return match[1] if match else ""
 
     def current(self):
         return next((row for row in reversed(self.groups()) if row[0] == "input"),

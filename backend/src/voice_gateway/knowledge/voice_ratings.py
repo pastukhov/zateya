@@ -149,13 +149,18 @@ class VoiceRatings:
                 if selected and not selected.card[0] and kind in ('vote', 'rate'):
                     if kind == 'vote':
                         return save(store, db, '', selected.label, selected.card[1])
-                    subject = selected.card[1] or ' '.join(idea.split())
+                    subject = ' '.join(idea.split()) or selected.card[1]
                     if not subject or len(subject) > 400:
                         return 'Не удалось выделить одну гипотезу. Спросите о ней ещё раз.'
                     self.sessions[key] = Selection(('', subject), time.monotonic()+60, value)
                     return (f'Из разговора: «{subject}». Оценка «{value}». '
                             'Скажите «Подтверждаю оценку» или «Отмена».')
-                items = cards(store)
+                try:
+                    items = cards(store)
+                except FileNotFoundError:
+                    if kind != 'topic':
+                        raise
+                    items = []
                 if kind == 'topic':
                     indices = matches(value, items)
                     if not indices:

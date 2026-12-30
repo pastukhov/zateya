@@ -135,3 +135,15 @@ def test_live_discussion_fallback(tmp_path, monkeypatch):
 
     monkeypatch.setattr(live, "delegate", lookup)
     asyncio.run(asyncio.wait_for(scenario(), 3))
+
+
+def test_discussion_follows_revision_without_reusing_old_reply():
+    from .live import Transcript
+    t = Transcript()
+    t.append('input', 'Есть гипотезы про камеру?', 10, 100)
+    t.append('output', 'Гипотеза: камера увидит дверь.', 110, 200)
+    t.append('input', 'А если у окна?', 210, 300)
+    t.append('output', 'Гипотеза: камера увидит двор.', 310, 400)
+    t.append('input', 'Полезная гипотеза', 410, 500)
+    assert t.discussion({10, 210}) == 'камера увидит двор.'
+    assert not t.discussion({10})

@@ -190,3 +190,13 @@ def test_ambiguous_topic_and_missing_transcript(scenario, monkeypatch):
     assert not store._read(feedback.VOICE_PATH)
     for phrase in ('Не полезная гипотеза', 'Полезная гипотеза?', 'Он сказал полезная гипотеза'):
         assert not voice_ratings.dialog(phrase)
+
+
+@pytest.mark.parametrize('missing', ['briefs.json', 'topic-spans.json'])
+def test_topic_without_synthesis(scenario, tmp_path, missing):
+    store, *_ = scenario
+    (tmp_path / missing).unlink()
+    ratings = voice_ratings.VoiceRatings()
+    assert ratings.handle(store, 's', ('topic', 'камера')) == voice_ratings.DISCUSS
+    assert 'Подтверждаю' in ratings.handle(store, 's', ('rate', 'полезно'), 'Камера видит окно.')
+    assert 'сохранена' in ratings.handle(store, 's', ('vote', ''))
