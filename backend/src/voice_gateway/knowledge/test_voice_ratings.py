@@ -200,3 +200,15 @@ def test_topic_without_synthesis(scenario, tmp_path, missing):
     assert ratings.handle(store, 's', ('topic', 'камера')) == voice_ratings.DISCUSS
     assert 'Подтверждаю' in ratings.handle(store, 's', ('rate', 'полезно'), 'Камера видит окно.')
     assert 'сохранена' in ratings.handle(store, 's', ('vote', ''))
+
+
+@pytest.mark.parametrize('revised', [True, False])
+def test_heard_revision_detaches_from_synthesis(scenario, revised):
+    store, _, payload, paths = scenario
+    ratings = voice_ratings.VoiceRatings()
+    ratings.handle(store, 's', ('topic', 'таймер'))
+    original = ratings.sessions['s'].card[1]
+    subject = 'Перенести сигнал датчика окна.' if revised else original
+    assert subject in ratings.handle(store, 's', ('rate', 'полезно'), subject)
+    assert 'сохранена' in ratings.handle(store, 's', ('vote', ''))
+    assert bool(feedback.votes(feedback.read(store.vault), payload, paths)) != revised

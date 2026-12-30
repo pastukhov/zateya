@@ -146,10 +146,14 @@ class VoiceRatings:
         try:
             with store._locked() as db:
                 store._recover(db)
+                idea = ' '.join(idea.split())
+                if selected and kind == 'rate' and idea and idea != selected.card[1]:
+                    # A spoken revision no longer represents the cited pair.
+                    selected = Selection(('', idea), selected.expires)
                 if selected and not selected.card[0] and kind in ('vote', 'rate'):
                     if kind == 'vote':
                         return save(store, db, '', selected.label, selected.card[1])
-                    subject = ' '.join(idea.split()) or selected.card[1]
+                    subject = selected.card[1]
                     if not subject or len(subject) > 400:
                         return 'Не удалось выделить одну гипотезу. Спросите о ней ещё раз.'
                     self.sessions[key] = Selection(('', subject), time.monotonic()+60, value)
