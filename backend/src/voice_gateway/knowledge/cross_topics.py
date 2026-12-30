@@ -162,5 +162,6 @@ def render(notes, spans, reports, cards=None):
         from urllib.parse import quote
         target = quote(feedback.TITLE + '.md')
         lines[:0] = [f'[{feedback.TITLE}]({target}) · Измените оценку там. Для новой пары скопируйте строку с кодом.',
+                     'Чтобы отключить и голосовую оценку, напишите «снять» вместо «без-оценки». «Без-оценки» возвращает приоритет голосу.',
                      '', f'Учтено оценок для текущих цитат — {len(labels)}.']
     return lines

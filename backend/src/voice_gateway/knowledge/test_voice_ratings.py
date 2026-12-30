@@ -126,3 +126,19 @@ def test_spoken_forms():
     assert parse_command('Поставь гипотезе оценку «Ошибка».') == ('rate', 'ошибка')
     assert parse_command('Оценка гипотезы: «Проверить».') == ('rate', 'проверить')
     assert not parse_command('Не оцени гипотезу как полезную.')
+
+
+def test_explicit_manual_reset_overrides_voice(scenario):
+    store, speak, payload, paths = scenario
+    async def run():
+        await speak(1, 'Прочитай гипотезу')
+        await speak(2, 'Оценка гипотезы: полезно')
+        await speak(3, 'Подтверждаю оценку')
+        raw = store._read(feedback.PATH).decode().replace(' без-оценки\n', ' снять\n')
+        store._write(feedback.PATH, raw.encode())
+        assert not feedback.votes(feedback.read(store.vault), payload, paths)
+        await speak(4, 'Прочитай гипотезу')
+        await speak(5, 'Оценка гипотезы: ошибка')
+        assert 'ручная' in await speak(6, 'Подтверждаю оценку')
+        assert store._read(feedback.PATH).decode() == raw
+    asyncio.run(run())
