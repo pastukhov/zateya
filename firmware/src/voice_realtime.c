@@ -61,7 +61,7 @@ static voice_playout_t playout;
 static char host[192], headers[384];
 static int port;
 static portMUX_TYPE diag_lock = portMUX_INITIALIZER_UNLOCKED;
-static voice_realtime_diagnostics_t diag;
+static voice_realtime_diagnostics_t diag, last_failure;
 static voice_test_link_stats_t test_link_snapshot;
 static int64_t diag_start_us;
 static bool diag_finished;
@@ -101,8 +101,20 @@ void voice_realtime_note_error(voice_realtime_error_t error, int detail) {
   if (diag.error == VOICE_REALTIME_ERR_NONE) {
     diag.error = error;
     diag.detail = detail;
+    // Keep an active conversation failure through failed reconnect attempts.
+    if (diag.ready || !last_failure.ready) {
+      last_failure = diag;
+      last_failure.elapsed_ms = (esp_timer_get_time() - diag_start_us) / 1000;
+    }
   }
   portEXIT_CRITICAL(&diag_lock);
+}
+
+voice_realtime_diagnostics_t voice_realtime_last_failure(void) {
+  portENTER_CRITICAL(&diag_lock);
+  voice_realtime_diagnostics_t result = last_failure;
+  portEXIT_CRITICAL(&diag_lock);
+  return result;
 }
 
 static bool failed(voice_realtime_error_t error, int detail) {

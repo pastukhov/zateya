@@ -529,7 +529,7 @@ static esp_err_t h_config_get(httpd_req_t *req) {
   char ip[16] = "0.0.0.0", ap_addr[16] = "192.168.4.1";
   if (sta_ip.ip.addr) snprintf(ip, sizeof(ip), "%u.%u.%u.%u", IP2STR(&sta_ip.ip));
   if (ap_ip.ip.addr) snprintf(ap_addr, sizeof(ap_addr), "%u.%u.%u.%u", IP2STR(&ap_ip.ip));
-  char body[4096];
+  char body[4608];
   if (!voice_config_public_status(s_settings, voice_settings_wake_enabled(), body, sizeof(body))) return ESP_FAIL;
   size_t used = strlen(body) - 1; // Extend the allowlisted metadata object.
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"board\":\"%s\"", BOARD_NAME);
@@ -620,6 +620,16 @@ static esp_err_t h_config_get(httpd_req_t *req) {
       (unsigned long)realtime.overlap_frames, (unsigned long)realtime.overlap_signal_frames,
       (unsigned long)realtime.rx_frames, (unsigned long)realtime.rx_rebuffers,
       (unsigned long)realtime.clears, (unsigned long)realtime.played_frames);
+  if (used >= sizeof(body)) return ESP_FAIL;
+  voice_realtime_diagnostics_t last = voice_realtime_last_failure();
+  int failure = snprintf(body + used, sizeof(body) - used,
+      ",\"last_realtime_failure\":{\"error\":\"%s\",\"detail\":%d,\"elapsed_ms\":%u,"
+      "\"tx_dropped\":%u,\"rx_frames\":%u,\"played_frames\":%u,\"rx_rebuffers\":%u,\"blocked_ms\":%u}",
+      voice_realtime_error_name(last.error), last.detail, (unsigned)last.elapsed_ms,
+      (unsigned)last.tx_dropped, (unsigned)last.rx_frames, (unsigned)last.played_frames,
+      (unsigned)last.rx_rebuffers, (unsigned)last.blocked_ms);
+  if (failure < 0 || (size_t)failure >= sizeof(body) - used) return ESP_FAIL;
+  used += (size_t)failure;
   used += (size_t)snprintf(body + used, sizeof(body) - used, ",\"brightness_level\":%u",
                           (unsigned)board_brightness_saved());
 #endif

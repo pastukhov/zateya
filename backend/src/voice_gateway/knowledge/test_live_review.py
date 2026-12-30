@@ -192,3 +192,33 @@ def test_legacy_links_after_already_audited_preview():
         edited = text + '\nNew author text'
         item, = _prior(db, {'a': edited}, {})
         assert item['sha256'] != _sha(edited)
+
+
+def test_background_runs_both_jobs_without_voice(monkeypatch, tmp_path):
+    import signal
+    from . import live_review
+    from .. import dialog_vectors
+    from ..postgres import search
+    from types import SimpleNamespace
+    threads = []
+    handlers = {}
+    monkeypatch.setattr(signal, "signal", lambda sig, cb: handlers.update({sig: cb}))
+    monkeypatch.setattr(dialog_vectors, "DialogVectors", lambda key: SimpleNamespace(indexed=True, _embed=None))
+    monkeypatch.setattr(live_review, "Path", lambda _: tmp_path / "alive")
+
+    def index(vault, embed, stop):
+        threads.append("index")
+        stop.wait(3)
+
+    def review(key, stop):
+        threads.append("review")
+        stop.wait(3)
+
+    def touch(path):
+        handlers[signal.SIGTERM]()
+
+    monkeypatch.setattr(type(tmp_path), "touch", touch)
+    monkeypatch.setattr(search, "index_loop", index)
+    monkeypatch.setattr(live_review, "review_loop", review)
+    live_review.background("fake")
+    assert sorted(threads) == ["index", "review"]

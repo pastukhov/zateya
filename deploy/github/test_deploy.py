@@ -137,7 +137,7 @@ def test_release(tmp_path, bad):
     cmd = ['docker', 'compose', '--env-file', str(target), '-p', 'zateya', '-f',
            str(ROOT / 'deploy/compose.production.yml'), 'config', '--format', 'json']
     services = json.loads(subprocess.check_output(cmd))['services']
-    assert set(services) == {'backend', 'knowledge-worker', 'knowledge-semantic', 'postgres', 'alice-proxy'}
+    assert set(services) == {'backend', 'knowledge-worker', 'knowledge-semantic', 'knowledge-review', 'postgres', 'alice-proxy'}
     for name, service in services.items():
         assert 'build' not in service and service['read_only'] and service['healthcheck']
         assert service['user'] in {'1000:1000', '101:101', '100:103'}
@@ -146,6 +146,7 @@ def test_release(tmp_path, bad):
         values = service.get('environment', {})
         for key in CREDENTIALS | PG.keys():
             expected = {'backend': (CREDENTIALS - {KEY}) | {'ZATEYA_PG_BACKEND_PASSWORD'},
+                        'knowledge-review': {KEY, 'ZATEYA_PG_SEMANTIC_PASSWORD'},
                         'knowledge-semantic': {KEY, 'ZATEYA_PG_SEMANTIC_PASSWORD'},
                         'knowledge-worker': {'ZATEYA_PG_WORKER_PASSWORD'},
                         'postgres': PG.keys()}.get(name, set())
@@ -166,3 +167,13 @@ def test_only_semantic_uses_lan_macvlan():
     assert "ports" not in semantic
     assert all("lan_macvlan" not in (v.get("networks") or {})
                for k, v in config["services"].items() if k != "knowledge-semantic")
+
+
+def test_voice_and_background_have_separate_cpu_budgets():
+    services = yaml.safe_load((ROOT / "deploy/compose.production.yml").read_text())["services"]
+    voice, background = services["knowledge-semantic"], services["knowledge-review"]
+    assert "cpus" not in voice and voice["command"][-1] == "--voice-only"
+    assert background["command"][-1] == "--background"
+    assert background["cpus"] == 0.5
+    assert background["network_mode"] == "service:knowledge-semantic"
+    assert "networks" not in background

@@ -235,6 +235,7 @@ def test_virtual_live_playback_and_source_memory(tmp_path, monkeypatch, played, 
         assert remembered == ([DialogTurn('А там?', 'Маяк.', ('current.md',))] if played == 400 else [])
         assert ('question_to_play_ms=' in caplog.text) == bool(played)
         assert 'Маяк' not in caplog.text
+        assert 'Live stop cause=device_done' in caplog.text
     asyncio.run(asyncio.wait_for(scenario(), 4))
 
 
@@ -440,3 +441,21 @@ def test_slow_microphone_send_does_not_block_reception_or_speaker(tmp_path, coun
         await task
 
     asyncio.run(asyncio.wait_for(scenario(), 2))
+
+
+def test_deep_backlog_shortens_only_silence_between_phrases():
+    from .live import AudioQueue
+    queue = AudioQueue()
+    voice = b'\x00\x10' * 480
+    for frame in [voice]*40 + [bytes(960)]*20 + [voice]:
+        queue.offer(frame, 0, 20)
+    frames = [queue.get_nowait()[0] for _ in range(queue.qsize())]
+    assert frames == [voice]*40 + [bytes(960)]*10 + [voice]
+
+
+def test_quiet_nonzero_pcm_survives_deep_queue():
+    from .live import AudioQueue
+    queue = AudioQueue()
+    for frame in [b'\x00\x10'*480]*40 + [b'\x01\x00'*480]*20:
+        queue.offer(frame, 0, 20)
+    assert queue.qsize() == 60

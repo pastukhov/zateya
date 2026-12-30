@@ -175,11 +175,38 @@ def review_loop(key, stop, retry_failed=False):
     return 0
 
 
+def background(key):
+    import signal
+    from ..dialog_vectors import DialogVectors
+    from ..postgres.search import index_loop
+
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    vectors = DialogVectors(key)
+    jobs = [threading.Thread(target=review_loop, args=(key, stop), daemon=True)]
+    if vectors.indexed and key:
+        jobs.append(threading.Thread(target=index_loop, args=("/vault", vectors._embed, stop), daemon=True))
+    for job in jobs:
+        job.start()
+    while not stop.is_set():
+        if not all(job.is_alive() for job in jobs):
+            raise RuntimeError("Background worker exited")
+        Path("/tmp/review.alive").touch()
+        stop.wait(10)
+    for job in jobs:
+        job.join(4)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--retry-failed', action='store_true', help='retry one interrupted document')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--background', action='store_true')
+    mode.add_argument('--voice-only', action='store_true')
+    mode.add_argument('--retry-failed', action='store_true', help='retry one interrupted document')
     args = parser.parse_args()
     key = os.environ.pop('ZATEYA_AUDIT_OPENAI_KEY', None)
+    if args.background:
+        return background(key)
     if args.retry_failed:
         return review_loop(key, threading.Event(), True)
 
@@ -188,7 +215,7 @@ def main():
     from contextlib import nullcontext
     from ..tts.marin_socket import serve_speech
     with serve_speech(key) if key else nullcontext():
-        uvicorn.run(create_app(key, review_loop, live=True), host='0.0.0.0', port=8091,
+        uvicorn.run(create_app(key, None if args.voice_only else review_loop, live=True), host='0.0.0.0', port=8091,
                 access_log=False, proxy_headers=False, ws='websockets-sansio',
                 ws_max_size=4096, ws_per_message_deflate=False,
                 timeout_graceful_shutdown=5)

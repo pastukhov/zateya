@@ -82,6 +82,7 @@ typedef struct {
   bool ready;
 } voice_realtime_diagnostics_t;
 
+voice_realtime_diagnostics_t voice_realtime_last_failure(void);
 void voice_realtime_note_error(voice_realtime_error_t error, int detail);
 voice_realtime_diagnostics_t voice_realtime_diagnostics(void);
 const char *voice_realtime_error_name(voice_realtime_error_t error);
