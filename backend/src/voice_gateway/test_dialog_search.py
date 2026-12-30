@@ -221,3 +221,35 @@ def test_plans_use_primary_section_not_a_coincidental_date(tmp_path):
     result = dialog_search(tmp_path, "Что у нас запланировано на январь?")
     assert result["retrieved_pages"][0]["path"] == "topic.md"
     assert not dialog_search(tmp_path, "План на январь 2028 года")["retrieved_pages"]
+
+
+def test_primary_plan_includes_nested_evidence(tmp_path):
+    write(tmp_path, "trip.md", "# Поездка\n## Основной план\n### Маршрут\nМаяк → Порт → Берег\n"
+          "[[tickets]]\n## Подготовка\nАрхив.")
+    write(tmp_path, "tickets.md", "---\nstatus: confirmed\n---\nОплачено.")
+    pages = dialog_search(tmp_path, "Что у нас запланировано по поездке?")["retrieved_pages"]
+    assert "Берег" in pages[0]["content"] and "Архив" not in pages[0]["content"]
+    assert pages[1]["path"] == "tickets.md"
+
+
+def test_alternative_subsection_does_not_invalidate_plan(tmp_path):
+    write(tmp_path, "trip.md", "---\nstatus: approved\ntitle: План поездки\n---\n"
+          "## Основной маршрут\nГавань → Порт → Маяк\n## Альтернативный вариант\nРиф")
+    page = dialog_search(tmp_path, "Какой маршрут поездки?")["retrieved_pages"][0]
+    assert page["evidence_status"] == "decision"
+    assert "Риф" not in page["content"]
+
+
+def test_supporting_event_does_not_override_plan_period(tmp_path):
+    write(tmp_path, "trip.md", "# План поездки 2027\nБилеты куплены в декабре 2026.\n"
+          "## Основной маршрут\nВ январе отправляемся в порт.")
+    assert dialog_search(tmp_path, "Какой маршрут на январь 2027 года?")["retrieved_pages"]
+
+
+def test_followup_with_different_subject_discards_shared_word(tmp_path):
+    write(tmp_path, "car.md", "# Диагностика автомобиля\nДвигатель.")
+    write(tmp_path, "server.md", "# Диагностика сервера\nЛоги.")
+    q = "Диагностика автомобиля"
+    result = dialog_search(tmp_path, "А какая диагностика сервера?", prior(q, dialog_search(tmp_path, q)))
+    assert not result["dialog_hints"]["used_prior_search"]
+    assert result["retrieved_pages"][0]["path"] == "server.md"

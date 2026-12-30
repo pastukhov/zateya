@@ -12,7 +12,7 @@ SECTION = re.compile(r'(?im)^#{1,6} (?:основн|принят|утвержд|
 OUTDATED = re.compile(r'(?im)^[> *#]*(?:историческая версия|устаревшая версия|архивная версия|черновик\b|альтернативный вариант)')
 BOOKING = re.compile(r'(?i)\b(?:забронир\w*|брон(?:ь|и\w*|ей|я\w*))\b')
 HOTEL = re.compile(r'(?i)\b(?:отел(?:ей|ями|ях|я|и|ь|е|ю|ям)|гостиниц\w*)\b')
-FILLER = set(terms('у нас наш наша наши мои мне есть расскажи напомни пожалуйста какой какое какие'))
+FILLER = set(terms('у нас наш наша наши мои мне есть расскажи напомни пожалуйста какой какое какие известно покажи ещё'))
 MONTH_YEAR = re.compile(
     r'(?i)\b(январ|феврал|март|апрел|ма(?=[йяе])|июн|июл|август|сентябр|октябр|ноябр|декабр)'
     r'[а-яёь]*\s+((?:19|20)\d{2})\b')
@@ -31,7 +31,7 @@ def period_filter(question):
         if title_years and not years.intersection(title_years):
             return False
         if periods:
-            for text in row[3:5]:
+            for text in ([row[3]] if title_years else row[3:5]):
                 explicit = {(month.lower(), year) for month, year in MONTH_YEAR.findall(text)}
                 if explicit:
                     return bool(periods & explicit)
@@ -48,8 +48,18 @@ def anchors(text):
 
 def sections(text):
     for match in SECTION.finditer(text):
-        end = text.find('\n#', match.end())
-        yield match.group(), text[match.start():end if end >= 0 else None][:1600]
+        level = match.group().index(" ")
+        section = text[match.start():match.start()+1600]
+        boundary = re.compile(r"(?m)^#{1,%d}\s" % level).search(section, len(match.group()))
+        yield match.group(), section[:boundary.start()] if boundary else section
+
+
+def historical(row, status):
+    if status in PAST or OUTDATED.search(row[3]):
+        return True
+    # A version warning in the introduction applies to the whole document.
+    intro = re.split(r"(?m)^#{2,6} ", row[4][:1600], maxsplit=1)[0]
+    return bool(OUTDATED.search(intro))
 
 
 def prioritize(question, rows, documents, statuses, resolve, prior_paths, matches):
@@ -62,7 +72,7 @@ def prioritize(question, rows, documents, statuses, resolve, prior_paths, matche
     for path, row in list(rows.items()):
         status = statuses.get(path, '')
         title, text = row[3:5]
-        if status in PAST or OUTDATED.search(title) or OUTDATED.search(text[:1600]):
+        if historical(row, status):
             labels[path] = 'historical'
             rows[path] = (row[0] * .18, *row[1:])
             continue
@@ -95,7 +105,7 @@ def prioritize(question, rows, documents, statuses, resolve, prior_paths, matche
             status = statuses.get(target, '')
             if not matches(row):
                 continue
-            if status in PAST or OUTDATED.search(row[3]) or OUTDATED.search(row[4][:1600]):
+            if historical(row, status):
                 continue
             if status not in FINAL and not (status == 'active' and SECTION.search(row[4])):
                 continue
