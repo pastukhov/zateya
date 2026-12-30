@@ -47,7 +47,7 @@ def test_synthesis_and_page(tmp_path, rating):
     assert 'feedback' not in client.call.call_args_list[-1].args[3]
 
 
-@pytest.mark.parametrize('reject_first', [True, False])
+@pytest.mark.parametrize('reject_first', [True, False, None])
 def test_change_rejection_to_pin_after_renumbering(tmp_path, reject_first):
     store, texts, spans = sample(tmp_path)
     notes = _load(store)
@@ -64,6 +64,8 @@ def test_change_rejection_to_pin_after_renumbering(tmp_path, reject_first):
     store._write('ideas/00.md', raw.encode())
     texts['Затея/ideas/00.md'] = raw
     spans[digest(raw.encode())] = [(raw.index('Новая'), 25, -1, 0)]
+    if reject_first is None:
+        synthesis.run(client, tmp_path, texts, [], spans)
     synthesis.run(client, tmp_path, texts, [], spans, feedback_text=f'- {code} проверить')
     reports = json.loads((tmp_path / 'briefs.json').read_text())
     lines = '\n'.join(cross.render(_load(store), spans, reports))

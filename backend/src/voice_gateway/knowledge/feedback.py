@@ -103,7 +103,8 @@ def remember(reports, previous, key, payload, paths):
             reports[key] = dict(links=[], rated_cards=history, pending=True)
         return
     report = reports[key]
-    cards = dict(report.get('rated_cards', {}))
+    cards = active_history(previous, payload, paths)
+    cards.update(report.get('rated_cards', {}))
     for link in report['links']:
         a, b = link['left'], link['right']
         if 1 <= a <= len(paths) and 1 <= b <= len(paths):
