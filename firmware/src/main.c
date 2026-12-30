@@ -1646,7 +1646,11 @@ static bool realtime_tick(void) {
       if (status == VOICE_REALTIME_STANDBY) mode = REALTIME_AUDIO_STANDBY;
       else if (status == VOICE_REALTIME_LISTENING || status == VOICE_REALTIME_SPEAKING)
         mode = REALTIME_AUDIO_DUPLEX;
-      if (!realtime_audio_set(mode) || !realtime_audio_ok()) failed = stop = true;
+      if (!realtime_audio_set(mode) || !realtime_audio_ok()) {
+        voice_realtime_note_error(voice_mic_failed() ? VOICE_REALTIME_ERR_AUDIO_SEND :
+                                  VOICE_REALTIME_ERR_AUDIO_WRITE, -1);
+        failed = stop = true;
+      }
     }
     if (stop) {
       realtime_audio_stop();

@@ -41,26 +41,26 @@ static void test_dma_tail_recovers_without_rebuffer(void) {
   TEST_ASSERT_EQUAL(VOICE_PLAYOUT_WAIT, voice_playout_step(&playout, 1, 0, true, 320));
   TEST_ASSERT_EQUAL(VOICE_PLAYOUT_WAIT, voice_playout_step(&playout, 1, 0, true, 399));
   TEST_ASSERT_EQUAL(VOICE_PLAYOUT_REBUFFER, voice_playout_step(&playout, 1, 0, true, 400));
-  TEST_ASSERT_EQUAL(20, playout.prefill_frames);
+  TEST_ASSERT_EQUAL(24, playout.prefill_frames);
   TEST_ASSERT_EQUAL(VOICE_PLAYOUT_WAIT, voice_playout_step(&playout, 1, 0, true, 401));
 }
 
 static void test_adaptive_prefill_and_clear(void) {
   voice_playout_t playout = {0};
   uint32_t now = 0;
-  for (unsigned target = 16; target <= 28; target += 4) {
+  for (unsigned target = 16; target <= 32; target += 8) {
     TEST_ASSERT_EQUAL(VOICE_PLAYOUT_WAIT, voice_playout_step(&playout, 1, target - 1, true, now));
     TEST_ASSERT_EQUAL(VOICE_PLAYOUT_FRAME, voice_playout_step(&playout, 1, target, true, now + 20));
     TEST_ASSERT_EQUAL(VOICE_PLAYOUT_WAIT, voice_playout_step(&playout, 1, 0, true, now + 500));
     TEST_ASSERT_EQUAL(VOICE_PLAYOUT_REBUFFER, voice_playout_step(&playout, 1, 0, true, now + 580));
     now += 600;
   }
-  TEST_ASSERT_EQUAL(28, playout.prefill_frames);
-  TEST_ASSERT_EQUAL(VOICE_PLAYOUT_WAIT, voice_playout_step(&playout, 1, 27, true, now));
-  TEST_ASSERT_EQUAL(VOICE_PLAYOUT_FRAME, voice_playout_step(&playout, 1, 28, true, now + 20));
+  TEST_ASSERT_EQUAL(32, playout.prefill_frames);
+  TEST_ASSERT_EQUAL(VOICE_PLAYOUT_WAIT, voice_playout_step(&playout, 1, 31, true, now));
+  TEST_ASSERT_EQUAL(VOICE_PLAYOUT_FRAME, voice_playout_step(&playout, 1, 32, true, now + 20));
   // Clear cancels current playback but retains the learned prefill size.
   TEST_ASSERT_EQUAL(VOICE_PLAYOUT_WAIT, voice_playout_step(&playout, 2, 1, true, now + 40));
-  TEST_ASSERT_EQUAL(28, playout.prefill_frames);
+  TEST_ASSERT_EQUAL(32, playout.prefill_frames);
   TEST_ASSERT_EQUAL(VOICE_PLAYOUT_FRAME, voice_playout_step(&playout, 2, 1, false, now + 60));
 }
 

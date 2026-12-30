@@ -42,7 +42,7 @@ services:
       VOICE_RATE_PERIOD: ${VOICE_RATE_PERIOD:-60}
       STT_MODEL: ${STT_MODEL:-}
       STT_TIMEOUT: ${STT_TIMEOUT:-60}
-      # Only the activation flag reaches backend. The API key stays in knowledge-semantic.
+      # Only the activation flag reaches backend. Only the voice and review services receive the API key.
       ZATEYA_UNIFIED_SPEECH: ${ZATEYA_AUDIT_OPENAI_KEY:+true}
       TTS_MODEL: ${TTS_MODEL:-}
       TTS_RESPONSE_FORMAT: ${TTS_RESPONSE_FORMAT:-wav}
@@ -151,9 +151,8 @@ services:
       VOICE_BIND_PORT: 7070
       ZATEYA_AUDIT_OPENAI_KEY: ${ZATEYA_AUDIT_OPENAI_KEY:-}
       ZATEYA_INDEX_NAME: ${ZATEYA_INDEX_NAME:-obsidian}
-    cpus: 0.5
     mem_limit: 512m
-    command: ["python", "-m", "backend.src.voice_gateway.knowledge.live_review"]
+    command: ["python", "-m", "backend.src.voice_gateway.knowledge.live_review", "--voice-only"]
     volumes:
       - type: bind
         source: /opt/zateya/data/obsidian
@@ -170,6 +169,48 @@ services:
       timeout: 4s
       retries: 4
       start_period: 110s
+    restart: unless-stopped
+
+  knowledge-review:
+    # Same OpenAI egress through macvlan, independent scheduler and memory.
+    network_mode: service:knowledge-semantic
+    image: ghcr.io/pastukhov/zateya/backend@sha256:${BACKEND_DIGEST:?missing digest}
+    user: "1000:1000"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    depends_on:
+      knowledge-semantic:
+        condition: service_healthy
+    entrypoint: ["python", "-m", "backend.src.voice_gateway.postgres.migrate"]
+    environment:
+      ZATEYA_PG_ROLE: semantic
+      ZATEYA_PG_SEMANTIC_PASSWORD: "${ZATEYA_PG_SEMANTIC_PASSWORD:-}"
+      TMPDIR: /tmp
+      ZATEYA_AUDIT_OPENAI_KEY: ${ZATEYA_AUDIT_OPENAI_KEY:-}
+      ZATEYA_INDEX_NAME: ${ZATEYA_INDEX_NAME:-obsidian}
+    cpus: 0.5
+    mem_limit: 512m
+    command: ["python", "-m", "backend.src.voice_gateway.knowledge.live_review", "--background"]
+    volumes:
+      - type: bind
+        source: /opt/zateya/data/obsidian
+        target: /vault
+        read_only: true
+        bind:
+          create_host_path: false
+      - knowledge-index:/data/index
+      - review-exchange:/data/review
+      - pg-socket:/pg/socket:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time,sys; sys.exit(time.time()-os.stat('/tmp/review.alive').st_mtime > 45)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     restart: unless-stopped
 
   postgres:

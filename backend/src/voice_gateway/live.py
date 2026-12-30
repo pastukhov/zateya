@@ -185,7 +185,11 @@ class AudioQueue(asyncio.Queue):
     def offer(self, pcm, key, end_ms):
         voiced = np.max(np.abs(np.frombuffer(pcm, dtype="<i2").astype(np.int32))) > 40
         self.silence = 0 if voiced else self.silence + 1
-        if self.silence > 20 and self.qsize() >= 16:
+        # Under sustained backlog, keep 200 ms of pause. Never cut quiet
+        # nonzero PCM inside the normal 400 ms tail.
+        depth = self.qsize()
+        if ((self.silence > 20 and depth >= 16) or
+                (self.silence > 10 and depth >= 32 and not any(pcm))):
             self.trimmed += 1
             return False
         if self.full():
@@ -333,6 +337,7 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
         tasks.add(task)
         return task
 
+    stop_cause = "cancelled"
     await send("session.start", session=SESSION)
     try:
         initial = json.loads(await asyncio.wait_for(provider.recv(), 10))
@@ -352,6 +357,7 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
         while True:
             now = time.monotonic()
             if now - last_activity >= 60:
+                stop_cause = "idle"
                 break
             done, _ = await asyncio.wait(tasks, timeout=1, return_when=asyncio.FIRST_COMPLETED)
             for task in sorted(done, key=lambda item: item is not mic):
@@ -363,8 +369,9 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
                     raise RuntimeError("Microphone sender closed")
                 if task is mic:
                     if data.get("type") == "websocket.disconnect":
-                        raise WebSocketDisconnect()
+                        raise WebSocketDisconnect(data.get("code", 1000))
                     if data.get("text") == "done":
+                        stop_cause = "device_done"
                         # Preserve queued PCM on an orderly stop. The provider
                         # can close independently while the last send is pending.
                         for before_drain in (True, False):
@@ -397,6 +404,7 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
                     event = json.loads(data)
                     kind = event["type"]
                     if kind == "session.closed":
+                        stop_cause = "provider_closed"
                         await finalize(event)
                         return closed_at
                     if kind == "error":
@@ -423,7 +431,15 @@ async def live_bridge(device, provider, stats, vault, *, key, submit=None, histo
                             await asyncio.gather(lookup, return_exceptions=True)
                         lookup = spawn(answer(event["delegation"]["id"]))
                     remote = spawn(provider.recv())
+    except WebSocketDisconnect as exc:
+        stop_cause = f"device_disconnect_{exc.code}"
+        raise
+    except Exception as exc:
+        stop_cause = type(exc).__name__
+        raise
     finally:
+        if ready:
+            logger.info("Live stop cause=%s queued_frames=%d", stop_cause, frames.qsize())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
