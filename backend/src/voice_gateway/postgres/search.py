@@ -25,8 +25,8 @@ def passages(documents):
 
 
 def refresh(vault, embed):
-    reader = VaultRetrieval(vault, respect_ai_review=True, prioritize_zateya=True, max_scan_seconds=6)
-    documents = reader.scan()
+    reader = VaultRetrieval(vault, respect_ai_review=True, prioritize_zateya=True, max_scan_seconds=30)
+    documents = reader.scan(require_complete=True)
     texts = {}
     with db.session() as conn:
         old = dict(conn.execute("SELECT DISTINCT path,revision FROM search.passages"))
