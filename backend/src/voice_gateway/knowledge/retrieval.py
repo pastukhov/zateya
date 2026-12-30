@@ -175,15 +175,34 @@ class VaultRetrieval:
         prior_paths=set((prior or {}).get('paths',[])[:8])
         (documents, headlines, bodies, statuses, by_name, categories,
          scanned, skipped, truncated) = self._scan(start, prior_paths)
+        # Resolve references against the safely scanned corpus only.
+        def resolve(source,target):
+            if target.startswith('[[') and target.endswith(']]'):
+                target = target[2:-2]
+            target=target.strip().split('|',1)[0].split('#',1)[0]
+            if not target or Path(target).is_absolute() or '..' in Path(target).parts:return None
+            if not target.endswith('.md'):target+='.md'
+            paths=[target,(Path(source).parent/target).as_posix()]
+            selected=next((path for path in paths if path in documents),None)
+            if selected:return selected
+            matches = by_name.get(Path(target).name, [])
+            if '/' in target:
+                matches = [path for path in matches if path.endswith('/' + target)]
+            return matches[0] if len(matches)==1 else None
         if refine is not None:
             # The caller can refine an ASR query using only current, permitted
             # prior notes already read by this scan. Never reopen paths from history.
             prior_pages = [dict(path=path, title=documents[path][3], content=documents[path][4])
                            for path in sorted(prior_paths & documents.keys())]
+            for page in prior_pages:
+                page["targets"] = {resolve(page["path"], name) for name in
+                                   re.findall(r"\[\[([^\]\n]+)\]\]", page["content"][:4000])}
             question, prior = refine(question, prior_pages)
             query = set(terms(question))
             old = set(terms((prior or {}).get('question', '')))
             prior_paths = set((prior or {}).get('paths', [])[:8])
+            from .current_evidence import BOOKING, period_filter, prioritize
+
         # Only voice search uses a semantic ranker. It can see neither
         # rejected documents nor descriptors from outside the current scan.
         similarities = {}
@@ -201,6 +220,9 @@ class VaultRetrieval:
                 samples[path] = [(pos, title[:100] + "\n" + body[pos:pos+650]) for pos in positions]
             similarities = semantic(question, samples)
         filler = set(terms("меня мой моя наши наш мне устроен устроена расскажи пожалуйста подробнее какие покажи напомни"))
+        required = min(2, max(1, len(query - filler)))
+        if refine is not None and BOOKING.search(question):
+            query.update(terms('бронирования бронь'))
         focus = query - filler
         spoken = set(terms(question.split(". ", 1)[0])) - filler
         relevant = set()
@@ -245,7 +267,7 @@ class VaultRetrieval:
                 # unrelated body matches into evidence for a specific subject.
                 anchors = spoken if len(spoken) >= 2 else focus
                 confident = (path in prior_paths or bool(top)
-                             or len(anchors & bodies[path]) >= min(2, max(1, len(anchors)))
+                             or len(anchors & bodies[path]) >= required
                              or bool(boundary_terms and primary_sequence(record[4]))
                              or similarity >= (.46 if exact else .50))
                 if not confident:
@@ -266,20 +288,6 @@ class VaultRetrieval:
                 elif re.search(r'(?im)^#{1,6} (?:принятое решение|окончательн|утвержд)', record[4]):
                     score += 4
             candidates.append((score,direct,*record[2:]))
-        # Resolve references against the safely scanned corpus only.
-        def resolve(source,target):
-            if target.startswith('[[') and target.endswith(']]'):
-                target = target[2:-2]
-            target=target.strip().split('|',1)[0].split('#',1)[0]
-            if not target or Path(target).is_absolute() or '..' in Path(target).parts:return None
-            if not target.endswith('.md'):target+='.md'
-            paths=[target,(Path(source).parent/target).as_posix()]
-            selected=next((path for path in paths if path in documents),None)
-            if selected:return selected
-            matches = by_name.get(Path(target).name, [])
-            if '/' in target:
-                matches = [path for path in matches if path.endswith('/' + target)]
-            return matches[0] if len(matches)==1 else None
         related={};neighbors=0
         votes = {}
         for score,direct,path,title,content,sha in sorted(candidates,key=lambda p:(-p[0],p[2]))[:(24 if expanded else 8)]:
@@ -308,10 +316,11 @@ class VaultRetrieval:
             by_path[path]=(max(record[0],score),*record[1:])
         from .quality import expansion
         extra, pattern = expansion(question) if refine else ('', '')
-        years = set(re.findall(r'\b(?:в|на|за)\s+((?:19|20)\d{2})\b(?=\s*(?:год|г\.|[?!]|$))', question, re.I)) if refine else set()
-        if years:
-            by_path = {p: row for p, row in by_path.items()
-                       if years.intersection(evidence_years(row[3]+' '+row[4]))}
+        labels, passages = {}, {}
+        if refine:
+            matches_period = period_filter(question)
+            by_path = {p: row for p, row in by_path.items() if matches_period(row)}
+            labels, passages = prioritize(question, by_path, documents, statuses, resolve, prior_paths, matches_period)
         # Retry weak factual matches on the same permitted snapshot. Expanded
         # words never qualify a new document without the original anchors.
         if pattern:
@@ -371,6 +380,9 @@ class VaultRetrieval:
                     if lexical_best and 3 <= lexical_best[0] < vector_score:
                         windows.append((vector_score, *lexical_best[1:]))
                 windows.append((vector_score, offset, excerpt))
+            if path in passages:
+                priority = max(w[0] for w in windows)+1
+                windows.extend((priority, text.index(part), part) for part in passages[path])
             ranked=sorted(windows,key=lambda item:(-item[0],item[1]))
             best=ranked[0][0]
             chosen=[]
@@ -412,6 +424,8 @@ class VaultRetrieval:
                 candidates_quotes.append(dict(id=ref,quote=snippet));quote_budget-=len(snippet)
             pages.append(dict(path=path,title=title,content=content,sha256=sha,quotes=candidates_quotes,
                               link=canonical_link(self.vault,path),content_truncated=len(content)<len(text)))
+            if path in labels:
+                pages[-1]["evidence_status"] = labels[path]
             budget-=len(content)
         return {'retrieved_pages':pages,'search':dict(coverage='bounded_local_scan',scanned_files=scanned,
                 skipped_files=skipped,truncated=truncated,matched_files=len(candidates),max_files=self.max_files,

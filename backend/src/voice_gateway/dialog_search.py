@@ -171,8 +171,19 @@ def dialog_search(vault, question, prior_search=None, *, semantic=None, rerank=T
         choices = [page["title"] for page in pages]
         choices.extend(label for _, _, items, _ in _sequences(pages) for label in items)
         resolved = _match_term(query.split(". ", 1)[0], choices, fuzzy=True)
-        use_prior = continuation
-        if continuation and not pages:
+        from .knowledge.current_evidence import anchors
+        follow = anchors(query)
+        # Secondary hits can share a generic term with a completely new subject.
+        # Only the previous leader and its direct citations establish continuity.
+        leader = next((p for p in pages if p["path"] in prior.get("paths", [])[:1]), None)
+        linked = False
+        if leader and follow and re.match(r"(?i)^а\s", query.strip()):
+            text = leader["content"][:4000]
+            linked = follow <= anchors(text) or any(
+                p["path"] in leader["targets"] and follow <= anchors(p["content"][:4000])
+                for p in pages)
+        use_prior = continuation or bool(linked)
+        if use_prior and not pages:
             query += ". " + prior_question[:500]
         if resolved:
             query += " " + resolved
