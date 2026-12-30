@@ -36,7 +36,7 @@ from backend.src.voice_gateway.models.hermes_response import HermesResponse
 from backend.src.voice_gateway.dialogue import DialogueStore
 from backend.src.voice_gateway.answers import answer_contract_issue, validate_answer
 from backend.src.voice_gateway.knowledge.retrieval import VaultRetrieval
-from backend.src.voice_gateway.knowledge import review_voice
+from backend.src.voice_gateway.knowledge import review_voice, voice_ratings
 from backend.src.voice_gateway.usage.recorder import UsageRecorder
 
 logger = logging.getLogger(__name__)
@@ -126,6 +126,7 @@ class TextTurnProcessor:
             self.hermes = hermes
         self.dialogue = DialogueStore(knowledge.state / "dialogue.sqlite3") if knowledge else None
         self.knowledge = knowledge
+        self.voice_ratings = voice_ratings.VoiceRatings()
         self.review_voice = review_voice.VoiceReview(knowledge.vault) if knowledge else None
         self.git_sync = git_sync
         self.usage_recorder = usage_recorder
@@ -491,13 +492,19 @@ class TextTurnProcessor:
         return Exchange() if Exchange.available() else None
 
     def _review_command(self, request):
-        parsed = review_voice.command(request.transcript)
+        key = (request.channel, request.client_id, request.context_id)
+        rating = voice_ratings.command(request.transcript) if request.channel == "recorder" else None
+        if key in self.voice_ratings.sessions and request.transcript.strip().lower().rstrip(".!") == "отмена":
+            rating = ("cancel_vote", "")
+        if not rating:
+            self.voice_ratings.sessions.pop(key, None)
+        parsed = rating or review_voice.command(request.transcript)
         if parsed is None or self.review_voice is None:
             return None
         archive = Path(request.archive_dir)
         marker = archive / "review-command.json"
         exchange = self._review_exchange()
-        if exchange is None and not marker.exists():
+        if not rating and exchange is None and not marker.exists():
             return None
         self._persist_input(request, archive)
         replay = marker.exists()
@@ -511,12 +518,16 @@ class TextTurnProcessor:
         receipt = self.knowledge.receipt(source_id)
         response = HermesResponse(note={"knowledge": {"operation": "query"}}, reply="")
         if receipt is None:
-            response.reply = (self.review_voice.handle(request, exchange, parsed, replay=replay) if exchange else
-                              "Обзор противоречий сейчас недоступен.")
-            question = self.review_voice.offered(request)
-            if question is not None:
-                details["question"] = question
-                atomic_write_json(marker, details)
+            if rating:
+                response.reply = ("Повтор команды. Спросите гипотезу снова." if replay else
+                                  self.voice_ratings.handle(self.knowledge, key, rating))
+            else:
+                response.reply = (self.review_voice.handle(request, exchange, parsed, replay=replay) if exchange else
+                                  "Обзор противоречий сейчас недоступен.")
+                question = self.review_voice.offered(request)
+                if question is not None:
+                    details["question"] = question
+                    atomic_write_json(marker, details)
             receipt = self.knowledge.publish(source_id, request.context_id, response.note, {}, response.reply)
         response.reply = receipt["reply"]
         question = details.get("question")
