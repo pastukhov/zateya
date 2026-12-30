@@ -75,3 +75,27 @@ journalctl -u zateya-runner.service -n 30
 Для отката восстановите файл из копии .before-watchdog, выполните
 `sudo systemctl daemon-reload` и перезапустите zateya-runner.service.
 Поставка контейнеров и права sudo остаются прежними.
+
+## Проверка разделения Live и фонового анализа
+
+После автоматического выпуска проверьте на сервере оба контейнера из учётной
+записи администратора с доступом к Docker. Раннеру такой доступ не нужен.
+
+```bash
+for service in knowledge-semantic knowledge-review; do
+  container="zateya-${service}-1"
+  docker inspect --format '{{.Name}} {{.State.Health.Status}} {{.Config.Cmd}}' "$container"
+  docker exec "$container" cat /sys/fs/cgroup/cpu.max
+done
+```
+
+В обоих случаях ожидается `healthy`. На сервере с cgroup v2 у
+`knowledge-semantic` в команде есть `--voice-only`, а первое поле
+`cpu.max` равно `max`. У `knowledge-review` в команде есть `--background`,
+и первое поле равно половине второго. Контейнеры используют одно сетевое
+пространство для выхода через macvlan.
+
+Если остался только совмещённый процесс, сравните SHA-256
+`/opt/zateya/production/compose.yml` с `deploy/compose.production.yml`
+из выпущенного коммита. Замена статического файла вступает в силу при
+следующей автоматической поставке.
