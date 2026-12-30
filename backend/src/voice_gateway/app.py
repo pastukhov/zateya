@@ -37,6 +37,9 @@ from backend.src.voice_gateway.hermes.base import HermesClient
 from backend.src.voice_gateway.hermes.stage import HermesStage
 from backend.src.voice_gateway.metrics import init_metrics
 from backend.src.voice_gateway.pipeline import VoicePipeline
+from backend.src.voice_gateway.mobile.api import install_mobile_routes
+from backend.src.voice_gateway.mobile.store import MobileStore
+from backend.src.voice_gateway.mobile.worker import MobileWorker
 from backend.src.voice_gateway.knowledge.store import KnowledgeStore
 from backend.src.voice_gateway.knowledge.git_sync import GitSync
 from backend.src.voice_gateway.usage.pricing import PricingError, load_rates
@@ -327,6 +330,9 @@ def create_app(
         }) if git_sync is not None else None,
     )
     from .live_knowledge import install_commands
+    mobile_store = MobileStore(job_database, root, shared_text_processor.dialogue, initialize=False)
+    mobile_worker = MobileWorker(mobile_store, shared_text_processor, stt_provider, tts_provider)
+    install_mobile_routes(app, mobile_store, mobile_worker, device_tokens)
     install_commands(app, shared_text_processor, device_tokens, root)
     install_diagnostic_routes(app, diagnostics_store, device_tokens)
     install_firmware_routes(
@@ -341,6 +347,8 @@ def create_app(
         if cue_cache is not None:
             app.state.cue_task = asyncio.create_task(cue_cache.run(), name="device-cue")
         await job_worker.start()
+        mobile_store.initialize()
+        await mobile_worker.start()
         if alice_worker is not None:
             await alice_worker.start()
         if git_sync is not None:
@@ -368,6 +376,7 @@ def create_app(
             await alice_worker.close()
         if alice_auth is not None:
             await alice_auth.aclose()
+        await mobile_worker.close()
         await job_worker.close()
         await pipeline.close()
         if mp3_generations is not None:

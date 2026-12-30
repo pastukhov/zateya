@@ -148,11 +148,16 @@ with admin() as db:
     db.execute("CREATE DATABASE upgrade_check")
 with admin("upgrade_check") as db:
     db.execute("CREATE SCHEMA audit")
+    db.execute("CREATE SCHEMA queue")
+    db.execute("CREATE TABLE queue.voice_jobs(turn_id text PRIMARY KEY)")
+    db.execute("INSERT INTO queue.voice_jobs VALUES ('retained')")
     db.execute("CREATE TABLE public.version(number integer PRIMARY KEY)")
     db.execute("INSERT INTO public.version VALUES(1)")
     install(db)
     install(db)
-    assert db.execute("SELECT number FROM public.version").fetchall() == [(3,)]
+    assert db.execute("SELECT number FROM public.version").fetchall() == [(4,)]
+    assert db.execute("SELECT turn_id FROM queue.voice_jobs").fetchall() == [("retained",)]
+    assert db.execute("SELECT has_table_privilege('backend','queue.mobile_turns','INSERT')").fetchone()[0]
     assert db.execute("SELECT has_table_privilege('semantic','audit.live_revisions','INSERT')").fetchone()[0]
 PY
 "${compose[@]}" exec -T postgres python -m backend.src.voice_gateway.postgres.backup

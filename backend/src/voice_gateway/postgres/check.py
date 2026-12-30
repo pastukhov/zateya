@@ -55,7 +55,9 @@ def compare():
 
 def backend():
     from concurrent.futures import ThreadPoolExecutor
+    from uuid import uuid4
     from ..jobs.store import VoiceJobStore, JobConflict
+    from ..mobile.store import MobileStore, Turn
     from ..agents.sessions import AgentSessionStore
     from ..alice.store import AliceStore
     from ..usage.store import UsageStore
@@ -75,6 +77,14 @@ def backend():
     with ThreadPoolExecutor(4) as executor:
         claims = list(executor.map(claim, range(8)))
     assert sum(claims) == 1
+    mobile = MobileStore(jobs.database, root)
+    turn = Turn(str(uuid4()), str(uuid4()), "text")
+    with ThreadPoolExecutor(2) as executor:
+        first, duplicate = executor.map(lambda _: mobile.accept("phone", turn, b"one"), range(2))
+    assert first == duplicate and mobile.pending() == [first]
+    assert mobile.get("other", turn.request_id) is None
+    mobile.save(first, status="ready")
+    assert not mobile.pending()
     sessions = AgentSessionStore(root / "llm-sessions.sqlite3")
     sessions.initialize()
     sessions.begin("device", "one", "hash")

@@ -716,6 +716,8 @@ class KnowledgeStore:
                 spoken += f' Тема: «{topic_title}».' if topic else ' Тема пока не определена.'
             receipt = {**({"topic_path": topic} if organization else {}), "reply": spoken, "source_id": source_id, "idea_id": idea,
                        "operation": operation, "pages": [c["path"] for c in changes]}
+            if context.get("pending_clarification") and proposal.evidence_sources:
+                receipt["evidence_sources"] = sorted(materialize.intersection(proposal.evidence_sources))
             # Materialize evidence in the same crash journal only after every
             # note mutation has passed validation. Raw dictation links are data.
             for sid in sorted(materialize):

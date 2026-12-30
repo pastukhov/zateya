@@ -146,6 +146,19 @@ else:
         assert request('/api/voice/audio-test?unexpected=1', upgrade=True)[0] == 400
         assert request('/api/voice/audio-test', upgrade=True)[0] == 204
         assert request('/api/voice/audio-test', upgrade=True, token='wrong')[0] == 401
+        mobile = '/api/voice/mobile'
+        lookup = mobile + '/requests/' + str(uuid.uuid4())
+        for path in [mobile + '/profile', lookup, lookup + '/audio']:
+            assert request(path)[0] == 200
+            assert request(path, token='wrong')[0] == 401
+            assert request(path, 'POST', b'')[0] == 405
+        for path in [lookup + '/answer', mobile + '/history', mobile + '/requests/all']:
+            assert request(path)[0] == 404
+        upload = mobile + '/turns'
+        assert request(upload)[0] == 405
+        assert request(upload, 'POST', b'pcm', token='wrong')[0] == 401
+        assert request(upload, 'POST', b'pcm')[0] == 200
+        assert request(upload, 'POST', b'x'*19200001)[0] == 413
         assert request('/api/voice/turns')[0] == 405
         for path in ['/api/device/cues/generation', '/api/device/cues/mp3/'+'a'*64+'/listening.mp3', '/api/voice/history', '/api/voice/turns/'+str(uuid.uuid4())+'/answer', '/api/firmware/manifest', '/api/voice/turns/'+str(uuid.uuid4()),
                      '/api/device/cues/listening?codec=opus-v1', '/api/device/cues/audio/'+'a'*64+'.vop', '/api/device/cues/listening', '/api/device/cues/processing', '/api/device/cues/offline',
