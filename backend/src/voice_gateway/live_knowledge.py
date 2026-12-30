@@ -9,6 +9,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .jobs.auth import owns_device
+from .knowledge import voice_ratings
 from .knowledge.review_voice import parse_command
 from .knowledge.store import metadata, title_filename
 from .models.hermes_response import HermesNote
@@ -18,6 +19,7 @@ from .text_turns import TextTurnRequest
 class Utterance(BaseModel):
     session: str = Field(pattern=r"^[a-f0-9]{32}$")
     sequence: int = Field(ge=0, strict=True)
+    idea: str = Field(default="", max_length=400)
     text: str = Field(min_length=1, max_length=4000)
 
 
@@ -30,12 +32,12 @@ class Conversation:
     previous: str | None = None
 
 
-def execute(processor, root, device, session, state, text, parsed):
+def execute(processor, root, device, session, state, text, parsed, idea=""):
     kind, body = parsed
     pending, state.pending = state.pending, None
     key = ("live", session, device)
-    if kind in ("hypothesis", "rate", "vote", "cancel_vote"):
-        return processor.voice_ratings.handle(processor.knowledge, key, parsed)
+    if kind in ("topic", "hypothesis", "rate", "vote", "cancel_vote"):
+        return processor.voice_ratings.handle(processor.knowledge, key, parsed, idea)
     processor.voice_ratings.sessions.pop(key, None)
     if kind == "cancel":
         return "Отменено."
@@ -86,7 +88,7 @@ def install_commands(app, processor, tokens, root):
         device = request.headers.get("X-Device-Id", "")
         if not device or not owns_device(device, request.headers.get("Authorization"), tokens):
             raise HTTPException(401)
-        parsed = parse_command(item.text)
+        parsed = voice_ratings.dialog(item.text) or parse_command(item.text)
         if not parsed:
             raise HTTPException(400)
         if processor.knowledge is None:
@@ -106,5 +108,5 @@ def install_commands(app, processor, tokens, root):
             state.sequence, state.text = item.sequence, item.text
             state.reply = "Не удалось подтвердить результат записи."
             state.reply = await asyncio.to_thread(execute, processor, root, device, item.session,
-                                                  state, item.text, parsed)
+                                                  state, item.text, parsed, item.idea)
             return {"reply": state.reply}
