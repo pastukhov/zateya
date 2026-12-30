@@ -124,5 +124,15 @@ def prioritize(question, rows, documents, statuses, resolve, prior_paths, matche
                  for title, section in sections(rows[path][4])
                  if section not in first and first not in section]
         score, second = max(extra, key=lambda pair: pair[0], default=(0, None))
+        if not score and len(first) == 1600:
+            text = rows[path][4]
+            start = text.index(first) + len(first)
+            level = first.index(" ")
+            end = re.compile(r"(?m)^#{1,%d} " % level).search(text, start)
+            tail = text[start:end.start() if end else None]
+            missing = focus - anchors(first)
+            chunks = (tail[i:i+1600] for i in range(0, len(tail), 1360))
+            score, second = max(((len(missing & anchors(chunk)), chunk) for chunk in chunks),
+                                key=lambda pair: pair[0], default=(0, None))
         passages[path] = [first, second] if score else [first]
     return labels, passages

@@ -202,8 +202,7 @@ class VaultRetrieval:
             old = set(terms((prior or {}).get('question', '')))
             prior_paths = set((prior or {}).get('paths', [])[:8])
             from .current_evidence import BOOKING, period_filter, prioritize
-            if BOOKING.search(question):
-                query.update(terms('бронирования бронь'))
+
         # Only voice search uses a semantic ranker. It can see neither
         # rejected documents nor descriptors from outside the current scan.
         similarities = {}
@@ -221,6 +220,9 @@ class VaultRetrieval:
                 samples[path] = [(pos, title[:100] + "\n" + body[pos:pos+650]) for pos in positions]
             similarities = semantic(question, samples)
         filler = set(terms("меня мой моя наши наш мне устроен устроена расскажи пожалуйста подробнее какие покажи напомни"))
+        required = min(2, max(1, len(query - filler)))
+        if refine is not None and BOOKING.search(question):
+            query.update(terms('бронирования бронь'))
         focus = query - filler
         spoken = set(terms(question.split(". ", 1)[0])) - filler
         relevant = set()
@@ -265,7 +267,7 @@ class VaultRetrieval:
                 # unrelated body matches into evidence for a specific subject.
                 anchors = spoken if len(spoken) >= 2 else focus
                 confident = (path in prior_paths or bool(top)
-                             or len(anchors & bodies[path]) >= min(2, max(1, len(anchors)))
+                             or len(anchors & bodies[path]) >= required
                              or bool(boundary_terms and primary_sequence(record[4]))
                              or similarity >= (.46 if exact else .50))
                 if not confident:

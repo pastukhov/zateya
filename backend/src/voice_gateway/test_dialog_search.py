@@ -284,3 +284,15 @@ def test_multiple_current_sections(tmp_path):
     page = dialog_search(tmp_path, "Какой маршрут поездки и какие отели забронированы?")["retrieved_pages"][0]
     assert "Риф" in page["content"] and "Маяк" in page["content"]
     assert "Лагуна" not in page["content"]
+
+
+def test_long_decision_retains_duration(tmp_path):
+    write(tmp_path, "trip.md", "# План поездки\n## Основной маршрут\nПорт → Риф\n" +
+          "Описание дороги. " * 150 + "Переезд занимает 42 часа.")
+    page = dialog_search(tmp_path, "Какой маршрут поездки и сколько занимает переезд?")["retrieved_pages"][0]
+    assert "42 часа" in page["content"] and "Риф" in page["content"]
+
+
+def test_single_booking_anchor(tmp_path):
+    write(tmp_path, "trip.md", "# Поездка\nБронь: ABC123. Отель Маяк.")
+    assert dialog_search(tmp_path, "Где бронь?")["retrieved_pages"]
