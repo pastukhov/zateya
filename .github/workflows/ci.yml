@@ -4,6 +4,10 @@ on:
   pull_request:
     branches: [main]
   workflow_call:
+    outputs:
+      android_tag:
+        description: Stable Android release selected for this push
+        value: ${{ jobs.gateway-tests.outputs.android_tag }}
 
 permissions:
   contents: read
@@ -13,10 +17,13 @@ jobs:
     name: Gateway tests
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      android_tag: ${{ steps.android.outputs.android_tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -61,12 +68,45 @@ jobs:
           cache-dependency-path: |
             android/**/*.gradle.kts
             android/gradle/wrapper/gradle-wrapper.properties
+      - name: Select Android release
+        id: android
+        shell: bash
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          releases=$(
+            gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' |
+              jq -sc '[.[][] | select(.tag_name | startswith("android-v"))
+                       | {tag_name, draft, prerelease, published_at}]'
+          )
+          previous=$(jq -r '[.[] | select(.draft == false and .prerelease == false)]
+                            | max_by(.published_at).tag_name // ""' <<< "$releases")
+          reserved=$(jq -r '.[].tag_name' <<< "$releases")
+          tag=$(android/release/prepare.sh "$previous" "$reserved")
+          echo "android_tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Test, lint and build Android
         working-directory: android
-        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest
+        env:
+          ANDROID_TAG: ${{ steps.android.outputs.android_tag }}
+        run: |
+          args=()
+          if [[ -n "$ANDROID_TAG" ]]; then
+            version=$(release/version.sh "$ANDROID_TAG")
+            read -r name code <<< "$version"
+            args=("-PreleaseName=$name" "-PreleaseCode=$code")
+          fi
+          ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest assembleRelease "${args[@]}"
       - uses: actions/upload-artifact@v4
         with:
           name: zateya-android-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: steps.android.outputs.android_tag != ''
+        with:
+          name: zateya-unsigned-${{ github.sha }}
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
