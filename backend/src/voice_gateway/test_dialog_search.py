@@ -253,3 +253,26 @@ def test_followup_with_different_subject_discards_shared_word(tmp_path):
     result = dialog_search(tmp_path, "А какая диагностика сервера?", prior(q, dialog_search(tmp_path, q)))
     assert not result["dialog_hints"]["used_prior_search"]
     assert result["retrieved_pages"][0]["path"] == "server.md"
+
+
+def test_linked_source_keeps_relevant_window(tmp_path):
+    write(tmp_path, "build.md", "## Принятое решение\nСистема сборки [[protocol]]")
+    write(tmp_path, "protocol.md", "---\nstatus: confirmed\n---\n## Итоги настройки\nГотово\n"
+          "## Испытания сборки\nСборка занимает 42 секунды.")
+    result = dialog_search(tmp_path, "Какое решение по системе сборки принято и сколько занимает сборка?")
+    assert any("42 секунды" in p["content"] for p in result["retrieved_pages"])
+
+
+def test_short_link_followup(tmp_path):
+    write(tmp_path, "trip/plan.md", "## Основной маршрут\nПорт [[hotels|Брони]]")
+    write(tmp_path, "trip/hotels.md", "---\nstatus: confirmed\n---\nОтели у порта")
+    q = "Какой маршрут?"
+    result = dialog_search(tmp_path, "А отели?", prior(q, dialog_search(tmp_path, q)))
+    assert result["dialog_hints"]["used_prior_search"]
+
+
+def test_comparison_shares_month(tmp_path):
+    for year in (2026, 2027):
+        write(tmp_path, f"{year}.md", f"# Маршрут на январь {year}\nПорт")
+    result = dialog_search(tmp_path, "Сравни маршруты на январь 2027 и 2026 годов")
+    assert len(result["retrieved_pages"]) == 2

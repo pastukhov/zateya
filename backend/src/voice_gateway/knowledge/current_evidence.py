@@ -22,6 +22,9 @@ def period_filter(question):
     years = set(re.findall(r'\b(?:в|на|за)\s+((?:19|20)\d{2})\b(?=\s*(?:год|г\.|[?!]|$))', question, re.I))
     periods = {(m[1].casefold(), m[2]) for m in MONTH_YEAR.finditer(question)
                if not re.search(r'(?i)\b(?:до|после|с|раньше|позже)\s*$', question[:m.start()])}
+    # A comparison may share one month between multiple years.
+    if len(evidence_years(question)) > 1:
+        return lambda row: True
     years.update(year for _, year in periods)
 
     def matches(row):
@@ -111,7 +114,7 @@ def prioritize(question, rows, documents, statuses, resolve, prior_paths, matche
                 continue
             labels[target] = 'linked_source'
             linked = max(sections(row[4]), key=lambda s: len(focus & anchors(s[0])), default=None)
-            if linked and target not in passages:
+            if linked and focus & anchors(linked[0]) and target not in passages:
                 passages[target] = linked[1]
             rows[target] = (max(row[0], rows[source][0]-1), *row[1:])
     return labels, passages

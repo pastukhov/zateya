@@ -179,10 +179,8 @@ def dialog_search(vault, question, prior_search=None, *, semantic=None, rerank=T
         linked = False
         if leader and follow and re.match(r"(?i)^а\s", query.strip()):
             text = leader["content"][:4000]
-            targets = {link.split("|", 1)[0].split("#", 1)[0].strip().removesuffix(".md")
-                       for link in re.findall(r"\[\[([^\]\n]+)\]\]", text)}
             linked = follow <= anchors(text) or any(
-                p["path"].removesuffix(".md") in targets and follow <= anchors(p["content"][:4000])
+                p["path"] in leader["targets"] and follow <= anchors(p["content"][:4000])
                 for p in pages)
         use_prior = continuation or bool(linked)
         if use_prior and not pages:

@@ -175,11 +175,28 @@ class VaultRetrieval:
         prior_paths=set((prior or {}).get('paths',[])[:8])
         (documents, headlines, bodies, statuses, by_name, categories,
          scanned, skipped, truncated) = self._scan(start, prior_paths)
+        # Resolve references against the safely scanned corpus only.
+        def resolve(source,target):
+            if target.startswith('[[') and target.endswith(']]'):
+                target = target[2:-2]
+            target=target.strip().split('|',1)[0].split('#',1)[0]
+            if not target or Path(target).is_absolute() or '..' in Path(target).parts:return None
+            if not target.endswith('.md'):target+='.md'
+            paths=[target,(Path(source).parent/target).as_posix()]
+            selected=next((path for path in paths if path in documents),None)
+            if selected:return selected
+            matches = by_name.get(Path(target).name, [])
+            if '/' in target:
+                matches = [path for path in matches if path.endswith('/' + target)]
+            return matches[0] if len(matches)==1 else None
         if refine is not None:
             # The caller can refine an ASR query using only current, permitted
             # prior notes already read by this scan. Never reopen paths from history.
             prior_pages = [dict(path=path, title=documents[path][3], content=documents[path][4])
                            for path in sorted(prior_paths & documents.keys())]
+            for page in prior_pages:
+                page["targets"] = {resolve(page["path"], name) for name in
+                                   re.findall(r"\[\[([^\]\n]+)\]\]", page["content"][:4000])}
             question, prior = refine(question, prior_pages)
             query = set(terms(question))
             old = set(terms((prior or {}).get('question', '')))
@@ -269,20 +286,6 @@ class VaultRetrieval:
                 elif re.search(r'(?im)^#{1,6} (?:принятое решение|окончательн|утвержд)', record[4]):
                     score += 4
             candidates.append((score,direct,*record[2:]))
-        # Resolve references against the safely scanned corpus only.
-        def resolve(source,target):
-            if target.startswith('[[') and target.endswith(']]'):
-                target = target[2:-2]
-            target=target.strip().split('|',1)[0].split('#',1)[0]
-            if not target or Path(target).is_absolute() or '..' in Path(target).parts:return None
-            if not target.endswith('.md'):target+='.md'
-            paths=[target,(Path(source).parent/target).as_posix()]
-            selected=next((path for path in paths if path in documents),None)
-            if selected:return selected
-            matches = by_name.get(Path(target).name, [])
-            if '/' in target:
-                matches = [path for path in matches if path.endswith('/' + target)]
-            return matches[0] if len(matches)==1 else None
         related={};neighbors=0
         votes = {}
         for score,direct,path,title,content,sha in sorted(candidates,key=lambda p:(-p[0],p[2]))[:(24 if expanded else 8)]:
