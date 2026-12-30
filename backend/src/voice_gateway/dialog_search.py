@@ -171,8 +171,12 @@ def dialog_search(vault, question, prior_search=None, *, semantic=None, rerank=T
         choices = [page["title"] for page in pages]
         choices.extend(label for _, _, items, _ in _sequences(pages) for label in items)
         resolved = _match_term(query.split(". ", 1)[0], choices, fuzzy=True)
-        use_prior = continuation
-        if continuation and not pages:
+        from .knowledge.current_evidence import anchors
+        follow = anchors(query)
+        linked = (re.match(r"(?i)^а\s", query.strip()) and follow and
+                  any(follow & anchors(p["content"][:4000]) for p in pages))
+        use_prior = continuation or bool(linked)
+        if use_prior and not pages:
             query += ". " + prior_question[:500]
         if resolved:
             query += " " + resolved

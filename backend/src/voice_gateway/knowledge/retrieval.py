@@ -184,6 +184,9 @@ class VaultRetrieval:
             query = set(terms(question))
             old = set(terms((prior or {}).get('question', '')))
             prior_paths = set((prior or {}).get('paths', [])[:8])
+            from .current_evidence import BOOKING, period_filter, prioritize
+            if BOOKING.search(question):
+                query.update(terms('бронирования бронь'))
         # Only voice search uses a semantic ranker. It can see neither
         # rejected documents nor descriptors from outside the current scan.
         similarities = {}
@@ -308,10 +311,11 @@ class VaultRetrieval:
             by_path[path]=(max(record[0],score),*record[1:])
         from .quality import expansion
         extra, pattern = expansion(question) if refine else ('', '')
-        years = set(re.findall(r'\b(?:в|на|за)\s+((?:19|20)\d{2})\b(?=\s*(?:год|г\.|[?!]|$))', question, re.I)) if refine else set()
-        if years:
-            by_path = {p: row for p, row in by_path.items()
-                       if years.intersection(evidence_years(row[3]+' '+row[4]))}
+        labels, passages = {}, {}
+        if refine:
+            matches_period = period_filter(question)
+            by_path = {p: row for p, row in by_path.items() if matches_period(row)}
+            labels, passages = prioritize(question, by_path, documents, statuses, resolve, prior_paths, matches_period)
         # Retry weak factual matches on the same permitted snapshot. Expanded
         # words never qualify a new document without the original anchors.
         if pattern:
@@ -371,6 +375,9 @@ class VaultRetrieval:
                     if lexical_best and 3 <= lexical_best[0] < vector_score:
                         windows.append((vector_score, *lexical_best[1:]))
                 windows.append((vector_score, offset, excerpt))
+            if path in passages:
+                passage = passages[path]
+                windows.append((max(w[0] for w in windows)+1, text.index(passage), passage))
             ranked=sorted(windows,key=lambda item:(-item[0],item[1]))
             best=ranked[0][0]
             chosen=[]
@@ -412,6 +419,8 @@ class VaultRetrieval:
                 candidates_quotes.append(dict(id=ref,quote=snippet));quote_budget-=len(snippet)
             pages.append(dict(path=path,title=title,content=content,sha256=sha,quotes=candidates_quotes,
                               link=canonical_link(self.vault,path),content_truncated=len(content)<len(text)))
+            if path in labels:
+                pages[-1]["evidence_status"] = labels[path]
             budget-=len(content)
         return {'retrieved_pages':pages,'search':dict(coverage='bounded_local_scan',scanned_files=scanned,
                 skipped_files=skipped,truncated=truncated,matched_files=len(candidates),max_files=self.max_files,

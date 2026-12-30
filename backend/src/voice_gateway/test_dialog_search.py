@@ -153,3 +153,71 @@ def test_query_expansion_cannot_admit_an_unrelated_page(tmp_path):
     r = dialog_search(tmp_path, "Как устроен домашний сервер?. Инфраструктура Docker",
                       semantic=lambda *_: {"old.md": (.438, 0), "guide.md": (.372, 0)})
     assert r["retrieved_pages"] == []
+
+
+def test_month_route_and_confirmed_hotels(tmp_path):
+    plan = "Затея/wiki/concepts/winter.md"
+    facts = "Затея/ideas/records.md"
+    write(tmp_path, plan, "# Поездка в январе 2027\n## Основной маршрут\n"
+          "**Гавань → Маяк → Берег**\n[[Затея/ideas/records|Актуальные брони]]\n"
+          "[[Затея/ideas/hidden|Подтверждённые заказы]]\n## Другой вариант\nГавань → Риф → Порт")
+    write(tmp_path, facts, "---\nprivate: true\nstatus: active\ntitle: Бронирования и логистика 2027\n---\n"
+          "Описание транспорта. " + "другое " * 300 + "\n## Подтверждённые отели\n| 2 → 4 января | Альбатрос |\n| 4 → 5 января | нет подтверждения |")
+    write(tmp_path, "Затея/ideas/hidden.md", "---\nai_review: false\n---\n## Подтверждённые заказы\nСекрет")
+    for i in range(8):
+        write(tmp_path, f"draft{i}.md", "---\nstatus: draft\ncategory: wiki/concepts/winter\n"
+              f"title: Маршрут на январь {i}\n---\nГавань → Риф → Порт")
+    write(tmp_path, "old.md", "# Маршрут на январь\n> **Историческая версия планирования**\nГавань → Риф")
+    write(tmp_path, "catalog.md", "# Отели с наградами\nПодборка гостиниц на январь")
+    write(tmp_path, "service.md", "# Docker\nКонтейнеры")
+    for question in ("Какой у нас маршрут на январь?", "Маршрут на январь 2027 года"):
+        result = dialog_search(tmp_path, question, rerank=False)
+        pages = result["retrieved_pages"]
+        assert [p['path'] for p in pages[:2]] == [plan, facts]
+        assert "Маяк" in pages[0]["content"] and "Альбатрос" in pages[1]["content"]
+        assert "Секрет" not in str(pages)
+    context = prior(question, result)
+    for q in ("А какие отели у нас забронированы?", "А что с бронями?", "А отели?", "А по гостиницам?"):
+        answer = dialog_search(tmp_path, q, context, rerank=False)
+        assert answer["dialog_hints"]["used_prior_search"]
+        assert answer["retrieved_pages"][0]["path"] == facts
+    assert dialog_search(tmp_path, "Какие есть брони отелей на январь?")["retrieved_pages"][0]["path"] == facts
+    assert not dialog_search(tmp_path, "А что с Docker?", context)["dialog_hints"]["used_prior_search"]
+    historical = dialog_search(tmp_path, "Сравни варианты маршрута на январь")
+    assert any(p["path"].startswith("draft") for p in historical["retrieved_pages"])
+
+
+def test_current_technical_decision_and_linked_record(tmp_path):
+    write(tmp_path, "active.md", "---\nstatus: approved\ntitle: Система сборки\n---\n"
+          "## Принятое решение\nСборка на сервере. [[protocol|Протокол испытаний]]")
+    write(tmp_path, "protocol.md", "---\nstatus: confirmed\n---\nПроверка пройдена.")
+    write(tmp_path, "draft.md", "---\nstatus: superseded\ntitle: Решение системы сборки\n---\nСтарый процесс")
+    pages = dialog_search(tmp_path, "Какое решение по системе сборки принято?")["retrieved_pages"]
+    assert [p["path"] for p in pages[:2]] == ["active.md", "protocol.md"]
+
+
+def test_month_and_year_exclude_other_editions_and_links(tmp_path):
+    write(tmp_path, "winter.md", "# Маршрут на январь 2027\n## Основной маршрут\n"
+          "Гавань → Маяк → Берег. Позже сравним с поездкой 2028 года. [[old]]")
+    write(tmp_path, "old.md", "---\nstatus: confirmed\ntitle: Заказы на январь 2026\n---\nГавань")
+    assert not dialog_search(tmp_path, "Маршрут на январь 2028 года")["retrieved_pages"]
+    pages = dialog_search(tmp_path, "Маршрут на январь 2027 года")["retrieved_pages"]
+    assert [p['path'] for p in pages] == ['winter.md']
+
+
+def test_active_note_preserves_requested_section(tmp_path):
+    write(tmp_path, "plan.md", "---\nstatus: active\ntitle: План запуска\n---\n"
+          "## Подтверждённые даты\nМарт.\n" + "Описание. "*240 +
+          "\n## Диагностика сервиса\nЖурнал доступен через консоль.")
+    result = dialog_search(tmp_path, "План запуска — где диагностика сервиса?")
+    assert "через консоль" in result["retrieved_pages"][0]["content"]
+
+
+def test_plans_use_primary_section_not_a_coincidental_date(tmp_path):
+    write(tmp_path, "topic.md", "# Отпуск в январе 2027\n## Основной план\nПосетить заповедник.")
+    write(tmp_path, "other.md", "---\nstatus: active\ntitle: Визы на январь 2027\n---\n"
+          "## Подтверждённые даты\nПаспорт действителен до 2028 года.")
+    write(tmp_path, "archive.md", "# Визы\nДействуют до марта 2028 года. План на январь 2027.")
+    result = dialog_search(tmp_path, "Что у нас запланировано на январь?")
+    assert result["retrieved_pages"][0]["path"] == "topic.md"
+    assert not dialog_search(tmp_path, "План на январь 2028 года")["retrieved_pages"]
