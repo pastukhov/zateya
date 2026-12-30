@@ -172,6 +172,8 @@ def updates(store, previous, notes, pairs, spans, decisions, reports, today):
     articles, pages = build(notes, groups, spans, reports, decisions, cards)
     extra, branches = trails.build(store, notes, pairs, spans, decisions, today)
     pages.update(extra)
+    from .grounding import overview
+    pages["Домашний сервер"] = overview()
     topics = []
     active = {ROOT + tag + '.md': (tag, paths) for tag, paths in groups.items()}
     changes, index = [], []

@@ -219,7 +219,7 @@ class VaultRetrieval:
                 positions = sorted({start + span*i//3 for i in range(4)}) if span > 300 else [start]
                 samples[path] = [(pos, title[:100] + "\n" + body[pos:pos+650]) for pos in positions]
             similarities = semantic(question, samples)
-        filler = set(terms("меня мой моя наши наш мне устроен устроена расскажи пожалуйста подробнее какие покажи напомни"))
+        filler = set(terms("про нас работает работают меня мой моя наши наш нашем нашей моего мне устроен устроена расскажи пожалуйста подробнее какие покажи напомни"))
         required = min(2, max(1, len(query - filler)))
         if refine is not None and BOOKING.search(question):
             query.update(terms('бронирования бронь'))
@@ -266,10 +266,11 @@ class VaultRetrieval:
                 # Expanded terms improve ranking but cannot on their own turn
                 # unrelated body matches into evidence for a specific subject.
                 anchors = spoken if len(spoken) >= 2 else focus
+                semantic_floor = .60 if required > 1 and not top else (.46 if exact else .50)
                 confident = (path in prior_paths or bool(top)
                              or len(anchors & bodies[path]) >= required
                              or bool(boundary_terms and primary_sequence(record[4]))
-                             or similarity >= (.46 if exact else .50))
+                             or similarity >= semantic_floor)
                 if not confident:
                     continue
                 relevant.add(path)
