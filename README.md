@@ -2,6 +2,8 @@
 
 Затея — голосовой помощник. С ней можно работать через [приложение для Android](android/README.md), карманный диктофон на M5Stack StickS3 или CoreS3 Lite и навык Яндекс Алисы «Моя затея». Она превращает поток мыслей в заметки Obsidian и связанную LLM Wiki, помогает развивать идеи и сохраняет планы и задания по принципу «Ramble your idea, then build».
 
+[Скачать Затею для Android 8 и новее](https://github.com/pastukhov/zateya/releases/latest/download/Zateya.apk) · [GitHub Releases](https://github.com/pastukhov/zateya/releases/latest)
+
 Документация: [Русский](docs/ru/index.md) · [English](docs/en/index.md).
 
 В проект входят Android-клиент, прошивка и один серверный Voice Gateway. Gateway выполняет распознавание речи, обращается к настроенному OpenAI-совместимому Chat Completions endpoint, проверяет и записывает Markdown в Obsidian, синтезирует ответ и в фоне публикует изменения через Git. Codex CLI и аккаунт Codex не требуются. Все постоянные каталоги лежат рядом с Compose в `data/`.

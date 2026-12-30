@@ -177,3 +177,35 @@ jobs:
           PY
       - name: Apply images and wait for health checks
         run: sudo -n /usr/bin/systemctl restart zateya.service
+
+  android-release:
+    needs: [required-ci, restart]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
+      needs.required-ci.result == 'success' && needs.restart.result == 'success' && needs.required-ci.outputs.android_tag != ''
+    runs-on: ubuntu-24.04
+    environment: android-release
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    env:
+      ANDROID_TAG: ${{ needs.required-ci.outputs.android_tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: zateya-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/unsigned
+      - name: Sign and verify Android release
+        env:
+          ZATEYA_KEYSTORE_BASE64: ${{ secrets.ZATEYA_KEYSTORE_BASE64 }}
+          ZATEYA_KS_PASSWORD: ${{ secrets.ZATEYA_KS_PASSWORD }}
+          ZATEYA_CERT_SHA256: ${{ vars.ZATEYA_CERT_SHA256 }}
+        run: android/release/sign.sh "$RUNNER_TEMP/unsigned/app-release-unsigned.apk" "$RUNNER_TEMP/signed" "$ANDROID_TAG" "$GITHUB_SHA"
+      - name: Publish verified Android release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: android/release/publish.sh "$GITHUB_REPOSITORY" "$ANDROID_TAG" "$RUNNER_TEMP/signed"
