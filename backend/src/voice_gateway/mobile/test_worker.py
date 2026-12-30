@@ -1,12 +1,12 @@
 import asyncio
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from backend.src.voice_gateway.knowledge.store import KnowledgeStore
 from backend.src.voice_gateway.test_pipeline import FakeSTT, FakeTTS
 from backend.src.voice_gateway.test_recorder_dialogue import DialogueAgent, question
-from backend.src.voice_gateway.text_turns import TextTurnProcessor
+from backend.src.voice_gateway.text_turns import TextTurnError, TextTurnProcessor
 
 from .store import Conflict, MobileStore
 from .test_store import turn
@@ -184,8 +184,6 @@ def test_backoff_survives_restart_without_blocking_other_chats(tmp_path):
 @pytest.mark.parametrize("code", ["agent_unavailable", "agent_rate_limited", "agent_timeout",
                                   "knowledge_sync_failed"])
 def test_transient_failures_keep_transcript_and_use_bounded_delays(tmp_path, code):
-    from backend.src.voice_gateway.text_turns import TextTurnError
-    from unittest.mock import AsyncMock
     store, processor, worker = setup(tmp_path, no_note)
     job = store.accept("a", turn(), b"00")
     process = processor.process
@@ -200,6 +198,37 @@ def test_transient_failures_keep_transcript_and_use_bounded_delays(tmp_path, cod
     ready = asyncio.run(worker.process(job))
     assert ready.status == "ready" and ready.error is None
     assert worker.stt.transcribe.call_count == 1
+
+
+@pytest.mark.parametrize("code,outcome,retries", [
+    ("agent_timeout", "timeout", 8),
+    ("agent_unavailable", "error", 8),
+    ("agent_auth_required", "error", 0),
+    ("question_expired", "error", 0),
+    ("stt_failed", "error", 0),
+])
+def test_failure_finishes_usage_once_after_last_attempt(tmp_path, code, outcome, retries):
+    store, processor, worker = setup(tmp_path)
+    job = store.accept("a", turn(), b"00")
+    processor.usage_recorder = AsyncMock()
+    finish = processor.usage_recorder.finish_turn_async
+    if code == "question_expired":
+        store.check_question = Mock(side_effect=Conflict(code))
+    elif code == "stt_failed":
+        worker.stt.transcribe.return_value = Mock(text=" ")
+    else:
+        processor.process = AsyncMock(side_effect=TextTurnError(code))
+    worker.clock = lambda: job.retry_at
+    for _ in range(retries):
+        job = asyncio.run(worker.process(job))
+        assert job.status == "queued"
+        finish.assert_not_awaited()
+    failed = asyncio.run(worker.process(job))
+    assert failed.status == "failed" and failed.error == code
+    assert asyncio.run(worker.process(job)) == failed
+    finish.assert_awaited_once_with(
+        job.turn_id, channel="mobile", outcome=outcome, operation="none", note_saved=False,
+    )
 
 
 def test_recover_after_publication_never_repeats_model_or_write(tmp_path):

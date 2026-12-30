@@ -85,3 +85,21 @@ def test_question_conflicts_include_public_question(tmp_path):
         expired = client.post(BASE+"/turns", headers=h, json={"text":"да"})
         assert expired.status_code == 409
         assert expired.json()["detail"]["error"] == "question_expired"
+
+
+def test_live_history(client):
+    h = headers("recording")
+    path = BASE + "/history"
+    assert client.post(BASE+"/turns", headers={**h, "X-Kind": "voice"}, content=b"00").status_code == 400
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers=AUTH).status_code == 400
+    assert client.post(BASE+"/turns", headers=h, content=b"00").status_code == 202
+    for _ in range(100):
+        turns = client.get(path, headers=h).json()
+        if turns:
+            break
+        time.sleep(.02)
+    assert turns == [{"question": client.get(BASE+"/requests/"+h["X-Request-Id"],
+                                            headers=h).json()["transcript"], "answer": "ответ"}]
+    assert client.get(path, headers={**h, **OTHER}).json() == []
+    assert client.get(path, headers=headers("text")).json() == []

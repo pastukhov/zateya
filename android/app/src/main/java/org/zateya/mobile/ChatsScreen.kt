@@ -1,5 +1,7 @@
 package org.zateya.mobile
 
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -10,12 +12,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlin.math.sin
 import kotlinx.coroutines.launch
 
 internal fun List<Turn>.chatTitle() = firstOrNull()?.let { turn ->
   turn.text.take(72).ifBlank {
-    if (turn.kind == "recording") "Запись от ${turn.createdAt.stamp()}" else "Голосовое сообщение"
+    if (turn.kind == "recording") "Запись от ${turn.createdAt.stamp()}" else "Новый диалог"
   }
 } ?: "Новый диалог"
 
@@ -58,7 +72,7 @@ internal fun ChatsScreen(state: Snapshot, now: Long, open: (String) -> Unit) {
 @Composable
 internal fun ChatScreen(
   turns: List<Turn>, conversationId: String, local: Boolean, actions: Actions, now: Long,
-  canRecord: Boolean, record: () -> Unit
+  canTalk: Boolean, startLive: () -> Unit
 ) {
   val question = turns.lastOrNull { it.hasQuestion() && it.expiresAt > now }
   val expired = turns.lastOrNull()?.let { it.hasQuestion() && it.expiresAt <= now } == true
@@ -79,7 +93,7 @@ internal fun ChatScreen(
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-      if (turns.isEmpty()) item { Text("Напишите сообщение или запишите голосовое.") }
+      if (turns.isEmpty()) item { Text("Напишите сообщение или начните разговор в Live.") }
       items(turns, key = { it.id }) { turn ->
         Column(Modifier.fillMaxWidth()) {
           Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(18.dp),
@@ -97,7 +111,6 @@ internal fun ChatScreen(
               }
               TurnStatus(turn, now, local)
               if (turn.state == "draft") DraftButtons(turn, actions, question)
-              else if (turn.kind == "voice" && turn.path != null) DeleteAudio(turn, actions)
             }
           }
           if (turn.reply.isNotBlank() || turn.hasQuestion()) {
@@ -130,8 +143,12 @@ internal fun ChatScreen(
           OutlinedTextField(text, { text = it }, Modifier.weight(1f),
             enabled = !sending, placeholder = { Text(if (answer != null) "Ответ…" else "Сообщение…") },
             maxLines = 4, shape = RoundedCornerShape(22.dp), isError = text.isNotBlank() && !valid)
-          IconButton(onClick = record, enabled = canRecord && !sending) {
-            Icon(Icons.Rounded.Mic, "Записать сообщение")
+          Spacer(Modifier.width(6.dp))
+          FilledTonalButton(onClick = startLive, enabled = canTalk && !sending,
+            contentPadding = PaddingValues(horizontal = 10.dp)) {
+            Icon(Icons.Rounded.GraphicEq, "Начать Live", Modifier.size(20.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Live")
           }
           FilledIconButton(
             enabled = valid && !sending && (answer != null || (question == null && answering == null)),
@@ -153,6 +170,104 @@ internal fun ChatScreen(
           ) { Icon(Icons.Rounded.ArrowUpward, "Отправить") }
         }
         if (text.isNotBlank() && !valid) Text("Не более 4000 символов", color = MaterialTheme.colorScheme.error)
+      }
+    }
+  }
+}
+
+@Composable
+internal fun LiveChat(store: Store, conversationId: String, title: String, close: () -> Unit) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var status by remember { mutableStateOf("Подключение…") }
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  DisposableEffect(conversationId, lifecycle) {
+    var session: LiveSession? = null
+    val job = scope.launch {
+      try {
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+          close()
+          return@launch
+        }
+        val gateway = store.liveGateway(conversationId)
+        session = LiveSession(context, gateway, conversationId,
+          onStatus = { status = it },
+          onUnauthorized = gateway.onUnauthorized,
+          onEnd = { error ->
+            if (error != null) RecorderService.message.value = error
+            close()
+          })
+        session?.start()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        RecorderService.message.value = "Live недоступен. Проверьте подключение и профиль."
+        close()
+      }
+    }
+    fun release() {
+      job.cancel()
+      session?.close()
+      session = null
+    }
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_STOP) {
+        release()
+        close()
+      }
+    }
+    lifecycle.addObserver(observer)
+    onDispose {
+      lifecycle.removeObserver(observer)
+      release()
+    }
+  }
+  LivePanel(title, status, close)
+}
+
+@Composable
+internal fun LivePanel(title: String, status: String, close: () -> Unit) {
+  Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    val view = LocalView.current
+    DisposableEffect(view) {
+      val previous = view.keepScreenOn
+      view.keepScreenOn = true
+      onDispose { view.keepScreenOn = previous }
+    }
+    val colors = MaterialTheme.colorScheme
+    val speaking = status == "Затея говорит"
+    val connecting = status == "Подключение…"
+    Surface(Modifier.fillMaxSize(), color = colors.background) {
+      Column(Modifier.safeDrawingPadding().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("Затея · Live", style = MaterialTheme.typography.titleMedium, color = colors.primary)
+        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val phase by rememberInfiniteTransition(label = "live").animateFloat(
+          initialValue = 0f, targetValue = 6.2831855f,
+          animationSpec = infiniteRepeatable(tween(if (speaking) 850 else 1900, easing = LinearEasing)),
+          label = "wave"
+        )
+        Canvas(Modifier.weight(1f).fillMaxWidth()) {
+          val r = size.minDimension * 0.29f
+          drawCircle(Brush.radialGradient(listOf(colors.primary.copy(alpha = 0.28f),
+            colors.primary.copy(alpha = 0f)), radius = r * 1.65f), radius = r * 1.65f)
+          drawCircle(colors.primary.copy(alpha = 0.1f), r * (1.15f + 0.07f * sin(phase)))
+          drawCircle(colors.primary, r)
+          for (i in -5..5) {
+            val x = center.x + i * r * 0.135f
+            val h = r * (0.1f + (if (connecting) 0.06f else if (speaking) 0.5f else 0.27f) *
+              (1f - i * i / 30f) * (1f + sin(phase + i * 1.2f)) / 2f)
+            drawLine(colors.onPrimary, Offset(x, center.y - h), Offset(x, center.y + h),
+              strokeWidth = r * 0.075f, cap = StrokeCap.Round)
+          }
+        }
+        Text(status, style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(32.dp))
+        Button(close, colors = ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError),
+          modifier = Modifier.height(56.dp)) {
+          Icon(Icons.Rounded.CallEnd, null)
+          Spacer(Modifier.width(10.dp))
+          Text("Завершить")
+        }
       }
     }
   }

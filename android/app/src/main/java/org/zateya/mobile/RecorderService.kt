@@ -18,14 +18,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-// Encode both owners before the first byte. Recovery never uses today's active profile.
+// Encode the profile before the first byte. Recovery never uses today's active profile.
 internal object CaptureFiles {
   val lock = Mutex()
 
-  fun create(context: Context, profile: String?, chat: String?): File {
+  fun create(context: Context, profile: String?): File {
     val directory = File(context.filesDir, "pcm")
     check(directory.isDirectory || directory.mkdirs())
-    val name = "${profile.orEmpty()}.${chat.orEmpty()}.${UUID.randomUUID()}.pcm"
+    val name = "${profile.orEmpty()}..${UUID.randomUUID()}.pcm"
     return File(directory, name).also { check(it.createNewFile()) }
   }
 
@@ -33,16 +33,16 @@ internal object CaptureFiles {
     lock.withLock {
       for (file in File(context.filesDir, "pcm").listFiles().orEmpty()) {
         val fields = file.name.split('.')
-        if (fields.size != 4 || fields.last() != "pcm" || store.registered(file.path)) continue
+        if (fields.size != 4 || fields[1].isNotEmpty() || fields.last() != "pcm" || store.registered(file.path)) continue
         if (Pcm.repair(file)) {
-          store.saveAudio(file, fields[1].ifEmpty { null }, true, fields[0].ifEmpty { null })
+          store.saveAudio(file, true, fields[0].ifEmpty { null })
         }
       }
     }
   }
 }
 
-internal data class Capture(val id: String, val chat: String?, val seconds: Int = 0, val saving: Boolean = false)
+internal data class Capture(val id: String, val seconds: Int = 0, val saving: Boolean = false)
 
 class RecorderService : Service() {
   companion object {
@@ -51,10 +51,10 @@ class RecorderService : Service() {
     internal val current = MutableStateFlow<Capture?>(null)
     internal val message = MutableStateFlow<String?>(null)
 
-    fun start(context: Context, profile: String?, chat: String?) {
+    fun start(context: Context, profile: String?) {
       if (current.value != null) return
       val intent = Intent(context, RecorderService::class.java)
-        .setAction("record").putExtra("profile", profile).putExtra("chat", chat)
+        .setAction("record").putExtra("profile", profile)
       context.startForegroundService(intent)
     }
 
@@ -82,7 +82,7 @@ class RecorderService : Service() {
       stopSelf()
       return START_NOT_STICKY
     }
-    val session = Capture(UUID.randomUUID().toString(), intent.getStringExtra("chat"))
+    val session = Capture(UUID.randomUUID().toString())
     val profile = intent.getStringExtra("profile")
     stopRequested = false
     interrupted = false
@@ -136,7 +136,7 @@ class RecorderService : Service() {
       .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "zateya:record")
     wake.acquire(630_000)
     try {
-      val file = CaptureFiles.create(this, profile, session.chat)
+      val file = CaptureFiles.create(this, profile)
       val completed = try { capture(file, session) } catch (_: Exception) { false }
       current.value = current.value?.copy(saving = true)
       if (!Pcm.repair(file)) {
@@ -144,7 +144,7 @@ class RecorderService : Service() {
         return@withLock
       }
       val failed = !completed || interrupted
-      Store.get(this).saveAudio(file, session.chat, failed || session.chat != null, profile)
+      Store.get(this).saveAudio(file, failed, profile)
       if (failed) message.value = "Запись прервалась. Доступная часть сохранена в черновиках."
     } finally {
       if (wake.isHeld) wake.release()

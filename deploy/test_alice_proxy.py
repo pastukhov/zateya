@@ -38,6 +38,9 @@ def test_proxy_boundary(tmp_path):
 import json, sys
 class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
+  if self.path == '/api/voice/realtime':
+   valid = self.headers.get('X-Conversation-Id') == 'c996850e-8150-4b9e-95d3-f7d417b0db69'
+   self.send_response(204 if valid else 400); self.end_headers(); return
   if self.path == '/api/voice/audio-test':
    valid = (self.headers.get('Authorization') == 'Bearer test-marker'
             and self.headers.get('X-Device-Id') == 'test'
@@ -93,6 +96,8 @@ ThreadingHTTPServer(('0.0.0.0', int(sys.argv[1])), Handler).serve_forever()
             req = urllib.request.Request(base+path, data=body, method=method,
                                          headers={'Authorization': 'Bearer '+token, 'X-Device-Id': device,
                                                   'Content-Type': 'application/json'})
+            if path == '/api/voice/realtime' and upgrade:
+                req.add_header('X-Conversation-Id', 'c996850e-8150-4b9e-95d3-f7d417b0db69')
             if upgrade:
                 req.add_header('Upgrade', 'websocket')
             try:
@@ -146,6 +151,7 @@ else:
         assert request('/api/voice/audio-test?unexpected=1', upgrade=True)[0] == 400
         assert request('/api/voice/audio-test', upgrade=True)[0] == 204
         assert request('/api/voice/audio-test', upgrade=True, token='wrong')[0] == 401
+        assert request('/api/voice/realtime', upgrade=True, token='phone')[0] == 204
         mobile = '/api/voice/mobile'
         lookup = mobile + '/requests/' + str(uuid.uuid4())
         for path in [mobile + '/profile', lookup, lookup + '/audio']:

@@ -29,11 +29,12 @@ internal class Account(
 ) {
   fun profile() = Profile(id, origin, deviceId, paused)
 
-  fun gateway(): Gateway {
+  fun gateway(onUnauthorized: () -> Unit = {}): Gateway {
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, encrypted, 0, 12))
     cipher.updateAAD(identity(origin, deviceId))
-    return Gateway(origin, deviceId, cipher.doFinal(encrypted, 12, encrypted.size - 12).decodeToString())
+    return Gateway(origin, deviceId, cipher.doFinal(encrypted, 12, encrypted.size - 12).decodeToString(),
+      onUnauthorized = onUnauthorized)
   }
 
   companion object {

@@ -87,8 +87,12 @@ class DialogueStore:
                            question=clarification.question, source_ids=clarification.source_ids,
                            depth=depth, listen=depth <= 3)
             if mobile_request_id:
-                payload["source_request_id"] = mobile_request_id
-                payload["question_source"] = source
+                # Keep the new journal key unique while retaining the recording's receipt identity.
+                origin = pending or {}
+                payload["source_request_id"] = origin.get("source_request_id", mobile_request_id)
+                payload["question_source"] = origin.get("question_source", source)
+                if pending and payload["question_source"] not in payload["source_ids"]:
+                    payload["source_ids"] = [*payload["source_ids"], payload["question_source"]]
             db.execute("UPDATE questions SET status='superseded' WHERE context=? AND status='pending'", (context,))
             db.execute("INSERT INTO questions VALUES (?, ?, ?, ?, ?, 'pending')",
                        (payload['question_id'], context, source, json.dumps(payload, ensure_ascii=False),

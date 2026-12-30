@@ -83,11 +83,16 @@ def install_mobile_routes(app, store, worker, device_tokens):
         return dict(device_id=owner(request), api_version=1,
                     max_audio_bytes=MAX_AUDIO_BYTES, max_text_chars=MAX_TEXT_CHARS)
 
+    # Internal to the semantic worker. Excluded from the proxy allowlist.
+    @app.get(PREFIX + "/history", include_in_schema=False)
+    def history(request: Request):
+        return store.history(owner(request), identifier(request.headers.get("x-conversation-id")))
+
     @app.post(PREFIX + "/turns", status_code=202)
     async def accept(request: Request):
         device = owner(request)
         kind = request.headers.get("x-kind")
-        if kind not in {"text", "voice", "recording"}:
+        if kind not in {"text", "recording"}:
             fail(400, "invalid_kind")
         turn = Turn(identifier(request.headers.get("x-request-id")),
                     identifier(request.headers.get("x-conversation-id")), kind,

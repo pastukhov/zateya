@@ -47,8 +47,7 @@ internal fun SettingsScreen(state: Snapshot, store: Store, canConnect: Boolean, 
   var error by remember { mutableStateOf(false) }
   var confirm by remember { mutableStateOf<Profile?>(null) }
   var connected by remember { mutableStateOf(false) }
-  val unassigned = state.conversations.filter { it.profileId == null }.map { it.id }.toSet()
-  val local = state.turns.count { it.conversationId in unassigned }
+  val local = state.conversations.count { it.profileId == null }
   val ready = !loading && !connected && canConnect
   LaunchedEffect(connected, profile) {
     if (connected && profile != null && !profile.paused &&
@@ -68,7 +67,7 @@ internal fun SettingsScreen(state: Snapshot, store: Store, canConnect: Boolean, 
         else "Подключено · ${profile.deviceId}\n${profile.origin}")
       if (local > 0) {
         OutlinedButton({ confirm = profile }, enabled = ready && !profile.paused) {
-          Text("Привязать сообщения с телефона ($local)")
+          Text("Привязать диалоги с телефона ($local)")
         }
       }
     }
@@ -111,8 +110,8 @@ internal fun SettingsScreen(state: Snapshot, store: Store, canConnect: Boolean, 
   confirm?.let { target ->
     AlertDialog(
       onDismissRequest = { confirm = null; done() },
-      title = { Text("Отправить сохранённые сообщения?") },
-      text = { Text("Все сообщения без профиля ($local) будут привязаны к ${target.deviceId} на ${target.origin}. Отправка начнётся автоматически. Черновики останутся черновиками.") },
+      title = { Text("Привязать диалоги?") },
+      text = { Text("Все диалоги без профиля ($local) будут привязаны к ${target.deviceId} на ${target.origin}. Сохранённые сообщения отправятся автоматически. Черновики останутся черновиками.") },
       confirmButton = {
         TextButton({
           confirm = null

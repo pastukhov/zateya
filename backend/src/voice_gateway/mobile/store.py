@@ -9,6 +9,8 @@ from pathlib import Path
 import sqlite3
 from uuid import uuid4
 
+from .context import excerpt
+from ..dialog_memory import MAX_ANSWER_CHARS, MAX_QUESTION_CHARS, MAX_TURNS
 from ..archive import atomic_write_bytes
 from ..postgres import db as storage
 
@@ -105,6 +107,21 @@ class MobileStore:
     def get(self, owner, request_id):
         with self.connection() as db:
             return self._get(db, owner, request_id)
+
+    def history(self, owner, conversation_id):
+        scope = (owner, context_id(owner, conversation_id))
+        query = ("SELECT payload FROM mobile_turns WHERE owner=? AND context_id=? "
+                 "AND status='ready' AND kind=? ORDER BY seq DESC LIMIT ?")
+        with self.connection() as db:
+            recording = decode(db.execute(query, (*scope, "recording", 1)).fetchone())
+            recent = [decode(row) for row in db.execute(query, (*scope, "text", MAX_TURNS)).fetchall()]
+        turns = []
+        if recording:
+            text = excerpt(recording.transcript, recent[0].transcript if recent else "")
+            turns.append(dict(question=text, answer=recording.reply[:MAX_ANSWER_CHARS]))
+        turns.extend(dict(question=job.transcript[:MAX_QUESTION_CHARS],
+                          answer=job.reply[:MAX_ANSWER_CHARS]) for job in reversed(recent))
+        return turns
 
     def recording(self, job):
         with self.connection() as db:

@@ -196,10 +196,10 @@ def test_virtual_live_playback_and_source_memory(tmp_path, monkeypatch, played, 
             return 'ответ'
         monkeypatch.setattr(live, 'delegate', answer)
         task = asyncio.create_task(live_bridge(d, p, ledger, tmp_path, key='fake',
-            history=(DialogTurn('Дом', 'Да', ('old.md',)),), remember=remembered.append))
+            mobile=True, history=(DialogTurn('Дом' + 'я' * 500, 'Да', ('old.md',)),), remember=remembered.append))
         await p.output.get()
         await p.input.put(dict(type='session.started'))
-        await p.output.get()
+        prior = await p.output.get()
         assert await d.output.get() == 'ready'
         await d.input.put(dict(bytes=bytes(960)))
         await p.output.get()
@@ -232,6 +232,7 @@ def test_virtual_live_playback_and_source_memory(tmp_path, monkeypatch, played, 
         assert (await p.output.get())['type'] == 'session.close'
         await p.input.put(dict(type='session.closed', usage={'seconds':1}))
         await task
+        assert prior['type'] == 'session.thinking.append' and 'Дом' in prior['content']
         assert remembered == ([DialogTurn('А там?', 'Маяк.', ('current.md',))] if played == 400 else [])
         assert ('question_to_play_ms=' in caplog.text) == bool(played)
         assert 'Маяк' not in caplog.text

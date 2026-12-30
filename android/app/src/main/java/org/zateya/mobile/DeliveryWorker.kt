@@ -82,7 +82,7 @@ internal fun History.accept(result: Turn) {
   // The user can delete the local file while the server is working.
   update(result.copy(path = current.path))
   result.answerTo?.let { question ->
-    sources(chat, question).forEach { source ->
+    sources(chat, question, result.resolvedSource).forEach { source ->
       val changed = source.afterAnswer(result)
       if (source != changed) update(changed)
     }

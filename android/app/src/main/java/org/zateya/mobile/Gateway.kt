@@ -12,6 +12,8 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okio.BufferedSink
 import org.json.JSONObject
 
@@ -31,18 +33,28 @@ internal class Gateway(
   server: String,
   private val deviceId: String,
   private val token: String,
-  base: OkHttpClient = sharedClient
+  base: OkHttpClient = sharedClient,
+  val onUnauthorized: () -> Unit = {}
 ) {
-  private val root = origin(server) + "/api/voice/mobile/"
+  private val root = origin(server) + "/api/voice/"
   internal val client = base.newBuilder()
     .followRedirects(false).followSslRedirects(false)
     .retryOnConnectionFailure(false)
     .callTimeout(90, TimeUnit.SECONDS).writeTimeout(80, TimeUnit.SECONDS)
     .build()
 
-  private fun request(route: String) = Request.Builder().url(root + route)
+  private fun authenticated(url: String) = Request.Builder().url(url)
     .header("X-Device-Id", deviceId)
     .header("Authorization", "Bearer $token")
+
+  private fun request(route: String) = authenticated(root + "mobile/" + route)
+
+  fun openLive(conversationId: String, listener: WebSocketListener): WebSocket {
+    val upgrade = authenticated(root + "realtime")
+      .header("X-Conversation-Id", conversationId).build()
+    return client.newBuilder().pingInterval(10, TimeUnit.SECONDS)
+      .writeTimeout(10, TimeUnit.SECONDS).build().newWebSocket(upgrade, listener)
+  }
 
   private fun execute(builder: Request.Builder): Response {
     val response = client.newCall(builder.build()).execute()

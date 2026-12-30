@@ -617,3 +617,61 @@ def test_resume_cannot_fall_back_to_direct_live(stubs):
             with client.websocket_connect(PATH, headers={**HEADERS, "X-Zateya-Resume": "1"}):
                 pytest.fail("resume requires a wake connection")
     assert not opened
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_mobile_history_isolated_by_owner_and_conversation(stubs, monkeypatch, live):
+    from .dialog_memory import DialogTurn
+    from uuid import uuid4
+
+    seen = []
+    a, b = str(uuid4()), str(uuid4())
+
+    async def exchange(socket, provider, stats, vault, *, history, remember, **options):
+        seen.append([turn.question for turn in history])
+        remember(DialogTurn(str(len(seen)), "answer"))
+
+    fetch = AsyncMock(return_value=(DialogTurn("source", "ok"),))
+    monkeypatch.setattr(service, "mobile_history", fetch)
+    monkeypatch.setattr(service, "live_bridge" if live else "bridge", exchange)
+    with TestClient(service.create_app("key", live=live)) as client:
+        for bad in ["", "invalid", a.replace("-", "")]:
+            with pytest.raises(WebSocketDisconnect), client.websocket_connect(
+                    PATH, headers={**HEADERS, "X-Conversation-Id": bad}):
+                pytest.fail("accepted invalid chat")
+        for device, chat in [("one", a), ("one", b), ("two", a), ("one", None), ("one", a)]:
+            headers = {**HEADERS, "X-Device-Id": device}
+            if chat:
+                headers["X-Conversation-Id"] = chat
+            with client.websocket_connect(PATH, headers=headers) as socket:
+                assert socket.receive_text() == "done"
+    assert seen == [["source"], ["source"], ["source"], [], ["source", "1"]]
+    fetch.assert_awaited_with("one", "Bearer synthetic", a)
+
+
+def test_mobile_live_can_reconnect_during_firmware_standby(stubs, monkeypatch):
+    from uuid import uuid4
+
+    _, opened = stubs
+    mobile = {**HEADERS, "X-Device-Id": "phone", "X-Conversation-Id": str(uuid4())}
+    other = {**HEADERS, "X-Device-Id": "other", "X-Conversation-Id": str(uuid4())}
+    monkeypatch.setattr(service, "WakeDetector", lambda: Mock(feed=Mock(return_value=True)))
+    monkeypatch.setattr(service, "mobile_history", AsyncMock(return_value=()))
+    monkeypatch.setattr(service, "live_bridge", short_live)
+    with TestClient(service.create_app("key", live=True)) as client:
+        with client.websocket_connect(PATH, headers=RESUME_HEADERS) as board:
+            assert board.receive_text() == "standby"
+            for _ in range(2):
+                with client.websocket_connect(PATH, headers=mobile) as phone:
+                    assert phone.receive_text() == "ready"
+                    for headers in (HEADERS, other):
+                        with pytest.raises(WebSocketDisconnect), client.websocket_connect(PATH, headers=headers):
+                            pytest.fail("accepted a second session of the same kind")
+                    activate(board)
+                    assert board.receive_text() == "resume"
+                    phone.send_bytes(bytes(960))
+                    assert phone.receive_text() == "done"
+                    assert phone.receive()["type"] == "websocket.close"
+            board.send_text("done")
+            assert board.receive_text() == "done"
+    assert len(opened) == 4

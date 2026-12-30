@@ -59,14 +59,18 @@ data class Turn(
   val sourceSaved: Boolean = false
 ) {
   internal fun afterAnswer(answer: Turn): Turn {
-    if (questionId == null || answer.answerTo != questionId || answer.questionId == questionId) return this
+    if (questionId == null || answer.answerTo == null || answer.questionId == answer.answerTo) return this
+    val receipt = answer.resolvedQuestion == answer.answerTo &&
+      answer.resolvedSource == id && answer.sourceSaved
+    if (state == "closed") {
+      return if (receipt && answer.state == "ready") copy(noteSaved = true) else this
+    }
+    if (answer.answerTo != questionId) return this
     // An expired answer ends the question even if the device clock lags behind the gateway.
     val expired = answer.state == "error" && answer.resolvedQuestion == questionId
     if (!expired && answer.state !in listOf("ready", "question")) return this
     if (state == "draft") return copy(questionId = null, questionText = "", expiresAt = 0)
     if (expired) return copy(expiresAt = 0)
-    val receipt = answer.resolvedQuestion == questionId &&
-      answer.resolvedSource == id && answer.sourceSaved
     return copy(state = "closed", noteSaved = noteSaved || receipt)
   }
 
@@ -139,9 +143,10 @@ internal interface History {
     AND state IN ('question','draft') ORDER BY rowid DESC LIMIT 1""")
   fun question(id: String): Turn?
 
-  @Query("""SELECT * FROM Turn WHERE conversationId = :id AND questionId = :questionId
-    AND state IN ('question','draft')""")
-  fun sources(id: String, questionId: String): List<Turn>
+  @Query("""SELECT * FROM Turn WHERE conversationId = :id AND
+    ((questionId = :questionId AND state IN ('question','draft'))
+      OR (id = :resolvedSource AND state = 'closed'))""")
+  fun sources(id: String, questionId: String, resolvedSource: String?): List<Turn>
 }
 
 @Database(entities = [Account::class, Conversation::class, Turn::class], version = 1, exportSchema = false)
@@ -208,35 +213,39 @@ class Store private constructor(private val context: Context) {
     dao.reveal(conversationId)
   }
 
+  internal suspend fun liveGateway(conversationId: String): Gateway = withContext(Dispatchers.IO) {
+    val account = transaction {
+      val profile = requireNotNull(active())
+      require(!profile.paused && chat(conversationId).profileId == profile.id)
+      profile
+    }
+    account.gateway { scope.launch { dao.pause(account.id, account.encrypted) } }
+  }
+
   suspend fun registered(path: String): Boolean = withContext(Dispatchers.IO) {
     dao.registered(path) != null
   }
 
   suspend fun saveAudio(
     file: File,
-    conversationId: String? = null,
     draft: Boolean = false,
     profileId: String?
   ): String = withContext(Dispatchers.IO) {
-    val chatId = conversationId ?: uuid()
+    val chatId = uuid()
     val result = transaction {
       registered(file.absolutePath)?.let { return@transaction it }
       val size = file.length()
       require(size in 2L..19_200_000L && size % 2 == 0L)
-      if (conversationId == null) insert(Conversation(chatId, profileId, visible = false))
-      else {
-        val owner = chat(chatId).profileId
-        require(profileId == null || owner == profileId)
-      }
+      insert(Conversation(chatId, profileId, visible = false))
       val turn = Turn(
-        uuid(), chatId, if (conversationId == null) "recording" else "voice",
-        state = if (draft || conversationId != null) "draft" else "queued",
+        uuid(), chatId, "recording",
+        state = if (draft) "draft" else "queued",
         path = file.absolutePath, durationMs = size / 32
       )
       insert(turn)
       turn.id
     }
-    if (!draft && conversationId == null) schedule(chatId, profileId)
+    if (!draft) schedule(chatId, profileId)
     result
   }
 

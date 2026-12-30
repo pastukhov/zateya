@@ -88,9 +88,18 @@ class MobileWorker:
     async def _save(self, job, **changes):
         return await asyncio.to_thread(self.store.save, job, **changes)
 
+    async def _fail(self, job, code, **changes):
+        if self.processor.usage_recorder is not None:
+            await self.processor.usage_recorder.finish_turn_async(
+                job.turn_id, channel="mobile",
+                outcome="timeout" if code == "agent_timeout" else "error",
+                operation="none", note_saved=False,
+            )
+        return await self._save(job, status="failed", error=code, **changes)
+
     async def _retry(self, job, code):
         if job.retries >= len(RETRY_DELAYS):
-            return await self._save(job, status="failed", error=code)
+            return await self._fail(job, code)
         return await self._save(job, status="queued", error=code, retries=job.retries + 1,
                                 retry_at=self.clock() + RETRY_DELAYS[job.retries])
 
@@ -112,7 +121,7 @@ class MobileWorker:
                     except Exception:
                         return await self._retry(job, "stt_failed")
                     if not transcript.strip():
-                        return await self._save(job, status="failed", error="stt_failed")
+                        return await self._fail(job, "stt_failed")
                     job = await self._save(job, transcript=transcript)
                 original = await asyncio.to_thread(self.store.recording, job)
                 recording = None
@@ -125,11 +134,11 @@ class MobileWorker:
                 )
                 result = await self.processor.process(request)
             except Conflict as exc:
-                return await self._save(job, status="failed", error=str(exc), question=exc.question)
+                return await self._fail(job, str(exc), question=exc.question)
             except TextTurnError as exc:
                 if exc.code in TRANSIENT:
                     return await self._retry(job, exc.code)
-                return await self._save(job, status="failed", error=exc.code)
+                return await self._fail(job, exc.code)
             receipt = result.receipt or {}
             question = result.clarification
             if job.turn.answer_to and not result.resolution:

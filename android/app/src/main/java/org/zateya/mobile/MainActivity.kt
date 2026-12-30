@@ -135,17 +135,22 @@ internal fun Zateya(state: Snapshot, store: Store, scope: CoroutineScope, microp
     }
   }
   BackHandler(settings || chats || chat != null, ::back)
+  var liveChat by remember { mutableStateOf<String?>(null) }
   var requestedChat by rememberSaveable { mutableStateOf<String?>(null) }
   var requestedProfile by rememberSaveable { mutableStateOf<String?>(null) }
   fun begin() {
     if (settings || chat != requestedChat || profile?.id != requestedProfile) return
     if (!owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
-    if (chat != null && conversation == null || profile?.id != lastProfile) return
+    if (chat != null && conversation == null || profile?.id != lastProfile || active != null) return
     denied = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
     if (denied) return
     actions.playback.stop()
+    if (conversation != null) {
+      liveChat = conversation.id
+      return
+    }
     try {
-      RecorderService.start(context, if (conversation == null) profile?.id else conversation.profileId, chat)
+      RecorderService.start(context, profile?.id)
     } catch (_: Exception) {
       RecorderService.message.value = "Не удалось включить микрофон"
     }
@@ -159,10 +164,14 @@ internal fun Zateya(state: Snapshot, store: Store, scope: CoroutineScope, microp
     begin()
   }
   fun record() {
+    if (chat != null && (profile == null || profile.paused || conversation?.profileId != profile.id)) {
+      RecorderService.message.value = "Для Live подключите диалог к серверу в настройках"
+      return
+    }
     requestedChat = chat
     requestedProfile = profile?.id
     val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
-    if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+    if (chat == null && Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
     val missing = permissions.filter { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
     if (missing.isEmpty()) begin() else permission.launch(missing.toTypedArray())
   }
@@ -236,6 +245,14 @@ internal fun Zateya(state: Snapshot, store: Store, scope: CoroutineScope, microp
         else -> RecorderScreen(state, actions, active, focus, now, ::record,
           { RecorderService.stop(context) }, ::open) { focus = null }
       }
+    }
+  }
+  if (liveChat != null) {
+    if (history && liveChat == chat && !settings && profile != null && !profile.paused &&
+      conversation?.profileId == profile.id && active == null) {
+      LiveChat(store, conversation.id, title) { liveChat = null }
+    } else {
+      SideEffect { liveChat = null }
     }
   }
 }

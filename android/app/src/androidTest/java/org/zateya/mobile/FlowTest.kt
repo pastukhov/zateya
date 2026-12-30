@@ -17,6 +17,30 @@ import org.junit.Test
 class FlowTest {
   @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
+  @Test fun recordingReceiptAfterTwoQuestions() {
+    val store = Store.get(ui.activity)
+    for (saved in listOf(false, true)) {
+      val chat = runBlocking { store.newChat() }
+      store.transaction {
+        val recording = Turn("rec-$chat", chat, "recording", state = "question", questionId = "q1")
+        val first = Turn("first-$chat", chat, "text", answerTo = "q1")
+        val last = Turn("last-$chat", chat, "text", answerTo = "q2")
+        insert(recording)
+        insert(first)
+        accept(first.copy(state = "question", questionId = "q2", resolvedQuestion = "q1",
+          resolvedSource = recording.id))
+        assertEquals("closed", turn(recording.id).state)
+        assertFalse(turn(recording.id).noteSaved)
+        insert(last)
+        accept(last.copy(state = "ready", noteSaved = true, resolvedQuestion = "q2",
+          resolvedSource = recording.id, sourceSaved = saved))
+        assertEquals(saved, turn(recording.id).noteSaved)
+        assertEquals("closed", turn(first.id).state)
+        assertFalse(turn(first.id).noteSaved)
+      }
+    }
+  }
+
   @Test fun audioHeaderAndSeeking() {
     val file = java.io.File.createTempFile("test", ".pcm", ui.activity.cacheDir)
     try {
@@ -60,10 +84,43 @@ class FlowTest {
     send.assertIsEnabled()
   }
 
+  @Test fun emptyOfflineChatCanBeBoundAfterConnecting() {
+    val profile = Profile("p", "https://a.example", "phone")
+    val state = Snapshot(profile, listOf(Conversation("empty", null)))
+    ui.setContent { SettingsScreen(state, Store.get(ui.activity), true) {} }
+    ui.onNodeWithText("Привязать диалоги с телефона (1)").performClick()
+    ui.onNodeWithText("Привязать диалоги?").assertIsDisplayed()
+    ui.onNodeWithText("Оставить на телефоне").performClick()
+  }
+
+  @Test fun liveIsExplicitAndCanBeStoppedAndReopened() {
+    val store = Store.get(ui.activity)
+    val speaking = mutableStateOf(false)
+    val active = mutableStateOf(false)
+    ui.setContent {
+      val actions = Actions(store, rememberCoroutineScope())
+      ChatScreen(emptyList(), "chat", false, actions, 0, true) { active.value = true }
+      if (active.value) LivePanel("Поездка", if (speaking.value) "Затея говорит" else "Слушаю") {
+        active.value = false
+      }
+    }
+    ui.onNodeWithContentDescription("Записать сообщение").assertDoesNotExist()
+    ui.onNodeWithText("Слушаю").assertDoesNotExist()
+    repeat(2) {
+      ui.onNodeWithContentDescription("Начать Live").performClick()
+      ui.onNodeWithText("Слушаю").assertIsDisplayed()
+      ui.runOnIdle { speaking.value = true }
+      ui.onNodeWithText("Затея говорит").assertIsDisplayed()
+      ui.onNodeWithText("Завершить").performClick()
+      ui.onNodeWithText("Затея говорит").assertDoesNotExist()
+      ui.runOnIdle { speaking.value = false }
+    }
+  }
+
   @Test fun recoveryAndConversation() {
     val context = ui.activity
     val store = Store.get(context)
-    val file = CaptureFiles.create(context, null, null)
+    val file = CaptureFiles.create(context, null)
     file.writeBytes(ByteArray(32001))
     runBlocking {
       CaptureFiles.recover(context, store)
@@ -73,6 +130,7 @@ class FlowTest {
     val start = snapshot()
     val original = start.turns.single { it.path == file.path }
     assertEquals("draft", original.state)
+    runBlocking { assertTrue(runCatching { store.liveGateway(original.conversationId) }.isFailure) }
     assertEquals(32000L, file.length())
     val conversation = original.conversationId
     ui.setContent {
@@ -96,6 +154,9 @@ class FlowTest {
     ui.onNode(hasSetTextAction()).performTextInput("Куда поехать?")
     ui.onNodeWithContentDescription("Отправить").performClick()
     ui.waitUntil(5000) { snapshot().turns.any { it.text == "Куда поехать?" && it.conversationId == conversation } }
+    ui.onNodeWithContentDescription("Начать Live").performClick()
+    ui.onNodeWithText("Для Live подключите диалог к серверу в настройках").assertExists()
+    ui.onNodeWithText("Слушаю").assertDoesNotExist()
     ui.onNodeWithContentDescription("К диалогам").performClick()
     ui.onNodeWithContentDescription("Новый диалог").performClick()
     ui.waitUntil(5000) { snapshot().conversations.size == start.conversations.size + 1 }

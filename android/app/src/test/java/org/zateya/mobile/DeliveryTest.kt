@@ -27,6 +27,35 @@ class DeliveryTest {
     return Gateway("https://a.example", "phone", "first", client)
   }
 
+  @Test fun closedRecordingRequiresItsOwnReceiptForTheAnsweredQuestion() {
+    val source = turn.copy(id = "s", state = "closed", questionId = "q1")
+    val answer = turn.copy(state = "ready", answerTo = "q2", resolvedQuestion = "q2",
+      noteSaved = true, sourceSaved = true, resolvedSource = "s")
+    assertTrue(source.afterAnswer(answer).noteSaved)
+    assertEquals(source, source.afterAnswer(answer.copy(sourceSaved = false)))
+    assertEquals(source, source.afterAnswer(answer.copy(resolvedSource = "other")))
+    assertEquals(source, source.afterAnswer(answer.copy(resolvedQuestion = "q1")))
+  }
+
+  @Test fun realtimeUpgradeUsesTheSameSecureProfileAndOnlyThisChat() {
+    val gw = gateway(401 to "")
+    val failed = java.util.concurrent.CountDownLatch(1)
+    gw.openLive("chat-A", object : okhttp3.WebSocketListener() {
+      override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: Response?) {
+        if (response?.code == 401) failed.countDown()
+      }
+    })
+    assertTrue(failed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    val request = requests.single()
+    assertEquals("https://a.example/api/voice/realtime", request.url.toString())
+    assertEquals("websocket", request.header("Upgrade"))
+    assertEquals("chat-A", request.header("X-Conversation-Id"))
+    assertEquals("phone", request.header("X-Device-Id"))
+    assertEquals("Bearer first", request.header("Authorization"))
+    assertFalse(gw.client.followRedirects)
+    assertFalse(gw.client.followSslRedirects)
+  }
+
   @Test fun lostAcceptanceLooksUpBeforeRetry() {
     val gw = gateway(0 to "", 200 to ready)
     assertThrows(IOException::class.java) { gw.deliver(turn.copy(state = "queued")) }
