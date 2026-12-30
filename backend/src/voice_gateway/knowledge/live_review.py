@@ -146,7 +146,9 @@ def cycle(vault, state, key, *, transport=None, retry=False):
         neighbors = exchange.path.parent / "neighbors.json"
         if neighbors.is_file() and not retry and not changed:
             from .synthesis import run
-            run(client, exchange.path.parent, texts, json.loads(neighbors.read_bytes()), spans)
+            from . import feedback
+            run(client, exchange.path.parent, texts, json.loads(neighbors.read_bytes()), spans,
+                feedback_text=feedback.read(vault))
         seen = dict(db.execute('SELECT path,status FROM live_seen'))
         counts = Counter(seen.values())
         return dict(documents=len(texts), seen=dict(counts), questions=len(questions),

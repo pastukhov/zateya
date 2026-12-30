@@ -167,12 +167,16 @@ def updates(store, previous, notes, pairs, spans, decisions, reports, today):
     from . import trails
     from .desk import build
     groups = discover(notes, pairs, spans)
-    articles, pages = build(notes, groups, spans, reports, decisions)
+    from . import feedback
+    cards = []
+    articles, pages = build(notes, groups, spans, reports, decisions, cards)
     extra, branches = trails.build(store, notes, pairs, spans, decisions, today)
     pages.update(extra)
     topics = []
     active = {ROOT + tag + '.md': (tag, paths) for tag, paths in groups.items()}
     changes, index = [], []
+    if cards and feedback.PATH not in previous and store._read(feedback.PATH) is None:
+        changes.append(dict(path=feedback.PATH, before=None, after=feedback.template(cards)))
     for title, lines in pages.items():
         path = 'Обзор/' + title + '.md'
         before = previous.get(path)
