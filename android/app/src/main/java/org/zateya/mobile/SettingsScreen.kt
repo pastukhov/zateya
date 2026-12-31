@@ -38,6 +38,11 @@ internal fun ConnectionBanner(profile: Profile?, denied: Boolean, settings: () -
 
 @Composable
 internal fun SettingsScreen(state: Snapshot, store: Store, canConnect: Boolean, done: () -> Unit) {
+  val context = LocalContext.current
+  val versionName = remember(context) {
+    @Suppress("DEPRECATION")
+    context.packageManager.getPackageInfo(context.packageName, 0).versionName
+  }
   val profile = state.profile
   val scope = rememberCoroutineScope()
   var origin by remember { mutableStateOf(profile?.origin ?: "https://zateya.nayg.ru") }
@@ -123,6 +128,9 @@ internal fun SettingsScreen(state: Snapshot, store: Store, canConnect: Boolean, 
     ) { Text(if (loading) "Проверка…" else "Войти") }
     Text("Записи и переписка хранятся на телефоне. Без подключения они останутся здесь.",
       style = MaterialTheme.typography.bodyMedium)
+    if (versionName != null) {
+      Text("Версия $versionName", style = MaterialTheme.typography.bodyMedium)
+    }
   }
   confirm?.let { target ->
     AlertDialog(
