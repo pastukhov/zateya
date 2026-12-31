@@ -84,6 +84,17 @@ class FlowTest {
     send.assertIsEnabled()
   }
 
+  @Test fun settingsShowInstalledAppVersion() {
+    val context = ui.activity
+    val store = Store.get(context)
+    @Suppress("DEPRECATION")
+    val versionName = checkNotNull(context.packageManager.getPackageInfo(context.packageName, 0).versionName)
+
+    ui.setContent { SettingsScreen(Snapshot(null, emptyList()), store, true) {} }
+
+    ui.onNodeWithText("Версия $versionName").performScrollTo().assertIsDisplayed()
+  }
+
   @Test fun passwordIsDefaultAndNeverReusedAsDeviceToken() {
     val store = Store.get(ui.activity)
     ui.setContent { SettingsScreen(Snapshot(null, emptyList()), store, true) {} }
