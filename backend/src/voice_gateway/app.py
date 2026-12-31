@@ -18,6 +18,7 @@ from backend.src.voice_gateway.agents.openai_client import OpenAICompatibleAgent
 from backend.src.voice_gateway.agents.prompts import system_prompt
 from backend.src.voice_gateway.agents.sessions import AgentSessionStore
 from backend.src.voice_gateway.jobs.api import install_voice_job_routes
+from backend.src.voice_gateway import accounts
 from backend.src.voice_gateway.jobs.auth import parse_device_tokens
 from backend.src.voice_gateway.jobs.store import VoiceJobStore
 from backend.src.voice_gateway.jobs.worker import VoiceJobWorker
@@ -273,12 +274,16 @@ def create_app(
         metrics.registry.register(UsageCollector(
             usage_store, alice_store.job_counts if alice_store is not None else None
         ))
-    try:
-        device_tokens = parse_device_tokens(os.environ.get("VOICE_DEVICE_TOKENS"))
-    except ValueError:
-        device_tokens = {}
-
     app = FastAPI(title="Zateya Voice Gateway", version="0.2.0")
+    if accounts.db.enabled():
+        accounts.bootstrap()
+        device_tokens = accounts.authorize
+        accounts.install_login(app)
+    else:
+        try:
+            device_tokens = parse_device_tokens(os.environ.get("VOICE_DEVICE_TOKENS"))
+        except ValueError:
+            device_tokens = {}
     app.add_middleware(RequestMetricsMiddleware, metrics=metrics)
     app.state.stt_provider = stt_provider
     app.state.hermes_client = hermes_client

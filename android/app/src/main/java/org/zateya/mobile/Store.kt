@@ -180,6 +180,12 @@ class Store private constructor(private val context: Context) {
     if (profileId != null) DeliveryWorker.schedule(context, id, profileId)
   }
 
+  suspend fun signIn(server: String, username: String, password: String) = withContext(Dispatchers.IO) {
+    val session = login(server, username, password)
+    connect(server, session.deviceId, session.token)
+    session.deviceId
+  }
+
   suspend fun connect(origin: String, deviceId: String, token: String) = withContext(Dispatchers.IO) {
     val server = org.zateya.mobile.origin(origin)
     require(deviceId.isNotBlank() && token.isNotBlank())

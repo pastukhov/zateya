@@ -84,6 +84,22 @@ class FlowTest {
     send.assertIsEnabled()
   }
 
+  @Test fun passwordIsDefaultAndNeverReusedAsDeviceToken() {
+    val store = Store.get(ui.activity)
+    ui.setContent { SettingsScreen(Snapshot(null, emptyList()), store, true) {} }
+    ui.onNodeWithText("https://zateya.nayg.ru").assertExists()
+    ui.onNodeWithText("Логин").performTextInput("user")
+    ui.onNodeWithText("Пароль").performTextInput("password")
+    ui.onNodeWithText("Войти").assertIsEnabled()
+    ui.onNodeWithText("Войти по токену").performScrollTo().performClick()
+    ui.onNodeWithText("ID устройства").performTextInput("phone")
+    ui.onNodeWithText("Войти").assertIsNotEnabled()
+    ui.onNodeWithText("Токен телефона").performTextInput("token")
+    ui.onNodeWithText("Войти").assertIsEnabled()
+    ui.onNodeWithText("Войти по паролю").performScrollTo().performClick()
+    ui.onNodeWithText("Войти").assertIsNotEnabled()
+  }
+
   @Test fun emptyOfflineChatCanBeBoundAfterConnecting() {
     val profile = Profile("p", "https://a.example", "phone")
     val state = Snapshot(profile, listOf(Conversation("empty", null)))

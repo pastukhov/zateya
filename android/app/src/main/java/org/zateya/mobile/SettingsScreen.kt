@@ -23,7 +23,7 @@ internal fun ConnectionBanner(profile: Profile?, denied: Boolean, settings: () -
   val text = when {
     denied -> "Микрофон недоступен · Разрешить в настройках"
     profile == null -> "Только на телефоне · Подключить сервер"
-    else -> "Отправка приостановлена · Обновить токен"
+    else -> "Отправка приостановлена · Войти снова"
   }
   Surface(onClick = {
     if (denied) {
@@ -40,9 +40,11 @@ internal fun ConnectionBanner(profile: Profile?, denied: Boolean, settings: () -
 internal fun SettingsScreen(state: Snapshot, store: Store, canConnect: Boolean, done: () -> Unit) {
   val profile = state.profile
   val scope = rememberCoroutineScope()
-  var origin by remember { mutableStateOf(profile?.origin.orEmpty()) }
+  var origin by remember { mutableStateOf(profile?.origin ?: "https://zateya.nayg.ru") }
   var device by remember { mutableStateOf(profile?.deviceId.orEmpty()) }
-  var token by remember { mutableStateOf("") }
+  var byPassword by remember { mutableStateOf(true) }
+  var username by remember { mutableStateOf("") }
+  var secret by remember { mutableStateOf("") }
   var loading by remember { mutableStateOf(false) }
   var error by remember { mutableStateOf(false) }
   var confirm by remember { mutableStateOf<Profile?>(null) }
@@ -63,7 +65,7 @@ internal fun SettingsScreen(state: Snapshot, store: Store, canConnect: Boolean, 
   ) {
     Text("Подключение к Затее", style = MaterialTheme.typography.titleLarge)
     if (profile != null) {
-      Text(if (profile.paused) "Отправка приостановлена. Проверьте токен."
+      Text(if (profile.paused) "Отправка приостановлена. Войдите снова."
         else "Подключено · ${profile.deviceId}\n${profile.origin}")
       if (local > 0) {
         OutlinedButton({ confirm = profile }, enabled = ready && !profile.paused) {
@@ -71,27 +73,42 @@ internal fun SettingsScreen(state: Snapshot, store: Store, canConnect: Boolean, 
         }
       }
     }
-    Text("Укажите отдельный ID и токен телефона. При смене сервера или ID история и очередь останутся в прежнем профиле.")
-    OutlinedTextField(origin, { origin = it; token = "" }, Modifier.fillMaxWidth(), enabled = ready,
+    Text("При смене сервера или ID устройства история и очередь останутся в прежнем профиле.")
+    TextButton({
+      byPassword = !byPassword
+      secret = ""
+      error = false
+    }, enabled = ready) { Text(if (byPassword) "Войти по токену" else "Войти по паролю") }
+    OutlinedTextField(origin, { origin = it; secret = "" }, Modifier.fillMaxWidth(), enabled = ready,
       label = { Text("Адрес Gateway") }, placeholder = { Text("https://example.org") },
       keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true)
-    OutlinedTextField(device, { device = it; token = "" }, Modifier.fillMaxWidth(), enabled = ready,
-      label = { Text("ID устройства") }, singleLine = true)
-    OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(), enabled = ready,
-      label = { Text("Токен телефона") }, visualTransformation = PasswordVisualTransformation(),
+    if (byPassword) {
+      OutlinedTextField(username, { username = it; secret = "" }, Modifier.fillMaxWidth(), enabled = ready,
+        label = { Text("Логин") }, singleLine = true)
+    } else {
+      OutlinedTextField(device, { device = it; secret = "" }, Modifier.fillMaxWidth(), enabled = ready,
+        label = { Text("ID устройства") }, singleLine = true)
+    }
+    OutlinedTextField(secret, { secret = it }, Modifier.fillMaxWidth(), enabled = ready,
+      label = { Text(if (byPassword) "Пароль" else "Токен телефона") }, visualTransformation = PasswordVisualTransformation(),
       keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true)
     if (!canConnect) Text("Завершите запись перед подключением.")
-    if (error) Text("Не удалось подключиться. Проверьте сеть, HTTPS-адрес, ID и токен.",
+    if (error) Text("Не удалось подключиться. Проверьте сеть, HTTPS-адрес и данные для входа.",
       color = MaterialTheme.colorScheme.error)
     Button(
-      enabled = ready && origin.isNotBlank() && token.isNotBlank() && device.isNotBlank(),
+      enabled = ready && origin.isNotBlank() && (if (byPassword)
+        username.isNotBlank() && secret.isNotEmpty() else device.isNotBlank() && secret.isNotBlank()),
       onClick = {
         loading = true
         error = false
         scope.launch {
           try {
-            store.connect(origin.trim(), device.trim(), token.trim())
-            token = ""
+            if (byPassword) {
+              device = store.signIn(origin.trim(), username, secret)
+            } else {
+              store.connect(origin.trim(), device.trim(), secret.trim())
+            }
+            secret = ""
             connected = true
           } catch (e: CancellationException) {
             throw e
@@ -103,7 +120,7 @@ internal fun SettingsScreen(state: Snapshot, store: Store, canConnect: Boolean, 
         }
       },
       modifier = Modifier.fillMaxWidth()
-    ) { Text(if (loading) "Проверка…" else "Проверить и подключить") }
+    ) { Text(if (loading) "Проверка…" else "Войти") }
     Text("Записи и переписка хранятся на телефоне. Без подключения они останутся здесь.",
       style = MaterialTheme.typography.bodyMedium)
   }

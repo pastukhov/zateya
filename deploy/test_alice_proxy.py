@@ -93,9 +93,10 @@ ThreadingHTTPServer(('0.0.0.0', int(sys.argv[1])), Handler).serve_forever()
         port = docker('port', proxy, '8080/tcp').rsplit(':', 1)[1]
         base = f'http://127.0.0.1:{port}'
         def request(path, method='GET', body=None, token='test-marker', device='test', upgrade=False):
-            req = urllib.request.Request(base+path, data=body, method=method,
-                                         headers={'Authorization': 'Bearer '+token, 'X-Device-Id': device,
-                                                  'Content-Type': 'application/json'})
+            headers = {'Content-Type': 'application/json'}
+            if token is not None:
+                headers.update({'Authorization': 'Bearer '+token, 'X-Device-Id': device})
+            req = urllib.request.Request(base+path, data=body, method=method, headers=headers)
             if path == '/api/voice/realtime' and upgrade:
                 req.add_header('X-Conversation-Id', 'c996850e-8150-4b9e-95d3-f7d417b0db69')
             if upgrade:
@@ -153,6 +154,19 @@ else:
         assert request('/api/voice/audio-test', upgrade=True, token='wrong')[0] == 401
         assert request('/api/voice/realtime', upgrade=True, token='phone')[0] == 204
         mobile = '/api/voice/mobile'
+        login = mobile + '/login'
+        credentials = b'{"login":"owner","password":"login-secret-marker"}'
+        assert request(login, token=None)[0] == 405
+        assert request(login + '/extra', 'POST', credentials, token=None)[0] == 404
+        assert request(login + '?password=query-marker', 'POST', credentials, token=None)[0] == 400
+        assert request(login, 'POST', b'x'*4097, token=None)[0] == 413
+        status, body = request(login, 'POST', credentials, token=None)
+        assert status == 200, body
+        assert json.loads(body) == dict(path=login, auth=None, body=credentials.decode())
+        # Changing credentials cannot reset the shared login budget.
+        attempts = [request(login, 'POST', credentials, token=str(i), device=str(i))[0]
+                    for i in range(5)]
+        assert attempts == [200, 200, 200, 200, 429]
         lookup = mobile + '/requests/' + str(uuid.uuid4())
         for path in [mobile + '/profile', lookup, lookup + '/audio']:
             assert request(path)[0] == 200
@@ -190,6 +204,8 @@ else:
         assert request('/api/voice/turns', 'POST', b'\x00' * 19200001)[0] == 413
         assert request('/api/devices/diagnostics', 'POST', b'x'*16385)[0] == 413
         logs = docker('logs', proxy)
+        assert 'login-secret-marker' not in logs
+        assert 'query-marker' not in logs
         assert 'test-marker' not in logs
         assert 'original_utterance' not in logs
     finally:

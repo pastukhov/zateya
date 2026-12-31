@@ -155,7 +155,9 @@ with admin("upgrade_check") as db:
     db.execute("INSERT INTO public.version VALUES(1)")
     install(db)
     install(db)
-    assert db.execute("SELECT number FROM public.version").fetchall() == [(4,)]
+    assert db.execute("SELECT number FROM public.version").fetchall() == [(5,)]
+    for role in ("worker", "semantic"):
+        assert not db.execute(f"SELECT has_table_privilege('{role}','accounts.users','SELECT')").fetchone()[0]
     assert db.execute("SELECT turn_id FROM queue.voice_jobs").fetchall() == [("retained",)]
     assert db.execute("SELECT has_table_privilege('backend','queue.mobile_turns','INSERT')").fetchone()[0]
     assert db.execute("SELECT has_table_privilege('semantic','audit.live_revisions','INSERT')").fetchone()[0]

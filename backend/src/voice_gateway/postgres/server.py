@@ -41,7 +41,12 @@ def install(db):
                 db.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON queue.mobile_turns TO backend")
                 db.execute("GRANT USAGE, SELECT, UPDATE ON queue.mobile_turns_seq_seq TO backend")
                 db.execute("UPDATE public.version SET number=4")
-        elif version != [(4,)]:
+            version = [(4,)]
+        if version == [(4,)]:
+            with db.transaction():
+                db.execute((HERE / "accounts.sql").read_text())
+                db.execute("UPDATE public.version SET number=5")
+        elif version != [(5,)]:
             raise RuntimeError("Unknown schema version")
         return
     with db.transaction():
@@ -58,6 +63,7 @@ def install(db):
             db.execute(f"GRANT INSERT, SELECT ON public.migrations TO {role}")
             db.execute(sql.SQL("CREATE POLICY {} ON public.migrations TO {} USING (name = ANY({}))")
                        .format(sql.Identifier(role), sql.Identifier(role), sql.Literal(list(schemas))))
+        db.execute((HERE / "accounts.sql").read_text())
         db.execute("GRANT USAGE ON SCHEMA exchange,catalogue TO semantic")
         db.execute("GRANT SELECT ON ALL TABLES IN SCHEMA catalogue TO semantic")
         db.execute("GRANT SELECT, INSERT, UPDATE ON exchange.questions TO semantic")

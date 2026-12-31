@@ -27,6 +27,32 @@ class DeliveryTest {
     return Gateway("https://a.example", "phone", "first", client)
   }
 
+  @Test fun passwordLoginExchangesOnlyCredentialsAndPreservesPasswordWhitespace() {
+    val client = gateway(200 to """{"device_id":"android-artem","token":"session"}""").client
+    val session = login("https://a.example/", " artem ", " a б ", client)
+    assertEquals("android-artem", session.deviceId)
+    assertEquals("session", session.token)
+    val request = requests.single()
+    assertEquals("POST", request.method)
+    assertEquals("https://a.example/api/voice/mobile/login", request.url.toString())
+    assertNull(request.header("Authorization"))
+    assertNull(request.header("X-Device-Id"))
+    val buffer = okio.Buffer()
+    request.body!!.writeTo(buffer)
+    val json = org.json.JSONObject(buffer.readUtf8())
+    assertEquals("artem", json.getString("login"))
+    assertEquals(" a б ", json.getString("password"))
+  }
+
+  @Test fun loginRejectsInsecureOriginsFailedResponsesAndMissingSession() {
+    val client = gateway(401 to "", 200 to """{"device_id":"phone","token":null}""").client
+    assertThrows(IllegalArgumentException::class.java) { login("http://a.example", "a", "b", client) }
+    assertTrue(requests.isEmpty())
+    repeat(2) {
+      assertThrows(IllegalArgumentException::class.java) { login("https://a.example", "a", "b", client) }
+    }
+  }
+
   @Test fun closedRecordingRequiresItsOwnReceiptForTheAnsweredQuestion() {
     val source = turn.copy(id = "s", state = "closed", questionId = "q1")
     val answer = turn.copy(state = "ready", answerTo = "q2", resolvedQuestion = "q2",

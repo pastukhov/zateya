@@ -53,7 +53,41 @@ def compare():
         refresh(root, embed)
 
 
+def check_accounts():
+    from .. import accounts
+    from .db import session
+    from unittest.mock import patch
+
+    with patch.dict(os.environ, VOICE_DEVICE_TOKENS='{"mic":"one","android-artem":"two"}'):
+        accounts.bootstrap()
+    with patch.dict(os.environ, VOICE_DEVICE_TOKENS='{"mic":"changed","new":"three"}'):
+        accounts.bootstrap()
+    assert accounts.authorize("mic", "one")
+    assert not accounts.authorize("mic", "changed")
+    assert not accounts.authorize("new", "three")
+    assert not accounts.authorize("android-artem", "one")
+    password = "synthetic-password"
+    accounts.administer(password)
+    assert accounts.login("artem", "wrong") is None
+    assert accounts.login("other", password) is None
+    first = accounts.login("artem", password)
+    second = accounts.login("artem", password)
+    assert first and second and first != second
+    assert accounts.authorize(accounts.PHONE, first)
+    assert accounts.authorize(accounts.PHONE, second)
+    assert not accounts.authorize("mic", first)
+    with session() as conn:
+        assert conn.execute("SELECT password_hash FROM accounts.users").fetchone()[0].startswith("$argon2id$")
+        assert conn.execute("""SELECT count(*) FROM accounts.sessions
+            WHERE expires_at BETWEEN now()+interval '89 days' AND now()+interval '90 days'""").fetchone() == (2,)
+    accounts.administer()
+    assert not accounts.authorize(accounts.PHONE, first)
+    assert not accounts.authorize(accounts.PHONE, second)
+    assert accounts.authorize(accounts.PHONE, "two")
+
+
 def backend():
+    check_accounts()
     from concurrent.futures import ThreadPoolExecutor
     from uuid import uuid4
     from ..jobs.store import VoiceJobStore, JobConflict

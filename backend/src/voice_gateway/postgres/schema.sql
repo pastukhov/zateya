@@ -307,4 +307,4 @@ CREATE TABLE queue.mobile_turns (
     payload TEXT NOT NULL, UNIQUE(owner, request_id));
 CREATE INDEX mobile_context ON queue.mobile_turns(context_id, seq);
 CREATE INDEX mobile_status ON queue.mobile_turns(status, seq);
-INSERT INTO public.version VALUES(4);
+INSERT INTO public.version VALUES(5);
