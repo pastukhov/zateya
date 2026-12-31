@@ -20,7 +20,7 @@ jobs:
     outputs:
       android_tag: ${{ steps.android.outputs.android_tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
