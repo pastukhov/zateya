@@ -29,6 +29,29 @@ internal class Unauthorized : IOException()
 
 private val sharedClient = OkHttpClient()
 
+private fun gatewayClient(base: OkHttpClient) = base.newBuilder()
+    .followRedirects(false).followSslRedirects(false)
+    .retryOnConnectionFailure(false)
+    .callTimeout(90, TimeUnit.SECONDS).writeTimeout(80, TimeUnit.SECONDS)
+    .build()
+
+internal class MobileSession(val deviceId: String, val token: String)
+
+internal fun login(server: String, login: String, password: String, base: OkHttpClient = sharedClient): MobileSession {
+  require(login.isNotBlank() && password.isNotEmpty())
+  val payload = JSONObject().put("login", login.trim()).put("password", password)
+  val request = Request.Builder().url(origin(server) + "/api/voice/mobile/login")
+    .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
+  return gatewayClient(base).newCall(request).execute().use {
+    require(it.code == 200)
+    val body = JSONObject(it.body!!.string())
+    val device = body.opt("device_id")
+    val token = body.opt("token")
+    require(device is String && device.isNotBlank() && token is String && token.isNotBlank())
+    MobileSession(device, token)
+  }
+}
+
 internal class Gateway(
   server: String,
   private val deviceId: String,
@@ -37,11 +60,7 @@ internal class Gateway(
   val onUnauthorized: () -> Unit = {}
 ) {
   private val root = origin(server) + "/api/voice/"
-  internal val client = base.newBuilder()
-    .followRedirects(false).followSslRedirects(false)
-    .retryOnConnectionFailure(false)
-    .callTimeout(90, TimeUnit.SECONDS).writeTimeout(80, TimeUnit.SECONDS)
-    .build()
+  internal val client = gatewayClient(base)
 
   private fun authenticated(url: String) = Request.Builder().url(url)
     .header("X-Device-Id", deviceId)

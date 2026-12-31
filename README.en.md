@@ -22,7 +22,7 @@ For Gemini TTS, set `TTS_MODEL=google/gemini-3.8-flash-lite-tts`, `TTS_VOICE=Kor
 
 For a server deployment, place the existing Obsidian vault in `data/obsidian`, configure Git SSH in `data/ssh`, and follow the [Linux server guide](deploy/server-migration.ru.md). See the [development guide](docs/en/development.md) for configuration checks and tests.
 
-The gateway uses Compose's default bridge network and publishes a port for the recorder. Restrict that port to a trusted LAN; expose only the restricted nginx ingress through KeenDNS. `LLM_API_KEY` and device tokens are passed only to the gateway process and are never exposed by the recorder’s web UI.
+Devices connect to `https://zateya.nayg.ru`. Restrict direct access to the backend port to a trusted LAN. See [device security](docs/device-security.md) for sign-in, credential migration and session revocation.
 
 ## Connect the StickS3
 

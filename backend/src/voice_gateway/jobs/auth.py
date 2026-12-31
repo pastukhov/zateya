@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hmac
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 
 def parse_device_tokens(value: str | None) -> dict[str, str]:
@@ -25,15 +25,12 @@ def parse_device_tokens(value: str | None) -> dict[str, str]:
 def owns_device(
     device_id: str,
     authorization: str | None,
-    device_tokens: Mapping[str, str],
+    device_tokens: Mapping[str, str] | Callable[[str, str], bool],
 ) -> bool:
-    expected = device_tokens.get(device_id)
-    if expected is None:
-        return False
     scheme, separator, supplied = (authorization or "").partition(" ")
-    return bool(
-        separator
-        and scheme.lower() == "bearer"
-        and supplied
-        and hmac.compare_digest(supplied, expected)
-    )
+    if not separator or scheme.lower() != "bearer" or not supplied or not supplied.isascii():
+        return False
+    if callable(device_tokens):
+        return device_tokens(device_id, supplied)
+    expected = device_tokens.get(device_id)
+    return expected is not None and hmac.compare_digest(supplied.encode(), expected.encode())
