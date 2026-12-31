@@ -120,7 +120,6 @@ jobs:
           ZATEYA_PG_WORKER_PASSWORD: ${{ secrets.ZATEYA_PG_WORKER_PASSWORD }}
           ZATEYA_PG_SEMANTIC_PASSWORD: ${{ secrets.ZATEYA_PG_SEMANTIC_PASSWORD }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          VOICE_DEVICE_TOKENS: ${{ secrets.VOICE_DEVICE_TOKENS }}
           VOICE_API_KEY: ${{ secrets.VOICE_API_KEY }}
           ALICE_SKILL_ID: ${{ secrets.ALICE_SKILL_ID }}
           ALICE_ALLOWED_YANDEX_ID: ${{ secrets.ALICE_ALLOWED_YANDEX_ID }}
@@ -143,7 +142,7 @@ jobs:
                   raise SystemExit("Invalid database credentials")
               passwords.add(password)
               values[key] = password
-          for key in ("LLM_API_KEY", "VOICE_DEVICE_TOKENS", "VOICE_API_KEY", "ALICE_SKILL_ID",
+          for key in ("LLM_API_KEY", "VOICE_API_KEY", "ALICE_SKILL_ID",
                       "ALICE_ALLOWED_YANDEX_ID", "ZATEYA_AUDIT_OPENAI_KEY"):
               values[key] = os.environ[key]
               if not values[key] and key != "VOICE_API_KEY":
@@ -160,7 +159,7 @@ jobs:
               if info.st_uid != os.getuid() or info.st_mode != stat.S_IFREG | 0o600 or info.st_nlink != 1:
                   raise SystemExit("Unsafe .env")
               # Preserve local settings. Managed entries are single-line JSON strings.
-              obsolete = {"ZATEYA_PG_WORKER_A", "ZATEYA_PG_WORKER_B",
+              obsolete = {"VOICE_DEVICE_TOKENS", "ZATEYA_PG_WORKER_A", "ZATEYA_PG_WORKER_B",
                           "ZATEYA_BACKEND_IMAGE", "ZATEYA_ALICE_IMAGE"}
               managed = values.keys() | obsolete
               text = ENV_RECORD.sub(lambda match: "" if match["name"] in managed else match[0],
