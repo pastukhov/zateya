@@ -15,7 +15,7 @@ KEY = 'ZATEYA_AUDIT_OPENAI_KEY'
 SHA = 'c' * 40
 BACKEND = 'sha256:' + 'b' * 64
 ALICE = 'sha256:' + 'a' * 64
-CREDENTIALS = {'LLM_API_KEY', 'VOICE_DEVICE_TOKENS', 'VOICE_API_KEY',
+CREDENTIALS = {'LLM_API_KEY', 'VOICE_API_KEY',
                'ALICE_SKILL_ID', 'ALICE_ALLOWED_YANDEX_ID', KEY}
 PG = {f'ZATEYA_PG_{role}_PASSWORD': char * 64
       for role, char in [('BACKEND', 'x'), ('WORKER', 'y'), ('SEMANTIC', 'z')]}
@@ -48,6 +48,8 @@ def test_push_gate():
     assert 'uses' not in deploy['steps'][0]
     assert 'sudo -n /usr/bin/systemctl restart zateya.service' in WORKFLOW
     assert 'ZATEYA_DELIVERY_KEY' not in WORKFLOW
+    assert 'secrets.VOICE_DEVICE_TOKENS' not in WORKFLOW
+    assert 'VOICE_DEVICE_TOKENS' not in deploy['steps'][0]['env']
 
 
 @pytest.mark.parametrize('case,expected_delays,expected_status', [
@@ -118,6 +120,7 @@ def test_release(tmp_path, bad):
     target = tmp_path / '.env'
     original = 'ALICE_CONTEXT_DEVICE_ID=existing\nLLM_API_KEY="old"\n'
     multiline = 'TTS_INSTRUCTIONS="line one\nLLM_API_KEY=inner\nline three"\n'
+    original += 'VOICE_DEVICE_TOKENS=' + json.dumps('{"mic":"synthetic-legacy-key"}') + '\n'
     original += multiline
     target.write_text(original)
     target.chmod(0o600)
@@ -134,6 +137,8 @@ def test_release(tmp_path, bad):
     assert result.returncode == 0, result.stderr
     assert multiline in target.read_text()
     assert 'old' not in target.read_text()
+    assert 'VOICE_DEVICE_TOKENS' not in target.read_text()
+    assert 'synthetic-legacy-key' not in target.read_text()
     cmd = ['docker', 'compose', '--env-file', str(target), '-p', 'zateya', '-f',
            str(ROOT / 'deploy/compose.production.yml'), 'config', '--format', 'json']
     services = json.loads(subprocess.check_output(cmd))['services']
