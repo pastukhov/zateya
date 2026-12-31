@@ -43,11 +43,25 @@ for jdk in "${JAVA_HOME:-}" "$path_jdk" /usr/lib/jvm/java-17-openjdk-amd64 "$cac
 done
 if [[ ! -x "$jdk/bin/javac" ]]; then
   mkdir -p "$jdk"
-  curl -fsSL --retry 3 https://api.adoptium.net/v3/binary/latest/17/ga/linux/x64/jdk/hotspot/normal/eclipse -o "$tmp/jdk.tar.gz"
+  release=https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2
+  curl -fsSL --retry 3 "$release/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21.1_2.tar.gz" -o "$tmp/jdk.tar.gz"
+  echo "0b0ac5eab6db6abaec68c9913bcddb31321e5da411c45073d520d9c125e6f7b4  $tmp/jdk.tar.gz" | sha256sum -c -
   tar -xzf "$tmp/jdk.tar.gz" --strip-components=1 -C "$jdk"
 fi
 export JAVA_HOME="$jdk"
 export PATH="$JAVA_HOME/bin:$PATH"
+
+if [[ "$PWD" == /workspace/zateya ]] && getent hosts proxy >/dev/null; then
+  options="${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${JAVA_OPTS:-} ${GRADLE_OPTS:-} ${_JAVA_OPTIONS:-}"
+  for protocol in http https; do
+    if [[ "$options" != *"-D$protocol.proxyHost="* && "$options" != *"-D$protocol.proxyPort="* ]]; then
+      export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -D$protocol.proxyHost=proxy -D$protocol.proxyPort=8080"
+    fi
+  done
+  if [[ -f /etc/ssl/certs/java/cacerts && "$options" != *-Djavax.net.ssl.trustStore=* ]]; then
+    export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts"
+  fi
+fi
 
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$cache/sdk}}"
 if [[ ! -f "$sdk/platforms/android-35/android.jar" || ! -x "$sdk/build-tools/35.0.0/aapt2" ]]; then
