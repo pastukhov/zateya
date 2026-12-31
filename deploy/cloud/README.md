@@ -31,7 +31,7 @@ uv для Python 3.12 и виртуального окружения, прове
 bash deploy/cloud/smoke.sh
 ```
 
-Она загружает настройки, запускает pytest для `backend` и `deploy/github`,
+Она загружает настройки, запускает pytest для `backend` и `deploy/github` без требующего Docker `test_deploy.py::test_release`,
 затем `testDebugUnitTest` и `assembleDebug` в режиме Gradle `--offline`.
 Для отдельного теста в новом Bash-сеансе загрузите настройки вручную.
 

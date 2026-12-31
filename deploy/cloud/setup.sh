@@ -29,6 +29,7 @@ fi
 if ! "$python" -c 'import ctypes.util; assert ctypes.util.find_library("opus")'; then
   (cd "$tmp" && apt-get download libopus0)
   dpkg-deb -x "$tmp"/libopus0_*.deb "$cache/opus"
+  ln -sfn libopus.so.0 "$cache/opus/usr/lib/x86_64-linux-gnu/libopus.so"
 fi
 
 path_jdk=""
@@ -71,6 +72,7 @@ fi
   fi
 } > "$cache/env"
 source "$cache/env"
+python -c 'from backend.src.voice_gateway.cues.opus import library; library()'
 cd android
 ./gradlew --no-daemon testDebugUnitTest assembleDebug
 ./gradlew --no-daemon --offline testDebugUnitTest assembleDebug
